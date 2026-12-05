@@ -1,0 +1,876 @@
+{
+  "$defs": {
+    "AppOpSet": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "appop_set",
+          "default": "appop_set",
+          "title": "Kind",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "allow",
+            "ignore",
+            "deny",
+            "default",
+            "foreground"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "op": {
+          "pattern": "^[A-Z][A-Z0-9_]{1,63}$",
+          "title": "Op",
+          "type": "string"
+        },
+        "package": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+          "title": "Package",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "package",
+        "op",
+        "mode",
+        "user_id"
+      ],
+      "title": "AppOpSet",
+      "type": "object"
+    },
+    "FactoryOriginalRef": {
+      "additionalProperties": false,
+      "properties": {
+        "archive_relpath": {
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9._\\-]+(/[A-Za-z0-9._\\-]+)*$",
+          "title": "Archive Relpath",
+          "type": "string"
+        },
+        "backup_id": {
+          "format": "uuid",
+          "title": "Backup Id",
+          "type": "string"
+        },
+        "content": {
+          "enum": [
+            "state_snapshot",
+            "state_snapshot_and_partitions"
+          ],
+          "title": "Content",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "index_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Index Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "backup_id",
+        "content",
+        "archive_relpath",
+        "index_sha256",
+        "created_at"
+      ],
+      "title": "FactoryOriginalRef",
+      "type": "object"
+    },
+    "FilePush": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "file_push",
+          "default": "file_push",
+          "title": "Kind",
+          "type": "string"
+        },
+        "remote_path": {
+          "maxLength": 240,
+          "pattern": "^/(sdcard|data/local/tmp|storage/emulated/[0-9]{1,5})(/[A-Za-z0-9_\\-][A-Za-z0-9._\\-]*)+$",
+          "title": "Remote Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "remote_path",
+        "sha256",
+        "size_bytes"
+      ],
+      "title": "FilePush",
+      "type": "object"
+    },
+    "FileRemove": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Sha256"
+        },
+        "kind": {
+          "const": "file_remove",
+          "default": "file_remove",
+          "title": "Kind",
+          "type": "string"
+        },
+        "remote_path": {
+          "maxLength": 240,
+          "pattern": "^/(sdcard|data/local/tmp|storage/emulated/[0-9]{1,5})(/[A-Za-z0-9_\\-][A-Za-z0-9._\\-]*)+$",
+          "title": "Remote Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "remote_path"
+      ],
+      "title": "FileRemove",
+      "type": "object"
+    },
+    "InstallPackage": {
+      "additionalProperties": false,
+      "properties": {
+        "apk_sha256": {
+          "items": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Apk Sha256",
+          "type": "array"
+        },
+        "kind": {
+          "const": "install_package",
+          "default": "install_package",
+          "title": "Kind",
+          "type": "string"
+        },
+        "package": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+          "title": "Package",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        },
+        "version_code": {
+          "minimum": 0,
+          "title": "Version Code",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "package",
+        "user_id",
+        "version_code",
+        "apk_sha256"
+      ],
+      "title": "InstallPackage",
+      "type": "object"
+    },
+    "LocaleSet": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "locale_set",
+          "default": "locale_set",
+          "title": "Kind",
+          "type": "string"
+        },
+        "locales": {
+          "items": {
+            "pattern": "^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Locales",
+          "type": "array"
+        }
+      },
+      "required": [
+        "locales"
+      ],
+      "title": "LocaleSet",
+      "type": "object"
+    },
+    "OverlayFabricate": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "overlay_fabricate",
+          "default": "overlay_fabricate",
+          "title": "Kind",
+          "type": "string"
+        },
+        "overlay_name": {
+          "pattern": "^[a-z][a-z0-9_]{2,63}$",
+          "title": "Overlay Name",
+          "type": "string"
+        },
+        "resources_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Resources Sha256",
+          "type": "string"
+        },
+        "target_package": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+          "title": "Target Package",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "overlay_name",
+        "target_package",
+        "user_id",
+        "resources_sha256"
+      ],
+      "title": "OverlayFabricate",
+      "type": "object"
+    },
+    "OverlayRemove": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "overlay_remove",
+          "default": "overlay_remove",
+          "title": "Kind",
+          "type": "string"
+        },
+        "overlay_name": {
+          "pattern": "^[a-z][a-z0-9_]{2,63}$",
+          "title": "Overlay Name",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "overlay_name",
+        "user_id"
+      ],
+      "title": "OverlayRemove",
+      "type": "object"
+    },
+    "OverlaySetEnabled": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "kind": {
+          "const": "overlay_set_enabled",
+          "default": "overlay_set_enabled",
+          "title": "Kind",
+          "type": "string"
+        },
+        "overlay_name": {
+          "pattern": "^[a-z][a-z0-9_]{2,63}$",
+          "title": "Overlay Name",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "overlay_name",
+        "enabled",
+        "user_id"
+      ],
+      "title": "OverlaySetEnabled",
+      "type": "object"
+    },
+    "PackageSetHidden": {
+      "additionalProperties": false,
+      "properties": {
+        "hidden": {
+          "title": "Hidden",
+          "type": "boolean"
+        },
+        "kind": {
+          "const": "package_set_hidden",
+          "default": "package_set_hidden",
+          "title": "Kind",
+          "type": "string"
+        },
+        "package": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+          "title": "Package",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "package",
+        "user_id",
+        "hidden"
+      ],
+      "title": "PackageSetHidden",
+      "type": "object"
+    },
+    "PermissionGrant": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "permission_grant",
+          "default": "permission_grant",
+          "title": "Kind",
+          "type": "string"
+        },
+        "package": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+          "title": "Package",
+          "type": "string"
+        },
+        "permission": {
+          "maxLength": 200,
+          "pattern": "^[A-Za-z][A-Za-z0-9_.]*$",
+          "title": "Permission",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "package",
+        "permission",
+        "user_id"
+      ],
+      "title": "PermissionGrant",
+      "type": "object"
+    },
+    "PermissionRevoke": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "permission_revoke",
+          "default": "permission_revoke",
+          "title": "Kind",
+          "type": "string"
+        },
+        "package": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+          "title": "Package",
+          "type": "string"
+        },
+        "permission": {
+          "maxLength": 200,
+          "pattern": "^[A-Za-z][A-Za-z0-9_.]*$",
+          "title": "Permission",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "package",
+        "permission",
+        "user_id"
+      ],
+      "title": "PermissionRevoke",
+      "type": "object"
+    },
+    "RestorePackage": {
+      "additionalProperties": false,
+      "description": "Возврат исходной версии приложения из заводского архива после обновления.",
+      "properties": {
+        "apk_sha256": {
+          "items": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Apk Sha256",
+          "type": "array"
+        },
+        "archive_entry": {
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9._\\-]+(/[A-Za-z0-9._\\-]+)*$",
+          "title": "Archive Entry",
+          "type": "string"
+        },
+        "kind": {
+          "const": "restore_package",
+          "default": "restore_package",
+          "title": "Kind",
+          "type": "string"
+        },
+        "package": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+          "title": "Package",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        },
+        "version_code": {
+          "minimum": 0,
+          "title": "Version Code",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "package",
+        "user_id",
+        "version_code",
+        "apk_sha256",
+        "archive_entry"
+      ],
+      "title": "RestorePackage",
+      "type": "object"
+    },
+    "SettingPut": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z0-9_.\\-]{1,128}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "kind": {
+          "const": "setting_put",
+          "default": "setting_put",
+          "title": "Kind",
+          "type": "string"
+        },
+        "namespace": {
+          "enum": [
+            "global",
+            "secure",
+            "system"
+          ],
+          "title": "Namespace",
+          "type": "string"
+        },
+        "user_id": {
+          "anyOf": [
+            {
+              "maximum": 21474,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "User Id"
+        },
+        "value": {
+          "maxLength": 4096,
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "namespace",
+        "key",
+        "user_id",
+        "value"
+      ],
+      "title": "SettingPut",
+      "type": "object"
+    },
+    "SettingRestore": {
+      "additionalProperties": false,
+      "description": "previous_value=None означает, что ключа не было и его нужно удалить.",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z0-9_.\\-]{1,128}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "kind": {
+          "const": "setting_restore",
+          "default": "setting_restore",
+          "title": "Kind",
+          "type": "string"
+        },
+        "namespace": {
+          "enum": [
+            "global",
+            "secure",
+            "system"
+          ],
+          "title": "Namespace",
+          "type": "string"
+        },
+        "previous_value": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Previous Value"
+        },
+        "user_id": {
+          "anyOf": [
+            {
+              "maximum": 21474,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "User Id"
+        }
+      },
+      "required": [
+        "namespace",
+        "key",
+        "user_id",
+        "previous_value"
+      ],
+      "title": "SettingRestore",
+      "type": "object"
+    },
+    "UninstallPackage": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "uninstall_package",
+          "default": "uninstall_package",
+          "title": "Kind",
+          "type": "string"
+        },
+        "package": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+          "title": "Package",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "package",
+        "user_id"
+      ],
+      "title": "UninstallPackage",
+      "type": "object"
+    },
+    "WalStep": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "discriminator": {
+            "mapping": {
+              "appop_set": "#/$defs/AppOpSet",
+              "file_push": "#/$defs/FilePush",
+              "file_remove": "#/$defs/FileRemove",
+              "install_package": "#/$defs/InstallPackage",
+              "locale_set": "#/$defs/LocaleSet",
+              "overlay_fabricate": "#/$defs/OverlayFabricate",
+              "overlay_remove": "#/$defs/OverlayRemove",
+              "overlay_set_enabled": "#/$defs/OverlaySetEnabled",
+              "package_set_hidden": "#/$defs/PackageSetHidden",
+              "permission_grant": "#/$defs/PermissionGrant",
+              "permission_revoke": "#/$defs/PermissionRevoke",
+              "restore_package": "#/$defs/RestorePackage",
+              "setting_put": "#/$defs/SettingPut",
+              "setting_restore": "#/$defs/SettingRestore",
+              "uninstall_package": "#/$defs/UninstallPackage"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/InstallPackage"
+            },
+            {
+              "$ref": "#/$defs/UninstallPackage"
+            },
+            {
+              "$ref": "#/$defs/RestorePackage"
+            },
+            {
+              "$ref": "#/$defs/SettingPut"
+            },
+            {
+              "$ref": "#/$defs/SettingRestore"
+            },
+            {
+              "$ref": "#/$defs/PermissionGrant"
+            },
+            {
+              "$ref": "#/$defs/PermissionRevoke"
+            },
+            {
+              "$ref": "#/$defs/AppOpSet"
+            },
+            {
+              "$ref": "#/$defs/OverlayFabricate"
+            },
+            {
+              "$ref": "#/$defs/OverlayRemove"
+            },
+            {
+              "$ref": "#/$defs/OverlaySetEnabled"
+            },
+            {
+              "$ref": "#/$defs/LocaleSet"
+            },
+            {
+              "$ref": "#/$defs/PackageSetHidden"
+            },
+            {
+              "$ref": "#/$defs/FilePush"
+            },
+            {
+              "$ref": "#/$defs/FileRemove"
+            }
+          ],
+          "title": "Action"
+        },
+        "canary": {
+          "default": false,
+          "title": "Canary",
+          "type": "boolean"
+        },
+        "compensation": {
+          "discriminator": {
+            "mapping": {
+              "appop_set": "#/$defs/AppOpSet",
+              "file_push": "#/$defs/FilePush",
+              "file_remove": "#/$defs/FileRemove",
+              "install_package": "#/$defs/InstallPackage",
+              "locale_set": "#/$defs/LocaleSet",
+              "overlay_fabricate": "#/$defs/OverlayFabricate",
+              "overlay_remove": "#/$defs/OverlayRemove",
+              "overlay_set_enabled": "#/$defs/OverlaySetEnabled",
+              "package_set_hidden": "#/$defs/PackageSetHidden",
+              "permission_grant": "#/$defs/PermissionGrant",
+              "permission_revoke": "#/$defs/PermissionRevoke",
+              "restore_package": "#/$defs/RestorePackage",
+              "setting_put": "#/$defs/SettingPut",
+              "setting_restore": "#/$defs/SettingRestore",
+              "uninstall_package": "#/$defs/UninstallPackage"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/InstallPackage"
+            },
+            {
+              "$ref": "#/$defs/UninstallPackage"
+            },
+            {
+              "$ref": "#/$defs/RestorePackage"
+            },
+            {
+              "$ref": "#/$defs/SettingPut"
+            },
+            {
+              "$ref": "#/$defs/SettingRestore"
+            },
+            {
+              "$ref": "#/$defs/PermissionGrant"
+            },
+            {
+              "$ref": "#/$defs/PermissionRevoke"
+            },
+            {
+              "$ref": "#/$defs/AppOpSet"
+            },
+            {
+              "$ref": "#/$defs/OverlayFabricate"
+            },
+            {
+              "$ref": "#/$defs/OverlayRemove"
+            },
+            {
+              "$ref": "#/$defs/OverlaySetEnabled"
+            },
+            {
+              "$ref": "#/$defs/LocaleSet"
+            },
+            {
+              "$ref": "#/$defs/PackageSetHidden"
+            },
+            {
+              "$ref": "#/$defs/FilePush"
+            },
+            {
+              "$ref": "#/$defs/FileRemove"
+            }
+          ],
+          "title": "Compensation"
+        },
+        "module": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+          "title": "Module",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "step_id": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+          "title": "Step Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "step_id",
+        "module",
+        "action",
+        "compensation"
+      ],
+      "title": "WalStep",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "build_fingerprint": {
+      "maxLength": 256,
+      "pattern": "^[^/:\\s]+/[^/:\\s]+/[^/:\\s]+:[^/:\\s]+/[^/:\\s]+/[^/:\\s]+:[^/:\\s]+/[^/:\\s]+$",
+      "title": "Build Fingerprint",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "driver_user_id": {
+      "maximum": 21474,
+      "minimum": 0,
+      "title": "Driver User Id",
+      "type": "integer"
+    },
+    "factory_original": {
+      "$ref": "#/$defs/FactoryOriginalRef"
+    },
+    "manifest_id": {
+      "format": "uuid",
+      "title": "Manifest Id",
+      "type": "string"
+    },
+    "profile_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Profile Sha256",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/$defs/WalStep"
+      },
+      "maxItems": 2048,
+      "minItems": 1,
+      "title": "Steps",
+      "type": "array"
+    },
+    "vehicle_key": {
+      "pattern": "^v-[0-9a-f]{20}$",
+      "title": "Vehicle Key",
+      "type": "string"
+    }
+  },
+  "required": [
+    "manifest_id",
+    "vehicle_key",
+    "build_fingerprint",
+    "profile_sha256",
+    "driver_user_id",
+    "factory_original",
+    "created_at",
+    "steps"
+  ],
+  "title": "RollbackManifest",
+  "type": "object"
+}

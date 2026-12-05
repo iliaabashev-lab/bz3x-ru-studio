@@ -1,0 +1,51 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.21"
+
+      - name: Зависимости строго по uv.lock
+        run: uv sync --locked --python ${{ matrix.python }}
+
+      - name: Формат
+        run: uv run --no-sync ruff format --check src tests
+
+      - name: Линтер
+        run: uv run --no-sync ruff check src tests
+
+      - name: Типы
+        run: uv run --no-sync mypy
+
+      - name: Тесты
+        run: uv run --no-sync pytest
+
+      - name: JSON Schema совпадают с контрактами
+        run: uv run --no-sync bz3x-studio schemas check
+
+      - name: requirements.lock совпадает с uv.lock
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        shell: bash
+        run: |
+          uv export --locked --no-dev --no-emit-project --format requirements.txt -o /tmp/requirements.lock -q
+          # Заголовок с командой отличается путём файла, сравниваются только пакеты и хэши.
+          diff -u <(grep -v '^#' requirements.lock) <(grep -v '^#' /tmp/requirements.lock)

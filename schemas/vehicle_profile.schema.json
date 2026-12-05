@@ -1,0 +1,1625 @@
+{
+  "$defs": {
+    "AndroidUser": {
+      "additionalProperties": false,
+      "properties": {
+        "created_epoch_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created Epoch Ms"
+        },
+        "flags": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Flags",
+          "type": "array"
+        },
+        "name": {
+          "maxLength": 64,
+          "title": "Name",
+          "type": "string"
+        },
+        "running": {
+          "title": "Running",
+          "type": "boolean"
+        },
+        "serial_number": {
+          "minimum": 0,
+          "title": "Serial Number",
+          "type": "integer"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "user_id",
+        "serial_number",
+        "name",
+        "running"
+      ],
+      "title": "AndroidUser",
+      "type": "object"
+    },
+    "Attestation": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "attestation_id": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+          "title": "Attestation Id",
+          "type": "string"
+        },
+        "operator": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Operator",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/AttestationResult"
+        },
+        "statement": {
+          "maxLength": 300,
+          "minLength": 3,
+          "title": "Statement",
+          "type": "string"
+        }
+      },
+      "required": [
+        "attestation_id",
+        "statement",
+        "result",
+        "operator",
+        "at"
+      ],
+      "title": "Attestation",
+      "type": "object"
+    },
+    "AttestationResult": {
+      "enum": [
+        "passed",
+        "failed",
+        "not_applicable"
+      ],
+      "title": "AttestationResult",
+      "type": "string"
+    },
+    "BindingKind": {
+      "enum": [
+        "vhal_standard",
+        "vhal_vendor",
+        "oem_service",
+        "android_api",
+        "unavailable"
+      ],
+      "title": "BindingKind",
+      "type": "string"
+    },
+    "BuildInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "build_date_utc": {
+          "minimum": 0,
+          "title": "Build Date Utc",
+          "type": "integer"
+        },
+        "build_id": {
+          "pattern": "^[A-Za-z0-9._\\-]{1,64}$",
+          "title": "Build Id",
+          "type": "string"
+        },
+        "build_tags": {
+          "pattern": "^[a-z\\-,]{1,64}$",
+          "title": "Build Tags",
+          "type": "string"
+        },
+        "build_type": {
+          "$ref": "#/$defs/BuildType"
+        },
+        "display_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Display Id",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "fingerprint": {
+          "maxLength": 256,
+          "pattern": "^[^/:\\s]+/[^/:\\s]+/[^/:\\s]+:[^/:\\s]+/[^/:\\s]+/[^/:\\s]+:[^/:\\s]+/[^/:\\s]+$",
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "incremental": {
+          "pattern": "^[A-Za-z0-9._\\-]{1,128}$",
+          "title": "Incremental",
+          "type": "string"
+        },
+        "oem_branch": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._\\-]{1,32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Oem Branch"
+        },
+        "release": {
+          "pattern": "^[0-9A-Za-z.]{1,16}$",
+          "title": "Release",
+          "type": "string"
+        },
+        "sdk_int": {
+          "maximum": 60,
+          "minimum": 21,
+          "title": "Sdk Int",
+          "type": "integer"
+        },
+        "security_patch": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Security Patch"
+        }
+      },
+      "required": [
+        "evidence",
+        "fingerprint",
+        "build_id",
+        "incremental",
+        "display_id",
+        "release",
+        "sdk_int",
+        "build_date_utc",
+        "build_type",
+        "build_tags"
+      ],
+      "title": "BuildInfo",
+      "type": "object"
+    },
+    "BuildType": {
+      "enum": [
+        "user",
+        "userdebug",
+        "eng"
+      ],
+      "title": "BuildType",
+      "type": "string"
+    },
+    "CapabilityBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "area_ids": {
+          "default": [],
+          "items": {
+            "type": "integer"
+          },
+          "maxItems": 64,
+          "title": "Area Ids",
+          "type": "array"
+        },
+        "capability": {
+          "$ref": "#/$defs/VehicleCapability"
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/BindingKind"
+        },
+        "prop_id": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prop Id"
+        },
+        "service_name": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Service Name"
+        },
+        "writable": {
+          "title": "Writable",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "evidence",
+        "capability",
+        "kind",
+        "writable"
+      ],
+      "title": "CapabilityBinding",
+      "type": "object"
+    },
+    "CapabilityState": {
+      "enum": [
+        "available",
+        "blocked",
+        "absent",
+        "unknown"
+      ],
+      "title": "CapabilityState",
+      "type": "string"
+    },
+    "ClusterDomain": {
+      "enum": [
+        "android",
+        "qnx"
+      ],
+      "title": "ClusterDomain",
+      "type": "string"
+    },
+    "CyrillicCoverage": {
+      "enum": [
+        "full",
+        "partial",
+        "none",
+        "unknown"
+      ],
+      "title": "CyrillicCoverage",
+      "type": "string"
+    },
+    "DisplayInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "density_dpi": {
+          "maximum": 800,
+          "minimum": 80,
+          "title": "Density Dpi",
+          "type": "integer"
+        },
+        "display_id": {
+          "minimum": 0,
+          "title": "Display Id",
+          "type": "integer"
+        },
+        "height_px": {
+          "exclusiveMinimum": 0,
+          "maximum": 8192,
+          "title": "Height Px",
+          "type": "integer"
+        },
+        "physical_diagonal_in": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 60,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Physical Diagonal In"
+        },
+        "role": {
+          "$ref": "#/$defs/DisplayRole"
+        },
+        "width_px": {
+          "exclusiveMinimum": 0,
+          "maximum": 8192,
+          "title": "Width Px",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "display_id",
+        "role",
+        "width_px",
+        "height_px",
+        "density_dpi"
+      ],
+      "title": "DisplayInfo",
+      "type": "object"
+    },
+    "DisplayRole": {
+      "enum": [
+        "center",
+        "cluster",
+        "passenger",
+        "other"
+      ],
+      "title": "DisplayRole",
+      "type": "string"
+    },
+    "DisplayTopology": {
+      "additionalProperties": false,
+      "properties": {
+        "android_displays": {
+          "items": {
+            "$ref": "#/$defs/DisplayInfo"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Android Displays",
+          "type": "array"
+        },
+        "cluster_domain": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterDomain"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "evidence",
+        "android_displays",
+        "cluster_domain"
+      ],
+      "title": "DisplayTopology",
+      "type": "object"
+    },
+    "FontStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "cyrillic_coverage": {
+          "$ref": "#/$defs/CyrillicCoverage"
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "font_files_checked": {
+          "minimum": 0,
+          "title": "Font Files Checked",
+          "type": "integer"
+        },
+        "missing_codepoints_sample": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Missing Codepoints Sample",
+          "type": "array"
+        }
+      },
+      "required": [
+        "evidence",
+        "cyrillic_coverage",
+        "font_files_checked"
+      ],
+      "title": "FontStatus",
+      "type": "object"
+    },
+    "GeodeticDatum": {
+      "enum": [
+        "wgs84",
+        "gcj02",
+        "unknown"
+      ],
+      "title": "GeodeticDatum",
+      "type": "string"
+    },
+    "GpsStatus": {
+      "additionalProperties": false,
+      "description": "Координаты в паспорт не пишутся: хранится только смещение от опорной точки бокса.",
+      "properties": {
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "gnss_present": {
+          "title": "Gnss Present",
+          "type": "boolean"
+        },
+        "has_fix": {
+          "title": "Has Fix",
+          "type": "boolean"
+        },
+        "offset_from_reference_m": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Offset From Reference M"
+        },
+        "reported_datum": {
+          "$ref": "#/$defs/GeodeticDatum"
+        }
+      },
+      "required": [
+        "evidence",
+        "gnss_present",
+        "has_fix",
+        "reported_datum"
+      ],
+      "title": "GpsStatus",
+      "type": "object"
+    },
+    "HidePolicy": {
+      "enum": [
+        "protected",
+        "hideable_confirmed"
+      ],
+      "title": "HidePolicy",
+      "type": "string"
+    },
+    "IgnitionState": {
+      "enum": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "title": "IgnitionState",
+      "type": "integer"
+    },
+    "InstallerPolicy": {
+      "enum": [
+        "open",
+        "whitelist_enforced",
+        "blocked",
+        "unknown"
+      ],
+      "title": "InstallerPolicy",
+      "type": "string"
+    },
+    "InstallerStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "install_to_driver_user": {
+          "$ref": "#/$defs/CapabilityState"
+        },
+        "policy": {
+          "$ref": "#/$defs/InstallerPolicy"
+        },
+        "session_install": {
+          "$ref": "#/$defs/CapabilityState"
+        },
+        "split_apk": {
+          "$ref": "#/$defs/CapabilityState"
+        },
+        "whitelisted_installers": {
+          "default": [],
+          "items": {
+            "maxLength": 255,
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Whitelisted Installers",
+          "type": "array"
+        }
+      },
+      "required": [
+        "evidence",
+        "policy",
+        "session_install",
+        "split_apk",
+        "install_to_driver_user"
+      ],
+      "title": "InstallerStatus",
+      "type": "object"
+    },
+    "LocalizationLevel": {
+      "enum": [
+        "1A",
+        "1B",
+        "2",
+        "3"
+      ],
+      "title": "LocalizationLevel",
+      "type": "string"
+    },
+    "NetworkStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "captive_portal_https_url": {
+          "anyOf": [
+            {
+              "format": "uri",
+              "maxLength": 2083,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Captive Portal Https Url"
+        },
+        "captive_portal_mode": {
+          "anyOf": [
+            {
+              "maximum": 2,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Captive Portal Mode"
+        },
+        "clock_offset_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Clock Offset Ms"
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "ntp_server": {
+          "anyOf": [
+            {
+              "maxLength": 253,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ntp Server"
+        },
+        "wifi_connected": {
+          "title": "Wifi Connected",
+          "type": "boolean"
+        },
+        "wifi_hardware": {
+          "title": "Wifi Hardware",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "evidence",
+        "wifi_hardware",
+        "wifi_connected"
+      ],
+      "title": "NetworkStatus",
+      "type": "object"
+    },
+    "OemCapabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "bindings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CapabilityBinding"
+          },
+          "maxItems": 64,
+          "title": "Bindings",
+          "type": "array"
+        },
+        "services": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/OemService"
+          },
+          "maxItems": 1024,
+          "title": "Services",
+          "type": "array"
+        },
+        "vhal_properties": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/VhalProperty"
+          },
+          "maxItems": 2048,
+          "title": "Vhal Properties",
+          "type": "array"
+        }
+      },
+      "title": "OemCapabilities",
+      "type": "object"
+    },
+    "OemService": {
+      "additionalProperties": false,
+      "properties": {
+        "interface": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interface"
+        },
+        "name": {
+          "pattern": "^[A-Za-z0-9_.\\-/@:]{1,160}$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "OemService",
+      "type": "object"
+    },
+    "OtaState": {
+      "enum": [
+        "none",
+        "downloading",
+        "pending_reboot",
+        "unknown"
+      ],
+      "title": "OtaState",
+      "type": "string"
+    },
+    "OverlayCapabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "fabricated_overlays": {
+          "$ref": "#/$defs/CapabilityState"
+        },
+        "fabricated_string_values": {
+          "$ref": "#/$defs/CapabilityState"
+        },
+        "overlay_manager_cmd": {
+          "$ref": "#/$defs/CapabilityState"
+        }
+      },
+      "required": [
+        "evidence",
+        "overlay_manager_cmd",
+        "fabricated_overlays",
+        "fabricated_string_values"
+      ],
+      "title": "OverlayCapabilities",
+      "type": "object"
+    },
+    "OwnerDataGuard": {
+      "additionalProperties": false,
+      "description": "Подтверждения оператора о данных владельца до начала работ (раздел 2.2 ТЗ).",
+      "properties": {
+        "face_id_attestation": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+          "title": "Face Id Attestation",
+          "type": "string"
+        },
+        "key_binding_attestation": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+          "title": "Key Binding Attestation",
+          "type": "string"
+        },
+        "seat_memory_attestation": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+          "title": "Seat Memory Attestation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "seat_memory_attestation",
+        "face_id_attestation",
+        "key_binding_attestation"
+      ],
+      "title": "OwnerDataGuard",
+      "type": "object"
+    },
+    "PackageCategory": {
+      "enum": [
+        "media",
+        "navigation",
+        "vehicle",
+        "system",
+        "other",
+        "unknown"
+      ],
+      "title": "PackageCategory",
+      "type": "string"
+    },
+    "PackageRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/PackageCategory",
+          "default": "unknown"
+        },
+        "enabled_for_driver": {
+          "title": "Enabled For Driver",
+          "type": "boolean"
+        },
+        "hide_confirmation": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hide Confirmation"
+        },
+        "hide_policy": {
+          "$ref": "#/$defs/HidePolicy",
+          "default": "protected"
+        },
+        "installer": {
+          "anyOf": [
+            {
+              "maxLength": 255,
+              "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Installer"
+        },
+        "name": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+          "title": "Name",
+          "type": "string"
+        },
+        "system": {
+          "title": "System",
+          "type": "boolean"
+        },
+        "version_code": {
+          "minimum": 0,
+          "title": "Version Code",
+          "type": "integer"
+        },
+        "version_name": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version Name"
+        }
+      },
+      "required": [
+        "name",
+        "version_code",
+        "system",
+        "enabled_for_driver"
+      ],
+      "title": "PackageRecord",
+      "type": "object"
+    },
+    "PowerSource": {
+      "enum": [
+        "vhal_vendor",
+        "elm327_atrv",
+        "operator_multimeter",
+        "none"
+      ],
+      "title": "PowerSource",
+      "type": "string"
+    },
+    "PowerStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "gear": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VehicleGear"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ignition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IgnitionState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parking_brake_on": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parking Brake On"
+        },
+        "ready_attestation": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+          "title": "Ready Attestation",
+          "type": "string"
+        },
+        "voltage_12v": {
+          "anyOf": [
+            {
+              "maximum": 20,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Voltage 12V"
+        },
+        "voltage_source": {
+          "$ref": "#/$defs/PowerSource"
+        }
+      },
+      "required": [
+        "evidence",
+        "voltage_source",
+        "ready_attestation"
+      ],
+      "title": "PowerStatus",
+      "type": "object"
+    },
+    "ProbeRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Argv",
+          "type": "array"
+        },
+        "captured_at": {
+          "format": "date-time",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "exit_code": {
+          "title": "Exit Code",
+          "type": "integer"
+        },
+        "probe_id": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+          "title": "Probe Id",
+          "type": "string"
+        },
+        "stdout_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Stdout Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "probe_id",
+        "argv",
+        "exit_code",
+        "stdout_sha256",
+        "captured_at",
+        "duration_ms"
+      ],
+      "title": "ProbeRecord",
+      "type": "object"
+    },
+    "SecurityStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "adb_shell_uid": {
+          "minimum": 0,
+          "title": "Adb Shell Uid",
+          "type": "integer"
+        },
+        "bootloader_locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Bootloader Locked"
+        },
+        "debuggable": {
+          "title": "Debuggable",
+          "type": "boolean"
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "root_available": {
+          "title": "Root Available",
+          "type": "boolean"
+        },
+        "selinux": {
+          "$ref": "#/$defs/SelinuxMode"
+        },
+        "verified_boot_state": {
+          "$ref": "#/$defs/VerifiedBootState"
+        },
+        "verity_enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Verity Enabled"
+        }
+      },
+      "required": [
+        "evidence",
+        "verified_boot_state",
+        "bootloader_locked",
+        "verity_enabled",
+        "selinux",
+        "debuggable",
+        "adb_shell_uid",
+        "root_available"
+      ],
+      "title": "SecurityStatus",
+      "type": "object"
+    },
+    "SelinuxMode": {
+      "enum": [
+        "Enforcing",
+        "Permissive",
+        "Disabled"
+      ],
+      "title": "SelinuxMode",
+      "type": "string"
+    },
+    "SlotStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "ab_update": {
+          "title": "Ab Update",
+          "type": "boolean"
+        },
+        "current_slot": {
+          "anyOf": [
+            {
+              "enum": [
+                "_a",
+                "_b"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Current Slot"
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "inactive_slot_clean": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Inactive Slot Clean"
+        },
+        "ota_auto_update_disabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ota Auto Update Disabled"
+        },
+        "ota_state": {
+          "$ref": "#/$defs/OtaState"
+        }
+      },
+      "required": [
+        "evidence",
+        "ab_update",
+        "current_slot",
+        "ota_state",
+        "ota_auto_update_disabled",
+        "inactive_slot_clean"
+      ],
+      "title": "SlotStatus",
+      "type": "object"
+    },
+    "StorageStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "data_free_bytes": {
+          "minimum": 0,
+          "title": "Data Free Bytes",
+          "type": "integer"
+        },
+        "data_total_bytes": {
+          "exclusiveMinimum": 0,
+          "title": "Data Total Bytes",
+          "type": "integer"
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "planned_install_bytes": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Planned Install Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "evidence",
+        "data_total_bytes",
+        "data_free_bytes"
+      ],
+      "title": "StorageStatus",
+      "type": "object"
+    },
+    "UserTopology": {
+      "additionalProperties": false,
+      "properties": {
+        "driver_user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "Driver User Id",
+          "type": "integer"
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "foreground_user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "Foreground User Id",
+          "type": "integer"
+        },
+        "headless_system_user_mode": {
+          "title": "Headless System User Mode",
+          "type": "boolean"
+        },
+        "system_user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "System User Id",
+          "type": "integer"
+        },
+        "users": {
+          "items": {
+            "$ref": "#/$defs/AndroidUser"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Users",
+          "type": "array"
+        }
+      },
+      "required": [
+        "evidence",
+        "headless_system_user_mode",
+        "system_user_id",
+        "driver_user_id",
+        "foreground_user_id",
+        "users"
+      ],
+      "title": "UserTopology",
+      "type": "object"
+    },
+    "VehicleCapability": {
+      "enum": [
+        "hvac_power",
+        "hvac_temperature",
+        "hvac_fan_speed",
+        "hvac_ac",
+        "hvac_recirculation",
+        "hvac_defroster",
+        "seat_heating",
+        "steering_wheel_heating",
+        "window_position",
+        "sunshade_position",
+        "cabin_lights",
+        "media_volume",
+        "media_transport",
+        "steering_wheel_keys",
+        "vehicle_speed",
+        "gear_selection",
+        "parking_brake",
+        "ignition_state",
+        "night_mode",
+        "ev_battery_level",
+        "outside_temperature",
+        "battery_12v_voltage"
+      ],
+      "title": "VehicleCapability",
+      "type": "string"
+    },
+    "VehicleGear": {
+      "enum": [
+        0,
+        1,
+        2,
+        4,
+        8
+      ],
+      "title": "VehicleGear",
+      "type": "integer"
+    },
+    "VehicleIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "device_serial": {
+          "pattern": "^[A-Za-z0-9._\\-]{1,64}$",
+          "title": "Device Serial",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "model_designation": {
+          "anyOf": [
+            {
+              "maxLength": 40,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Designation"
+        },
+        "vin": {
+          "pattern": "^[A-HJ-NPR-Z0-9]{17}$",
+          "title": "Vin",
+          "type": "string"
+        },
+        "vin_source": {
+          "$ref": "#/$defs/VinSource"
+        }
+      },
+      "required": [
+        "evidence",
+        "vin",
+        "vin_source",
+        "device_serial"
+      ],
+      "title": "VehicleIdentity",
+      "type": "object"
+    },
+    "VerifiedBootState": {
+      "enum": [
+        "green",
+        "yellow",
+        "orange",
+        "red",
+        "unknown"
+      ],
+      "title": "VerifiedBootState",
+      "type": "string"
+    },
+    "VhalAccess": {
+      "enum": [
+        "read",
+        "write",
+        "read_write",
+        "none"
+      ],
+      "title": "VhalAccess",
+      "type": "string"
+    },
+    "VhalChangeMode": {
+      "enum": [
+        "static",
+        "on_change",
+        "continuous"
+      ],
+      "title": "VhalChangeMode",
+      "type": "string"
+    },
+    "VhalProperty": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/VhalAccess"
+        },
+        "area_ids": {
+          "default": [
+            0
+          ],
+          "items": {
+            "type": "integer"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Area Ids",
+          "type": "array"
+        },
+        "change_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VhalChangeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "prop_id": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "title": "Prop Id",
+          "type": "integer"
+        },
+        "value_type": {
+          "$ref": "#/$defs/VhalValueType"
+        }
+      },
+      "required": [
+        "prop_id",
+        "access",
+        "value_type"
+      ],
+      "title": "VhalProperty",
+      "type": "object"
+    },
+    "VhalValueType": {
+      "enum": [
+        "STRING",
+        "BOOLEAN",
+        "INT32",
+        "INT32_VEC",
+        "INT64",
+        "INT64_VEC",
+        "FLOAT",
+        "FLOAT_VEC",
+        "BYTES",
+        "MIXED"
+      ],
+      "title": "VhalValueType",
+      "type": "string"
+    },
+    "VinSource": {
+      "enum": [
+        "vhal_info_vin",
+        "operator_document",
+        "operator_plate"
+      ],
+      "title": "VinSource",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "attestations": {
+      "items": {
+        "$ref": "#/$defs/Attestation"
+      },
+      "maxItems": 256,
+      "minItems": 1,
+      "title": "Attestations",
+      "type": "array"
+    },
+    "build": {
+      "$ref": "#/$defs/BuildInfo"
+    },
+    "captured_at": {
+      "format": "date-time",
+      "title": "Captured At",
+      "type": "string"
+    },
+    "displays": {
+      "$ref": "#/$defs/DisplayTopology"
+    },
+    "fonts": {
+      "$ref": "#/$defs/FontStatus"
+    },
+    "gps": {
+      "$ref": "#/$defs/GpsStatus"
+    },
+    "identity": {
+      "$ref": "#/$defs/VehicleIdentity"
+    },
+    "installer": {
+      "$ref": "#/$defs/InstallerStatus"
+    },
+    "localization_level": {
+      "$ref": "#/$defs/LocalizationLevel"
+    },
+    "network": {
+      "$ref": "#/$defs/NetworkStatus"
+    },
+    "oem_capabilities": {
+      "$ref": "#/$defs/OemCapabilities"
+    },
+    "overlays": {
+      "$ref": "#/$defs/OverlayCapabilities"
+    },
+    "owner_data": {
+      "$ref": "#/$defs/OwnerDataGuard"
+    },
+    "packages": {
+      "items": {
+        "$ref": "#/$defs/PackageRecord"
+      },
+      "maxItems": 4096,
+      "title": "Packages",
+      "type": "array"
+    },
+    "power": {
+      "$ref": "#/$defs/PowerStatus"
+    },
+    "probes": {
+      "items": {
+        "$ref": "#/$defs/ProbeRecord"
+      },
+      "maxItems": 4096,
+      "minItems": 1,
+      "title": "Probes",
+      "type": "array"
+    },
+    "profile_id": {
+      "format": "uuid",
+      "title": "Profile Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "security": {
+      "$ref": "#/$defs/SecurityStatus"
+    },
+    "slots": {
+      "$ref": "#/$defs/SlotStatus"
+    },
+    "storage": {
+      "$ref": "#/$defs/StorageStatus"
+    },
+    "tool_version": {
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([.\\-+][A-Za-z0-9.]+)?$",
+      "title": "Tool Version",
+      "type": "string"
+    },
+    "users": {
+      "$ref": "#/$defs/UserTopology"
+    }
+  },
+  "required": [
+    "profile_id",
+    "tool_version",
+    "captured_at",
+    "identity",
+    "build",
+    "slots",
+    "users",
+    "owner_data",
+    "storage",
+    "security",
+    "overlays",
+    "installer",
+    "localization_level",
+    "displays",
+    "packages",
+    "oem_capabilities",
+    "fonts",
+    "network",
+    "gps",
+    "power",
+    "probes",
+    "attestations"
+  ],
+  "title": "VehicleProfile",
+  "type": "object"
+}

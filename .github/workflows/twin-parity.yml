@@ -1,0 +1,83 @@
+name: twin-parity
+
+# Цифровой двойник AAOS на Linux-машине GitHub с KVM. Запускается вручную:
+# Actions → twin-parity → Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Профиль двойника
+        type: choice
+        default: parity-user
+        options: [parity-user, parity-vhal]
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PROFILE: ${{ inputs.profile }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Доступ к KVM для эмулятора
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Папка двойника на большом диске
+        run: |
+          sudo mkdir -p /mnt/bz3x-twin
+          sudo chown "$USER" /mnt/bz3x-twin
+          echo "BZ3X_TWIN_HOME=/mnt/bz3x-twin" >> "$GITHUB_ENV"
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.21"
+
+      - run: uv sync --locked
+
+      - name: Кэш закреплённых архивов SDK
+        uses: actions/cache@v6
+        with:
+          path: /mnt/bz3x-twin/cache
+          key: sdk-${{ runner.os }}-${{ inputs.profile }}-${{ hashFiles('src/bz3x_studio/twin/sdk_catalog.json') }}
+
+      - name: SDK (сверка SHA-1 каждого архива)
+        run: uv run --no-sync bz3x-studio twin sdk-install --profile "$PROFILE"
+
+      - name: Проверка машины
+        continue-on-error: true
+        run: uv run --no-sync bz3x-studio twin doctor --profile "$PROFILE" --ram-mb 4096
+
+      - name: Запуск двойника
+        run: >
+          uv run --no-sync bz3x-studio twin up --profile "$PROFILE"
+          --headless --gpu swiftshader_indirect --ram-mb 4096 --boot-timeout 1500
+
+      - name: Профиль водителя
+        run: uv run --no-sync bz3x-studio twin provision --profile "$PROFILE"
+
+      - name: Проверка Production-Parity
+        run: >
+          uv run --no-sync bz3x-studio twin parity --profile "$PROFILE"
+          --json "parity-$PROFILE.json"
+
+      - name: Остановка
+        if: always()
+        run: uv run --no-sync bz3x-studio twin down --profile "$PROFILE" || true
+
+      - name: Отчёт и журнал эмулятора
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: parity-${{ inputs.profile }}
+          path: |
+            parity-${{ inputs.profile }}.json
+            ~/.bz3x-ru-studio/logs/
+          if-no-files-found: warn

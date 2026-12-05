@@ -1,0 +1,131 @@
+{
+  "$defs": {
+    "AssetKind": {
+      "enum": [
+        "android_tool",
+        "emulator",
+        "system_image",
+        "apk",
+        "onnx_model",
+        "tts_voice",
+        "font",
+        "map_data",
+        "other"
+      ],
+      "title": "AssetKind",
+      "type": "string"
+    },
+    "OfflineAsset": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AssetKind"
+        },
+        "license": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "License"
+        },
+        "path": {
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9._\\-]+(/[A-Za-z0-9._\\-]+)*$",
+          "title": "Path",
+          "type": "string"
+        },
+        "required_by": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Required By",
+          "type": "array"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        },
+        "source": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "upstream_sha1": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{40}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Upstream Sha1"
+        },
+        "version": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kind",
+        "version",
+        "sha256",
+        "size_bytes",
+        "source",
+        "required_by"
+      ],
+      "title": "OfflineAsset",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "assets": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/OfflineAsset"
+      },
+      "maxItems": 4096,
+      "title": "Assets",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "updated_at"
+  ],
+  "title": "OfflineManifest",
+  "type": "object"
+}

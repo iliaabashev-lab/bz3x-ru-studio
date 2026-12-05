@@ -1,0 +1,883 @@
+{
+  "$defs": {
+    "AppOpen": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/KnownApp"
+        },
+        "intent": {
+          "const": "app.open",
+          "default": "app.open",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "app"
+      ],
+      "title": "AppOpen",
+      "type": "object"
+    },
+    "CabinLight": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "const": "cabin.light",
+          "default": "cabin.light",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "on": {
+          "title": "On",
+          "type": "boolean"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "on"
+      ],
+      "title": "CabinLight",
+      "type": "object"
+    },
+    "CardAction": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "navigate",
+            "dismiss"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 24,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "point": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GeoPoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "kind",
+        "label"
+      ],
+      "title": "CardAction",
+      "type": "object"
+    },
+    "Clarify": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "const": "dialog.clarify",
+          "default": "dialog.clarify",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "question": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "question"
+      ],
+      "title": "Clarify",
+      "type": "object"
+    },
+    "ClimateAc": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "const": "climate.ac",
+          "default": "climate.ac",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "on": {
+          "title": "On",
+          "type": "boolean"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "on"
+      ],
+      "title": "ClimateAc",
+      "type": "object"
+    },
+    "ClimateFan": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "const": "climate.fan",
+          "default": "climate.fan",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "level": {
+          "maximum": 10,
+          "minimum": 0,
+          "title": "Level",
+          "type": "integer"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "level"
+      ],
+      "title": "ClimateFan",
+      "type": "object"
+    },
+    "ClimatePower": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "const": "climate.power",
+          "default": "climate.power",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "on": {
+          "title": "On",
+          "type": "boolean"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "on"
+      ],
+      "title": "ClimatePower",
+      "type": "object"
+    },
+    "ClimateTemperature": {
+      "additionalProperties": false,
+      "description": "Диапазон машины берётся из конфигурации VHAL; здесь только грубая граница.",
+      "properties": {
+        "celsius": {
+          "maximum": 32,
+          "minimum": 15,
+          "multipleOf": 0.5,
+          "title": "Celsius",
+          "type": "number"
+        },
+        "intent": {
+          "const": "climate.temperature",
+          "default": "climate.temperature",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        },
+        "zone": {
+          "$ref": "#/$defs/Seat"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "zone",
+        "celsius"
+      ],
+      "title": "ClimateTemperature",
+      "type": "object"
+    },
+    "GeoPoint": {
+      "additionalProperties": false,
+      "description": "WGS-84. Приложение пересчитывает в систему навигатора само.",
+      "properties": {
+        "lat": {
+          "maximum": 90,
+          "minimum": -90,
+          "title": "Lat",
+          "type": "number"
+        },
+        "lon": {
+          "maximum": 180,
+          "minimum": -180,
+          "title": "Lon",
+          "type": "number"
+        }
+      },
+      "required": [
+        "lat",
+        "lon"
+      ],
+      "title": "GeoPoint",
+      "type": "object"
+    },
+    "KnownApp": {
+      "enum": [
+        "navigator",
+        "music",
+        "rustore",
+        "files",
+        "video"
+      ],
+      "title": "KnownApp",
+      "type": "string"
+    },
+    "MediaTransport": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "play",
+            "pause",
+            "next",
+            "previous"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "intent": {
+          "const": "media.transport",
+          "default": "media.transport",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "action"
+      ],
+      "title": "MediaTransport",
+      "type": "object"
+    },
+    "MediaVolume": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "const": "media.volume",
+          "default": "media.volume",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "mode": {
+          "enum": [
+            "set",
+            "delta"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        },
+        "value": {
+          "maximum": 100,
+          "minimum": -100,
+          "title": "Value",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "mode",
+        "value"
+      ],
+      "title": "MediaVolume",
+      "type": "object"
+    },
+    "NavigateTo": {
+      "additionalProperties": false,
+      "properties": {
+        "destination": {
+          "enum": [
+            "home",
+            "work",
+            "place"
+          ],
+          "title": "Destination",
+          "type": "string"
+        },
+        "intent": {
+          "const": "nav.route",
+          "default": "nav.route",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GeoPoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "destination"
+      ],
+      "title": "NavigateTo",
+      "type": "object"
+    },
+    "ResultCard": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/CardAction"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "title": "Actions",
+          "type": "array"
+        },
+        "address": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Address"
+        },
+        "distance_m": {
+          "anyOf": [
+            {
+              "maximum": 5000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Distance M"
+        },
+        "point": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GeoPoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "subtitle": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subtitle"
+        },
+        "title": {
+          "maxLength": 60,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "actions"
+      ],
+      "title": "ResultCard",
+      "type": "object"
+    },
+    "RouteTier": {
+      "enum": [
+        "fast_path_offline",
+        "smart_nlu",
+        "geo_web_search"
+      ],
+      "title": "RouteTier",
+      "type": "string"
+    },
+    "Seat": {
+      "enum": [
+        "driver",
+        "passenger",
+        "all"
+      ],
+      "title": "Seat",
+      "type": "string"
+    },
+    "SeatHeat": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "const": "seat.heat",
+          "default": "seat.heat",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "level": {
+          "maximum": 3,
+          "minimum": 0,
+          "title": "Level",
+          "type": "integer"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        },
+        "seat": {
+          "$ref": "#/$defs/Seat"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "seat",
+        "level"
+      ],
+      "title": "SeatHeat",
+      "type": "object"
+    },
+    "SteeringHeat": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "const": "steering.heat",
+          "default": "steering.heat",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "on": {
+          "title": "On",
+          "type": "boolean"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "on"
+      ],
+      "title": "SteeringHeat",
+      "type": "object"
+    },
+    "SunshadePosition": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "const": "sunshade.position",
+          "default": "sunshade.position",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "open_percent": {
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Open Percent",
+          "type": "integer"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "open_percent"
+      ],
+      "title": "SunshadePosition",
+      "type": "object"
+    },
+    "WebSearch": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "const": "web.search",
+          "default": "web.search",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "query": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Query",
+          "type": "string"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        },
+        "use_location": {
+          "title": "Use Location",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "query",
+        "use_location"
+      ],
+      "title": "WebSearch",
+      "type": "object"
+    },
+    "WindowName": {
+      "enum": [
+        "driver",
+        "passenger",
+        "rear_left",
+        "rear_right",
+        "all"
+      ],
+      "title": "WindowName",
+      "type": "string"
+    },
+    "WindowPosition": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "const": "window.position",
+          "default": "window.position",
+          "title": "Intent",
+          "type": "string"
+        },
+        "intent_id": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Intent Id",
+          "type": "integer"
+        },
+        "open_percent": {
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Open Percent",
+          "type": "integer"
+        },
+        "requires_parking": {
+          "title": "Requires Parking",
+          "type": "boolean"
+        },
+        "window": {
+          "$ref": "#/$defs/WindowName"
+        }
+      },
+      "required": [
+        "intent_id",
+        "requires_parking",
+        "window",
+        "open_percent"
+      ],
+      "title": "WindowPosition",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "card": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResultCard"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "intents": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "app.open": "#/$defs/AppOpen",
+            "cabin.light": "#/$defs/CabinLight",
+            "climate.ac": "#/$defs/ClimateAc",
+            "climate.fan": "#/$defs/ClimateFan",
+            "climate.power": "#/$defs/ClimatePower",
+            "climate.temperature": "#/$defs/ClimateTemperature",
+            "dialog.clarify": "#/$defs/Clarify",
+            "media.transport": "#/$defs/MediaTransport",
+            "media.volume": "#/$defs/MediaVolume",
+            "nav.route": "#/$defs/NavigateTo",
+            "seat.heat": "#/$defs/SeatHeat",
+            "steering.heat": "#/$defs/SteeringHeat",
+            "sunshade.position": "#/$defs/SunshadePosition",
+            "web.search": "#/$defs/WebSearch",
+            "window.position": "#/$defs/WindowPosition"
+          },
+          "propertyName": "intent"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/ClimatePower"
+          },
+          {
+            "$ref": "#/$defs/ClimateTemperature"
+          },
+          {
+            "$ref": "#/$defs/ClimateFan"
+          },
+          {
+            "$ref": "#/$defs/ClimateAc"
+          },
+          {
+            "$ref": "#/$defs/SeatHeat"
+          },
+          {
+            "$ref": "#/$defs/SteeringHeat"
+          },
+          {
+            "$ref": "#/$defs/WindowPosition"
+          },
+          {
+            "$ref": "#/$defs/SunshadePosition"
+          },
+          {
+            "$ref": "#/$defs/CabinLight"
+          },
+          {
+            "$ref": "#/$defs/MediaVolume"
+          },
+          {
+            "$ref": "#/$defs/MediaTransport"
+          },
+          {
+            "$ref": "#/$defs/NavigateTo"
+          },
+          {
+            "$ref": "#/$defs/WebSearch"
+          },
+          {
+            "$ref": "#/$defs/AppOpen"
+          },
+          {
+            "$ref": "#/$defs/Clarify"
+          }
+        ]
+      },
+      "maxItems": 5,
+      "minItems": 1,
+      "title": "Intents",
+      "type": "array"
+    },
+    "locale": {
+      "const": "ru-RU",
+      "default": "ru-RU",
+      "title": "Locale",
+      "type": "string"
+    },
+    "request_id": {
+      "format": "uuid",
+      "title": "Request Id",
+      "type": "string"
+    },
+    "route": {
+      "$ref": "#/$defs/RouteTier"
+    },
+    "route_reason": {
+      "maxLength": 120,
+      "minLength": 1,
+      "title": "Route Reason",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "spoken_reply": {
+      "maxLength": 280,
+      "minLength": 1,
+      "title": "Spoken Reply",
+      "type": "string"
+    },
+    "utterance": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Utterance",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "created_at",
+    "utterance",
+    "route",
+    "route_reason",
+    "intents",
+    "spoken_reply"
+  ],
+  "title": "VoiceTurn",
+  "type": "object"
+}

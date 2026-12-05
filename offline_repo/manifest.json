@@ -1,0 +1,149 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-05T23:34:00.822400Z",
+  "assets": [
+    {
+      "path": "android/arm64-v8a-34-ext9_playstore_r05.zip",
+      "kind": "system_image",
+      "version": "5",
+      "sha256": "8f4cf67394d96153966b6c207f876a4b75cfe90d84a2d75ae188c9a0304d8970",
+      "size_bytes": 1409599754,
+      "source": "https://dl.google.com/android/repository/sys-img/android-automotive/arm64-v8a-34-ext9_playstore_r05.zip",
+      "upstream_sha1": "8cc872c770720ce9123d0e28582b95bd2592364e",
+      "license": "android-sdk-license",
+      "required_by": [
+        "twin"
+      ]
+    },
+    {
+      "path": "android/arm64-v8a-34-ext9_r06.zip",
+      "kind": "system_image",
+      "version": "6",
+      "sha256": "6a08ab7e72babedc1d48e62a729b7622610ed893e3c3350f9f802a1b7b8b75df",
+      "size_bytes": 1337706545,
+      "source": "https://dl.google.com/android/repository/sys-img/android-automotive/arm64-v8a-34-ext9_r06.zip",
+      "upstream_sha1": "04e35f8719b4c50f8827fb5fb8d530f112c74796",
+      "license": "android-sdk-license",
+      "required_by": [
+        "twin"
+      ]
+    },
+    {
+      "path": "android/emulator-darwin_aarch64-16970787.zip",
+      "kind": "emulator",
+      "version": "37.3.10",
+      "sha256": "9824ef77c4319fe123e6446d9a8b88e49c51eea458ef85986f7fc309499ee3ac",
+      "size_bytes": 420629851,
+      "source": "https://dl.google.com/android/repository/emulator-darwin_aarch64-16970787.zip",
+      "upstream_sha1": "3ec739595d44092e835f006d806dd380bc8d6dd7",
+      "license": "android-sdk-license",
+      "required_by": [
+        "twin"
+      ]
+    },
+    {
+      "path": "android/emulator-darwin_x64-16970787.zip",
+      "kind": "emulator",
+      "version": "37.3.10",
+      "sha256": "fd9bcc7b35946e86f85d6b989db71d05830e0b97692c89a29da426225cc97395",
+      "size_bytes": 487638528,
+      "source": "https://dl.google.com/android/repository/emulator-darwin_x64-16970787.zip",
+      "upstream_sha1": "8845fc2dd60325425e3013dd0ed2c50e0beb68c0",
+      "license": "android-sdk-license",
+      "required_by": [
+        "twin"
+      ]
+    },
+    {
+      "path": "android/emulator-linux_x64-16970787.zip",
+      "kind": "emulator",
+      "version": "37.3.10",
+      "sha256": "a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26",
+      "size_bytes": 350068887,
+      "source": "https://dl.google.com/android/repository/emulator-linux_x64-16970787.zip",
+      "upstream_sha1": "5f7314368fc6c05c937f6991bb4106214dc389e7",
+      "license": "android-sdk-license",
+      "required_by": [
+        "twin"
+      ]
+    },
+    {
+      "path": "android/emulator-windows_x64-16970787.zip",
+      "kind": "emulator",
+      "version": "37.3.10",
+      "sha256": "d069eab462ea1da4a18e21b0887c4f95ea240ffba26a1760db056a6f1b0c0338",
+      "size_bytes": 456613348,
+      "source": "https://dl.google.com/android/repository/emulator-windows_x64-16970787.zip",
+      "upstream_sha1": "7599293267e61ce67423f87848ff8219da09258b",
+      "license": "android-sdk-license",
+      "required_by": [
+        "twin"
+      ]
+    },
+    {
+      "path": "android/platform-tools_r37.0.3-darwin.zip",
+      "kind": "android_tool",
+      "version": "37.0.3",
+      "sha256": "df21339b9371fef9b19264404338dc686f59a88a1dce634b963da344909001d6",
+      "size_bytes": 16597626,
+      "source": "https://dl.google.com/android/repository/platform-tools_r37.0.3-darwin.zip",
+      "upstream_sha1": "d48920e2650321710b4d15d3acd9e277d59cd55b",
+      "license": "android-sdk-license",
+      "required_by": [
+        "twin"
+      ]
+    },
+    {
+      "path": "android/platform-tools_r37.0.3-linux.zip",
+      "kind": "android_tool",
+      "version": "37.0.3",
+      "sha256": "214548146cadb2ca3508143d8a1d4be4c59de5bb837253e3ede89ed74cf450d1",
+      "size_bytes": 9571024,
+      "source": "https://dl.google.com/android/repository/platform-tools_r37.0.3-linux.zip",
+      "upstream_sha1": "e1579b288a7ae4e9bc28dedec6a154d78b3c04ed",
+      "license": "android-sdk-license",
+      "required_by": [
+        "twin"
+      ]
+    },
+    {
+      "path": "android/platform-tools_r37.0.3-win.zip",
+      "kind": "android_tool",
+      "version": "37.0.3",
+      "sha256": "89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d",
+      "size_bytes": 8188601,
+      "source": "https://dl.google.com/android/repository/platform-tools_r37.0.3-win.zip",
+      "upstream_sha1": "7fea85bc18d0480bc81d3603952d666f49496e5a",
+      "license": "android-sdk-license",
+      "required_by": [
+        "twin"
+      ]
+    },
+    {
+      "path": "android/x86_64-34-ext9_playstore_r05.zip",
+      "kind": "system_image",
+      "version": "5",
+      "sha256": "ee0b4bbbd8c391985be79f4afcf44adff35b3ea1d8eabcbe73ce05077b250048",
+      "size_bytes": 1451719692,
+      "source": "https://dl.google.com/android/repository/sys-img/android-automotive/x86_64-34-ext9_playstore_r05.zip",
+      "upstream_sha1": "06ed06ff88581d80f4fe6b458fdcfacd2d112e6a",
+      "license": "android-sdk-license",
+      "required_by": [
+        "twin"
+      ]
+    },
+    {
+      "path": "android/x86_64-34-ext9_r06.zip",
+      "kind": "system_image",
+      "version": "6",
+      "sha256": "5a5431ff277b91a7c6e2f97700d71901479dbc91e2b02fff7e9618d9d27be770",
+      "size_bytes": 1367926734,
+      "source": "https://dl.google.com/android/repository/sys-img/android-automotive/x86_64-34-ext9_r06.zip",
+      "upstream_sha1": "5d31ff6ef6d522ba3428f0acc41eea6655a4d741",
+      "license": "android-sdk-license",
+      "required_by": [
+        "twin"
+      ]
+    }
+  ]
+}
