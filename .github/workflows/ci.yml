@@ -2,7 +2,14 @@ name: ci
 
 on:
   push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md"]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -13,8 +20,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.11", "3.12"]
+        # В приватном репозитории минуты macOS и Windows списываются быстрее минут
+        # Linux, поэтому нижняя граница Python 3.11 проверяется только на Linux.
+        include:
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: ubuntu-latest, python: "3.12" }
+          - { os: windows-latest, python: "3.12" }
+          - { os: macos-latest, python: "3.12" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -41,6 +53,22 @@ jobs:
 
       - name: JSON Schema совпадают с контрактами
         run: uv run --no-sync bz3x-studio schemas check
+
+      - name: Сценарии запуска разбираются PowerShell
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($file in Get-ChildItem scripts -Filter *.ps1) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors)
+            if ($errors) { $failed = $true; $errors | ForEach-Object { "$($file.Name): $_" } }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Сценарии запуска разбираются sh
+        if: runner.os != 'Windows'
+        run: for f in scripts/*.sh scripts/*.command; do [ ! -e "$f" ] || sh -n "$f"; done
 
       - name: requirements.lock совпадает с uv.lock
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'

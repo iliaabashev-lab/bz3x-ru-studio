@@ -1,27 +1,39 @@
 name: twin-parity
 
 # Цифровой двойник AAOS на Linux-машине GitHub с KVM. Запускается вручную:
-# Actions → twin-parity → Run workflow.
+# Actions → twin-parity → Run workflow. Профили идут параллельно на разных машинах.
 on:
   workflow_dispatch:
     inputs:
       profile:
         description: Профиль двойника
         type: choice
-        default: parity-user
-        options: [parity-user, parity-vhal]
+        default: both
+        options: [both, parity-user, parity-vhal]
 
 permissions:
   contents: read
 
 jobs:
   parity:
+    name: ${{ matrix.profile }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJSON(inputs.profile == 'both' && '["parity-user","parity-vhal"]' || format('["{0}"]', inputs.profile)) }}
     env:
-      PROFILE: ${{ inputs.profile }}
+      PROFILE: ${{ matrix.profile }}
     steps:
       - uses: actions/checkout@v7
+
+      - name: Машина GitHub (процессоры, память, диск, KVM)
+        run: |
+          echo "процессоров: $(nproc)"
+          free -m
+          df -h / /mnt
+          ls -l /dev/kvm || echo "нет /dev/kvm: аппаратного ускорения не будет"
 
       - name: Доступ к KVM для эмулятора
         run: |
@@ -30,11 +42,14 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Папка двойника на большом диске
+      - name: Место под SDK и образ
         run: |
-          sudo mkdir -p /mnt/bz3x-twin
-          sudo chown "$USER" /mnt/bz3x-twin
-          echo "BZ3X_TWIN_HOME=/mnt/bz3x-twin" >> "$GITHUB_ENV"
+          # Предустановленные SDK машины GitHub двойнику не нужны: у него свои закреплённые версии.
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+          echo "BZ3X_TWIN_HOME=$RUNNER_TEMP/bz3x-twin" >> "$GITHUB_ENV"
+          echo "BZ3X_STUDIO_HOME=$RUNNER_TEMP/bz3x-data" >> "$GITHUB_ENV"
+          echo "ADB_PORT=$(sed -n 's/^adb_server_port = //p' src/bz3x_studio/twin/profiles/$PROFILE.toml)" >> "$GITHUB_ENV"
 
       - uses: astral-sh/setup-uv@v7
         with:
@@ -45,8 +60,8 @@ jobs:
       - name: Кэш закреплённых архивов SDK
         uses: actions/cache@v6
         with:
-          path: /mnt/bz3x-twin/cache
-          key: sdk-${{ runner.os }}-${{ inputs.profile }}-${{ hashFiles('src/bz3x_studio/twin/sdk_catalog.json') }}
+          path: ${{ runner.temp }}/bz3x-twin/cache
+          key: sdk-${{ runner.os }}-${{ matrix.profile }}-${{ hashFiles('src/bz3x_studio/twin/sdk_catalog.json') }}
 
       - name: SDK (сверка SHA-1 каждого архива)
         run: uv run --no-sync bz3x-studio twin sdk-install --profile "$PROFILE"
@@ -58,7 +73,7 @@ jobs:
       - name: Запуск двойника
         run: >
           uv run --no-sync bz3x-studio twin up --profile "$PROFILE"
-          --headless --gpu swiftshader_indirect --ram-mb 4096 --boot-timeout 1500
+          --headless --gpu swiftshader_indirect --ram-mb 4096 --boot-timeout 1800
 
       - name: Профиль водителя
         run: uv run --no-sync bz3x-studio twin provision --profile "$PROFILE"
@@ -66,18 +81,26 @@ jobs:
       - name: Проверка Production-Parity
         run: >
           uv run --no-sync bz3x-studio twin parity --profile "$PROFILE"
-          --json "parity-$PROFILE.json"
+          --json "$BZ3X_STUDIO_HOME/logs/parity-$PROFILE.json"
+
+      - name: Журнал Android (logcat)
+        if: always()
+        run: |
+          adb="$BZ3X_TWIN_HOME/sdk/platform-tools/adb"
+          if [ -x "$adb" ]; then
+            mkdir -p "$BZ3X_STUDIO_HOME/logs"
+            "$adb" -P "$ADB_PORT" devices -l || true
+            timeout 120 "$adb" -P "$ADB_PORT" -e logcat -d > "$BZ3X_STUDIO_HOME/logs/logcat-$PROFILE.txt" 2>&1 || true
+          fi
 
       - name: Остановка
         if: always()
         run: uv run --no-sync bz3x-studio twin down --profile "$PROFILE" || true
 
-      - name: Отчёт и журнал эмулятора
+      - name: Отчёт и журналы
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: parity-${{ inputs.profile }}
-          path: |
-            parity-${{ inputs.profile }}.json
-            ~/.bz3x-ru-studio/logs/
+          name: parity-${{ matrix.profile }}
+          path: ${{ runner.temp }}/bz3x-data/logs/
           if-no-files-found: warn
