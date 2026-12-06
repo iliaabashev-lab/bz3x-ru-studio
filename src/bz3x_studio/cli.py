@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import sqlite3
@@ -264,6 +265,13 @@ def _twin_profile(args: argparse.Namespace) -> TwinProfile:
     return profile
 
 
+def _tail(path: Path, lines: int = 25) -> str:
+    if not path.is_file():
+        return "(журнала нет)"
+    text = path.read_bytes().decode("utf-8", errors="replace")
+    return "\n".join(text.splitlines()[-lines:])
+
+
 def _runner(profile: TwinProfile, sdk_root: Path, *, harness: bool) -> AdbRunner:
     adb = adb_binary(sdk_root)
     if not adb.is_file():
@@ -325,11 +333,23 @@ def cmd_twin(args: argparse.Namespace) -> int:
             skip_adb_auth=args.skip_adb_auth,
         )
         env = twin_environment(sdk_root, avd_home, profile.adb_server_port)
+        runner = _runner(profile, sdk_root, harness=True)
+        runner.start_server()
         log_path = layout.logs / f"{profile.avd_name}.emulator.log"
         with log_path.open("ab") as log:
-            subprocess.Popen(argv, env=env, stdout=log, stderr=subprocess.STDOUT)  # noqa: S603
+            process = subprocess.Popen(argv, env=env, stdout=log, stderr=subprocess.STDOUT)  # noqa: S603
         _print(f"Эмулятор запущен, журнал: {log_path}. Ждём загрузку ...")
-        _runner(profile, sdk_root, harness=True).wait_for_boot(timeout_s=args.boot_timeout)
+        try:
+            runner.wait_for_boot(timeout_s=args.boot_timeout, alive=lambda: process.poll() is None)
+        except TwinCommandError as exc:
+            # Зависший эмулятор не оставляем: он держит порт и память ноутбука.
+            if process.poll() is None:
+                runner.run(["emu", "kill"], check=False)
+                try:
+                    process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+            raise CliError(f"{exc}. Конец журнала эмулятора:\n{_tail(log_path)}") from exc
         _print("Двойник загружен.")
         return 0
     if args.action == "fault":
@@ -399,26 +419,36 @@ def _apply_fault(
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
-    layout = _layout()
-    twin = None if args.twin == "auto" else args.twin == "yes"
-    steps = run_setup(
-        Path(args.bundle).resolve(),
-        layout=layout,
-        twin_home=_twin_home(layout),
-        manifest_path=Path(args.manifest),
-        twin=twin,
-        notify=_print,
-    )
-    _print()
-    width = max(len(step.level) for step in steps)
-    for step in steps:
-        _print(f"{step.level:<{width}}  {step.text}")
-    _print()
-    if any(step.level == "ОШИБКА" for step in steps):
-        _print("Подготовка НЕ закончена: исправьте пункт «ОШИБКА» и нажмите кнопку 1 ещё раз.")
-        return 1
-    _print("ГОТОВО. Ноутбук подготовлен. У машины нажмите кнопку 2.")
-    return 0
+    with contextlib.ExitStack() as stack:
+        log = stack.enter_context(Path(args.log).open("a", encoding="utf-8")) if args.log else None
+
+        def say(text: str = "") -> None:
+            _print(text)
+            if log is not None:
+                log.write(text + "\n")
+                log.flush()
+
+        say(f"--- {datetime.now(UTC).isoformat(timespec='seconds')} bz3x-studio {__version__}")
+        layout = _layout()
+        twin = None if args.twin == "auto" else args.twin == "yes"
+        steps = run_setup(
+            Path(args.bundle).resolve(),
+            layout=layout,
+            twin_home=_twin_home(layout),
+            manifest_path=Path(args.manifest),
+            twin=twin,
+            notify=say,
+        )
+        say()
+        width = max(len(step.level) for step in steps)
+        for step in steps:
+            say(f"{step.level:<{width}}  {step.text}")
+        say()
+        if any(step.level == "ОШИБКА" for step in steps):
+            say("Подготовка НЕ закончена: исправьте пункт «ОШИБКА» и нажмите кнопку 1 ещё раз.")
+            return 1
+        say("ГОТОВО. Ноутбук подготовлен. У машины нажмите кнопку 2.")
+        return 0
 
 
 # --- кнопка 2: машина, Фаза 0 (только чтение) --------------------------------------
@@ -610,6 +640,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="ставить двойника: auto решает по памяти и месту",
     )
     setup.add_argument("--manifest", default=str(_project_path("offline_repo", "manifest.json")))
+    setup.add_argument("--log", help="дописывать вывод в этот файл")
     setup.set_defaults(handler=cmd_setup)
 
     car = sub.add_parser("car", help="машина: Фаза 0, только чтение")

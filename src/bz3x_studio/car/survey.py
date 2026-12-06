@@ -17,8 +17,16 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from bz3x_studio.contracts.vehicle_profile import BuildInfo
-from bz3x_studio.identity import mask_vin, vin_check_digit_ok
-from bz3x_studio.twin.parity import ParsedUser, parse_int, parse_packages, parse_user_list
+from bz3x_studio.identity import mask_vin
+from bz3x_studio.twin.faults import parse_df_available_kib
+from bz3x_studio.twin.parity import (
+    DisplayFact,
+    ParsedUser,
+    parse_displays,
+    parse_int,
+    parse_packages,
+    parse_user_list,
+)
 
 FIVE_GIB = 5 * 1024**3
 # VHAL INFO_VIN (0x11100100). Читается, только если производитель открыл его для shell.
@@ -46,11 +54,8 @@ SURVEY_PROBES: dict[str, tuple[str, ...]] = {
 }
 
 _PROP = re.compile(r"^\[([^\]]+)\]: \[(.*)\]$", re.MULTILINE)
-_DF_LINE = re.compile(r"^\S+\s+(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s+(\S+)$", re.MULTILINE)
-_VIN = re.compile(r"\b([A-HJ-NPR-Z0-9]{17})\b")
-_DISPLAY_ID = re.compile(r"displayId (\d+)")
-_DISPLAY_REAL = re.compile(r"\breal (\d+) x (\d+)")
-_DISPLAY_DENSITY = re.compile(r"\bdensity (\d+) \(")
+# Эмулятор отдаёт и VIN с буквой I (1GCARVIN123456789), поэтому без фильтра букв.
+_VHAL_STRING = re.compile(r"\bstring:\s*([A-Z0-9]{17})\b")
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,15 +69,6 @@ class ProbeOutput:
     @property
     def ok(self) -> bool:
         return self.returncode == 0
-
-
-@dataclass(frozen=True, slots=True)
-class DisplayFact:
-    display_id: int
-    name: str
-    width_px: int
-    height_px: int
-    density_dpi: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,40 +96,18 @@ def parse_getprop(text: str) -> dict[str, str]:
     return {match.group(1): match.group(2) for match in _PROP.finditer(text)}
 
 
-def parse_df_free_bytes(text: str, mount: str = "/data") -> int | None:
-    """Свободное место из `df -k`. Toybox печатает столбцы в КиБ."""
-    for match in _DF_LINE.finditer(text):
-        if match.group(4) == mount:
-            return int(match.group(3)) * 1024
-    return None
-
-
-def parse_displays(text: str) -> tuple[DisplayFact, ...]:
-    """Экраны из `dumpsys display`: каждый DisplayInfo{...} один раз по displayId."""
-    found: dict[int, DisplayFact] = {}
-    for chunk in text.split('DisplayInfo{"')[1:]:
-        name = chunk.split('"', 1)[0]
-        ident = _DISPLAY_ID.search(chunk)
-        real = _DISPLAY_REAL.search(chunk)
-        if ident is None or real is None:
-            continue
-        display_id = int(ident.group(1))
-        if display_id in found:
-            continue
-        density = _DISPLAY_DENSITY.search(chunk)
-        found[display_id] = DisplayFact(
-            display_id=display_id,
-            name=name,
-            width_px=int(real.group(1)),
-            height_px=int(real.group(2)),
-            density_dpi=int(density.group(1)) if density else None,
-        )
-    return tuple(found[key] for key in sorted(found))
+def parse_df_free_bytes(text: str) -> int | None:
+    """Свободно на /data. В AAOS 14 df показывает точку монтирования /data/user/0."""
+    try:
+        return parse_df_available_kib(text) * 1024
+    except (ValueError, IndexError):
+        return None
 
 
 def parse_vhal_vin(text: str) -> str | None:
-    """VIN из ответа VHAL. Строка без верной контрольной цифры за VIN не считается."""
-    return next((m.group(1) for m in _VIN.finditer(text) if vin_check_digit_ok(m.group(1))), None)
+    """VIN из ответа `cmd car_service get-property-value` (поле string: ...)."""
+    match = _VHAL_STRING.search(text)
+    return match.group(1) if match else None
 
 
 def build_info_from_props(props: dict[str, str]) -> BuildInfo:
@@ -223,6 +197,11 @@ def save_raw(outputs: dict[str, ProbeOutput], directory: Path) -> None:
         (raw / f"{name}.txt").write_text(text, encoding="utf-8")
 
 
+def _screen(display: DisplayFact) -> str:
+    dpi = f" {display.density_dpi} dpi" if display.density_dpi else ""
+    return f"{display.width_px}×{display.height_px}{dpi}"
+
+
 def _gb(value: int) -> str:
     return f"{value / 1024**3:.1f} ГБ"
 
@@ -234,19 +213,21 @@ class Verdict:
 
 
 def vin_verdict(vhal_vin: str | None, registry_vin: str, *, emulator: bool) -> Verdict:
+    """В тексте только маски VIN: папку отчёта оператор передаёт разработчику."""
+    documents = mask_vin(registry_vin)
     if vhal_vin is None:
         return Verdict(
             "ВНИМАНИЕ",
             "VIN из машины не читается: сверьте VIN на табличке под лобовым стеклом "
-            f"с документами ({registry_vin}).",
+            f"с документами ({documents}).",
         )
     if vhal_vin == registry_vin:
-        return Verdict("OK", f"VIN машины совпал с документами: {vhal_vin}.")
+        return Verdict("OK", f"VIN машины совпал с документами ({documents}).")
     if emulator:
-        return Verdict("ВНИМАНИЕ", f"Двойник отдаёт VIN {vhal_vin}: это не машина клиента.")
+        return Verdict("ВНИМАНИЕ", "Двойник отдаёт свой VIN: это не машина клиента.")
     return Verdict(
         "СТОП",
-        f"VIN машины {vhal_vin}, а в документах {registry_vin}: подключена не та машина.",
+        f"VIN машины {mask_vin(vhal_vin)}, а в документах {documents}: подключена не та машина.",
     )
 
 
@@ -286,16 +267,14 @@ def verdicts(
         driver = next((u for u in facts.users if u.user_id == facts.current_user), None)
         name = f" «{driver.name}»" if driver else ""
         result.append(Verdict("OK", f"Водитель: пользователь {facts.current_user}{name}."))
-    screens = "; ".join(
-        f"{d.width_px}×{d.height_px}" + (f" {d.density_dpi} dpi" if d.density_dpi else "")
-        for d in facts.displays
-    )
-    result.append(
-        Verdict(
-            "OK" if facts.displays else "ВНИМАНИЕ",
-            f"Экранов: {len(facts.displays)}" + (f" ({screens})." if screens else "."),
-        )
-    )
+    physical = [d for d in facts.displays if d.physical]
+    virtual = [d for d in facts.displays if not d.physical]
+    text = f"Экраны Android: физических {len(physical)}"
+    if physical:
+        text += " (" + "; ".join(_screen(d) for d in physical) + ")"
+    if virtual:
+        text += f", виртуальных {len(virtual)} (" + "; ".join(_screen(d) for d in virtual) + ")"
+    result.append(Verdict("OK" if physical else "ВНИМАНИЕ", text + "."))
     slots = f"да, активный {facts.slot_suffix}" if facts.ab_update else "нет"
     result.append(Verdict("OK", f"Слоты обновления A/B: {slots}."))
     result.append(
@@ -330,7 +309,7 @@ def render_report(
     lines = [
         "bZ3X-RU Studio. Фаза 0: проверка машины (только чтение)",
         "=" * 56,
-        f"Машина:   {model}, VIN {registry_vin}",
+        f"Машина:   {model}, VIN {mask_vin(registry_vin)}",
         f"Устройство adb: {serial}",
         f"Время (UTC): {stamp}",
         "",

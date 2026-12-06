@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+from bz3x_studio.car.connect import (
+    HINTS,
+    AdbDevice,
+    CarConnectError,
+    CarLink,
+    parse_devices,
+    validate_address,
+)
+from bz3x_studio.twin.runner import CommandResult
+
+DEVICES_SAMPLE = """List of devices attached
+emulator-5554          device product:sdk_car_x86_64 model:Car_on_x86_64 transport_id:1
+ABC123                 unauthorized usb:1-1 transport_id:2
+192.168.1.50:5555      offline transport_id:3
+XYZ                    no permissions; see [http://developer.android.com/tools/device.html] usb:1-2
+
+"""
+
+
+def test_parse_devices_states() -> None:
+    devices = parse_devices(DEVICES_SAMPLE)
+    assert devices == [
+        AdbDevice("emulator-5554", "device"),
+        AdbDevice("ABC123", "unauthorized"),
+        AdbDevice("192.168.1.50:5555", "offline"),
+        AdbDevice("XYZ", "no permissions"),
+    ]
+    assert devices[0].is_emulator
+    assert not devices[1].is_emulator
+    assert parse_devices("* daemon started successfully\nList of devices attached\n\n") == []
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("192.168.1.50", "192.168.1.50:5555"),
+        (" 10.0.0.7:5556 ", "10.0.0.7:5556"),
+        ("car.local", "car.local:5555"),
+    ],
+)
+def test_validate_address(raw: str, expected: str) -> None:
+    assert validate_address(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["", "a b", "192.168.1.50:", "host;rm -rf /"])
+def test_validate_address_rejects(raw: str) -> None:
+    with pytest.raises(CarConnectError):
+        validate_address(raw)
+
+
+class FakeAdb:
+    """adb-сервер машины: отвечает по сценарию, считает время по фальшивым часам."""
+
+    def __init__(self, devices_outputs: list[str], *, start_output: str = "") -> None:
+        self.devices_outputs = list(devices_outputs)
+        self.start_output = start_output
+        self.calls: list[list[str]] = []
+        self.now = 0.0
+        self.connect_output = "connected to 192.168.1.50:5555"
+
+    def execute(self, argv: Sequence[str], timeout: float) -> CommandResult:
+        args = list(argv[3:])
+        self.calls.append(args)
+        if args[0] == "start-server":
+            return CommandResult(tuple(argv), 0, "", self.start_output)
+        if args[0] == "devices":
+            text = (
+                self.devices_outputs.pop(0)
+                if len(self.devices_outputs) > 1
+                else self.devices_outputs[0]
+            )
+            return CommandResult(tuple(argv), 0, text, "")
+        if args[0] == "connect":
+            return CommandResult(tuple(argv), 0, self.connect_output, "")
+        return CommandResult(tuple(argv), 0, "", "")
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def clock(self) -> float:
+        return self.now
+
+
+def _link(fake: FakeAdb, messages: list[str]) -> CarLink:
+    return CarLink(
+        Path("adb"),
+        port=5039,
+        executor=fake.execute,
+        sleep=fake.sleep,
+        clock=fake.clock,
+        notify=messages.append,
+    )
+
+
+HEADER = "List of devices attached\n"
+
+
+def test_wait_for_car_walks_through_states() -> None:
+    fake = FakeAdb(
+        [
+            HEADER,
+            HEADER,
+            HEADER + "CAR1\tunauthorized\n",
+            HEADER + "CAR1\tunauthorized\n",
+            HEADER + "CAR1\tdevice\n",
+        ]
+    )
+    messages: list[str] = []
+    assert _link(fake, messages).wait_for_car(timeout_s=60, poll_s=3) == "CAR1"
+    # Каждая подсказка печатается один раз, а не на каждом опросе.
+    assert messages == [HINTS["none"], HINTS["unauthorized"]]
+    assert all(call[:2] == ["devices", "-l"] for call in fake.calls)
+
+
+def test_emulator_is_not_a_car_unless_allowed() -> None:
+    sample = HEADER + "emulator-5554\tdevice\n"
+    with pytest.raises(CarConnectError, match="не видна"):
+        _link(FakeAdb([sample]), []).wait_for_car(timeout_s=6, poll_s=3)
+    assert (
+        _link(FakeAdb([sample]), []).wait_for_car(allow_emulator=True, timeout_s=6)
+        == "emulator-5554"
+    )
+
+
+def test_serial_selects_one_of_many() -> None:
+    sample = HEADER + "CAR1\tdevice\nCAR2\tdevice\n"
+    with pytest.raises(CarConnectError, match="несколько устройств"):
+        _link(FakeAdb([sample]), []).wait_for_car(timeout_s=6)
+    assert _link(FakeAdb([sample]), []).wait_for_car(serial="CAR2", timeout_s=6) == "CAR2"
+
+
+def test_timeout_names_last_state() -> None:
+    fake = FakeAdb([HEADER + "CAR1\toffline\n"])
+    with pytest.raises(CarConnectError) as error:
+        _link(fake, []).wait_for_car(timeout_s=9, poll_s=3)
+    assert HINTS["offline"] in str(error.value)
+    assert fake.now == pytest.approx(9)
+
+
+def test_no_permissions_fails_at_once() -> None:
+    fake = FakeAdb([HEADER + "CAR1\tno permissions; see [http://x]\n"])
+    with pytest.raises(CarConnectError, match="udev"):
+        _link(fake, []).wait_for_car(timeout_s=60)
+    assert fake.now == 0
+
+
+def test_server_stopped_only_if_started_here() -> None:
+    fake = FakeAdb([HEADER], start_output="* daemon started successfully")
+    link = _link(fake, [])
+    link.start()
+    link.stop()
+    assert ["kill-server"] in fake.calls
+
+    shared = FakeAdb([HEADER], start_output="")
+    link = _link(shared, [])
+    link.start()
+    link.stop()
+    assert ["kill-server"] not in shared.calls
+
+
+def test_connect_over_wifi() -> None:
+    fake = FakeAdb([HEADER])
+    link = _link(fake, [])
+    assert link.connect("192.168.1.50") == "192.168.1.50:5555"
+    assert ["connect", "192.168.1.50:5555"] in fake.calls
+    fake.connect_output = "failed to connect to '192.168.1.50:5555': Connection refused"
+    with pytest.raises(CarConnectError, match="одной сети"):
+        link.connect("192.168.1.50")

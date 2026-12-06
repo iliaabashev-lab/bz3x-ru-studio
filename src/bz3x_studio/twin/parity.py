@@ -18,7 +18,11 @@ _USERINFO = re.compile(r"UserInfo\{(\d+):([^:}]*):([0-9a-fA-F]+)\}(\s+running)?"
 _CREATED = re.compile(r"created user id (\d+)")
 _WM_SIZE = re.compile(r"Physical size:\s*(\d+)x(\d+)")
 _WM_DENSITY = re.compile(r"Physical density:\s*(\d+)")
-_SF_DISPLAY = re.compile(r"^Display \d+ \(HWC display \d+\)", re.MULTILINE)
+_DISPLAY_ID = re.compile(r"displayId (\d+)")
+_DISPLAY_REAL = re.compile(r"\breal (\d+) x (\d+)")
+_DISPLAY_DENSITY = re.compile(r"\bdensity (\d+) \(")
+_DISPLAY_TYPE = re.compile(r", type ([A-Z_]+)")
+PHYSICAL_DISPLAY_TYPES = frozenset({"INTERNAL", "EXTERNAL"})
 
 # Пробы parity: команда adb shell. {driver} подставляется после определения водителя.
 PARITY_PROBES: dict[str, tuple[str, ...]] = {
@@ -33,7 +37,7 @@ PARITY_PROBES: dict[str, tuple[str, ...]] = {
     "driver_packages": ("pm", "list", "packages", "--user", "{driver}"),
     "wm_size": ("wm", "size"),
     "wm_density": ("wm", "density"),
-    "sf_displays": ("dumpsys", "SurfaceFlinger", "--display-id"),
+    "displays": ("dumpsys", "display"),
 }
 
 
@@ -88,8 +92,47 @@ def parse_wm_density(text: str) -> int:
     return int(match.group(1))
 
 
-def count_sf_displays(text: str) -> int:
-    return len(_SF_DISPLAY.findall(text))
+@dataclass(frozen=True, slots=True)
+class DisplayFact:
+    display_id: int
+    name: str
+    kind: str  # INTERNAL, EXTERNAL, VIRTUAL, OVERLAY, WIFI
+    width_px: int
+    height_px: int
+    density_dpi: int | None
+
+    @property
+    def physical(self) -> bool:
+        return self.kind in PHYSICAL_DISPLAY_TYPES
+
+    @property
+    def size(self) -> str:
+        return f"{self.width_px}x{self.height_px}"
+
+
+def parse_displays(text: str) -> tuple[DisplayFact, ...]:
+    """Экраны из `dumpsys display`: каждый DisplayInfo{...} один раз по displayId.
+
+    Тип важен: эмулятор AAOS делает второй экран из hw.display1 виртуальным
+    (приложение multidisplay), а образ добавляет свою физическую приборку 528x792.
+    """
+    found: dict[int, DisplayFact] = {}
+    for chunk in text.split('DisplayInfo{"')[1:]:
+        ident = _DISPLAY_ID.search(chunk)
+        real = _DISPLAY_REAL.search(chunk)
+        if ident is None or real is None or int(ident.group(1)) in found:
+            continue
+        kind = _DISPLAY_TYPE.search(chunk)
+        density = _DISPLAY_DENSITY.search(chunk)
+        found[int(ident.group(1))] = DisplayFact(
+            display_id=int(ident.group(1)),
+            name=chunk.split('"', 1)[0],
+            kind=kind.group(1) if kind else "UNKNOWN",
+            width_px=int(real.group(1)),
+            height_px=int(real.group(2)),
+            density_dpi=int(density.group(1)) if density else None,
+        )
+    return tuple(found[key] for key in sorted(found))
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +148,7 @@ class ParityFacts:
     driver_packages: frozenset[str]
     center_size: tuple[int, int]
     center_density: int
-    display_count: int
+    displays: tuple[DisplayFact, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,10 +209,13 @@ def evaluate(profile: TwinProfile, facts: ParityFacts) -> ParityReport:
         f"{center.width_px}x{center.height_px}@{center.density_dpi}",
         f"{facts.center_size[0]}x{facts.center_size[1]}@{facts.center_density}",
     )
-    check(
-        "display_count",
-        facts.display_count == len(profile.displays),
-        str(len(profile.displays)),
-        facts.display_count,
-    )
+    found = ", ".join(f"{d.size} {d.kind}" for d in facts.displays) or "нет"
+    for display in profile.displays[1:]:
+        size = (display.width_px, display.height_px)
+        check(
+            f"{display.role.value}_display",
+            any((d.width_px, d.height_px) == size for d in facts.displays),
+            f"{display.width_px}x{display.height_px}",
+            found,
+        )
     return ParityReport(profile=profile.name, checks=tuple(checks))

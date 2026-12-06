@@ -68,7 +68,7 @@ jobs:
 
       - name: Сценарии запуска разбираются sh
         if: runner.os != 'Windows'
-        run: for f in scripts/*.sh scripts/*.command; do [ ! -e "$f" ] || sh -n "$f"; done
+        run: for f in scripts/*.sh scripts/launchers/*.command; do sh -n "$f"; done
 
       - name: requirements.lock совпадает с uv.lock
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'

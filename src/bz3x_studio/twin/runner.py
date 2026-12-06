@@ -17,8 +17,8 @@ from pathlib import Path
 from bz3x_studio.twin.parity import (
     PARITY_PROBES,
     ParityFacts,
-    count_sf_displays,
     parse_created_user,
+    parse_displays,
     parse_int,
     parse_packages,
     parse_user_list,
@@ -127,17 +127,60 @@ class AdbRunner:
     def shell(self, *args: str, timeout: float = 60, check: bool = True) -> str:
         return self.run(["shell", remote_command(args)], timeout=timeout, check=check)
 
+    def start_server(self) -> None:
+        """Запускает сервер adb до эмулятора.
+
+        Первый запуск сервера создаёт ключ ~/.android/adbkey, а эмулятор вшивает
+        adbkey.pub в user-образ в момент старта. Если ключа ещё нет, user-сборка
+        до перезапуска отвечает unauthorized (так завис прогон в CI 06.12.2026).
+        """
+        argv = [str(self._adb), "-P", str(self._port), "start-server"]
+        result = self._execute(argv, 60)
+        if result.returncode != 0:
+            output = (result.stderr or result.stdout).strip()
+            raise TwinCommandError(f"сервер adb не запустился: {output}")
+
     def emu(self, *args: str) -> str:
         return self.run(["emu", *args])
 
-    def wait_for_boot(self, timeout_s: float = 900, poll_s: float = 5) -> None:
-        deadline = time.monotonic() + timeout_s
-        self.run(["wait-for-device"], timeout=timeout_s)
-        while time.monotonic() < deadline:
-            if self.shell("getprop", "sys.boot_completed", check=False).strip() == "1":
-                return
-            time.sleep(poll_s)
-        raise TwinCommandError(f"двойник не загрузился за {timeout_s:.0f} с")
+    def wait_for_boot(
+        self,
+        timeout_s: float = 900,
+        poll_s: float = 5,
+        *,
+        alive: Callable[[], bool] | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Ждёт sys.boot_completed=1 короткими опросами.
+
+        Без `adb wait-for-device`: он висит до конца тайм-аута, даже если эмулятор
+        уже упал. alive() сообщает, жив ли процесс эмулятора.
+        """
+        deadline = clock() + timeout_s
+        last_error = ""
+        while True:
+            if alive is not None and not alive():
+                raise TwinCommandError("эмулятор завершился, не загрузившись")
+            try:
+                result = self.execute(
+                    ["shell", remote_command(("getprop", "sys.boot_completed"))], timeout=15
+                )
+            except subprocess.TimeoutExpired:
+                result = None
+            if result is not None and result.returncode == 0:
+                if result.stdout.strip() == "1":
+                    return
+            elif result is not None:
+                last_error = (result.stderr or result.stdout).strip()
+            if clock() >= deadline:
+                message = f"двойник не загрузился за {timeout_s:.0f} с"
+                if last_error:
+                    message += f" (adb: {last_error.splitlines()[0]})"
+                if "unauthorized" in last_error:
+                    message += ". Двойник не принял ключ adb: twin down, затем снова twin up"
+                raise TwinCommandError(message)
+            sleep(poll_s)
 
 
 def provision(runner: AdbRunner, profile: TwinProfile, state_file: Path) -> int:
@@ -188,5 +231,5 @@ def collect_parity_facts(runner: AdbRunner) -> ParityFacts:
         ),
         center_size=parse_wm_size(probe("wm_size")),
         center_density=parse_wm_density(probe("wm_density")),
-        display_count=count_sf_displays(probe("sf_displays")),
+        displays=parse_displays(probe("displays")),
     )

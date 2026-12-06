@@ -1,6 +1,7 @@
 ﻿# Окружение bZ3X-RU Studio на Windows: Python 3.12 и зависимости строго по uv.lock.
 # Окружение лежит в короткой латинской папке: внутри длинного пути проекта
 # Windows упирается в лимит 260 символов, и библиотеки не загружаются.
+param([switch]$Quiet)  # -Quiet: без подсказок в конце (так зовёт кнопка 1)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
@@ -26,10 +27,11 @@ Push-Location $root
 try {
     uv sync --locked
     if ($LASTEXITCODE -ne 0) { throw "uv sync завершился с кодом $LASTEXITCODE" }
-    & (Join-Path $env:UV_PROJECT_ENVIRONMENT "Scripts\bz3x-studio.exe") paths
+    if (-not $Quiet) { & (Join-Path $env:UV_PROJECT_ENVIRONMENT "Scripts\bz3x-studio.exe") paths }
 } finally {
     Pop-Location
 }
+if ($Quiet) { exit 0 }
 Write-Host ""
 Write-Host "Готово. Команды запускаются так: scripts\bz3x.cmd twin doctor"
 Write-Host "Если папку проекта перенесли в другое место, запустите этот скрипт ещё раз."

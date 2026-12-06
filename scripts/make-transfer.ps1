@@ -1,5 +1,6 @@
 ﻿# Готовит папку для переноса на другой ноутбук: копия проекта без окружения,
-# выгрузка реестра, сверка оффлайн-архивов с манифестом, памятка ПРОЧТИ.txt.
+# выгрузка реестра, сверка оффлайн-архивов с манифестом, памятка ПРОЧТИ.txt
+# и две кнопки в корне: 1-ПОДГОТОВКА и 2-МАШИНА (.cmd для Windows, .command для macOS и Linux).
 param([string]$Destination = "D:\bz3x-perenos")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -30,5 +31,8 @@ if (Test-Path $offline) {
 }
 
 Copy-Item (Join-Path $root "docs\TRANSFER.md") (Join-Path $Destination "ПРОЧТИ.txt") -Force
+Get-ChildItem -LiteralPath (Join-Path $root "scripts\launchers") -File |
+    Copy-Item -Destination $Destination -Force
 Write-Host ""
-Write-Host "Готово: $Destination. Скопируйте папку целиком и выполните шаги из ПРОЧТИ.txt."
+Write-Host "Готово: $Destination. Скопируйте папку целиком."
+Write-Host "На ноутбуке: двойной щелчок по 1-ПОДГОТОВКА.cmd, у машины 2-МАШИНА.cmd."

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Окружение bZ3X-RU Studio на macOS и Linux: Python 3.12 и зависимости строго по uv.lock.
 set -eu
+quiet=${1:-}  # --quiet: без подсказок в конце (так зовёт кнопка 1)
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if ! command -v uv >/dev/null 2>&1; then
     echo "Не найден uv. Установите его командой:"
@@ -21,6 +22,7 @@ fi
 export UV_PROJECT_ENVIRONMENT="$data/venv"
 cd "$root"
 uv sync --locked
+if [ "$quiet" = "--quiet" ]; then exit 0; fi
 "$UV_PROJECT_ENVIRONMENT/bin/bz3x-studio" paths
 echo
 echo "Готово. Команды запускаются так: sh scripts/bz3x.sh twin doctor"

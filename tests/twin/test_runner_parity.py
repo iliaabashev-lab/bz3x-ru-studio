@@ -25,9 +25,9 @@ from bz3x_studio.twin.faults import (
     write_simulated_voltage,
 )
 from bz3x_studio.twin.parity import (
-    count_sf_displays,
     evaluate,
     parse_created_user,
+    parse_displays,
     parse_int,
     parse_packages,
     parse_user_list,
@@ -44,10 +44,10 @@ from bz3x_studio.twin.runner import (
     remote_command,
 )
 
-SF_DISPLAYS = (
-    'Display 4619827259835644672 (HWC display 0): port=0 pnpId=GGL displayName="EMU_display_0"\n'
-    'Display 4619827551948147201 (HWC display 1): port=1 pnpId=GGL displayName="EMU_display_1"\n'
-)
+# `dumpsys display` двойника AAOS 14 из облачного прогона (только строки DisplayInfo).
+DUMPSYS_DISPLAY = (
+    Path(__file__).resolve().parents[1] / "data" / "aaos14_twin" / "displays.txt"
+).read_text(encoding="utf-8")
 
 
 class FakeDevice:
@@ -61,6 +61,7 @@ class FakeDevice:
         self.packages: dict[int, set[str]] = {
             10: {"com.google.android.gms", "com.android.vending", "com.android.car.media"}
         }
+        self.dumpsys_display = DUMPSYS_DISPLAY
         self.props = {
             "ro.build.type": build_type,
             "ro.debuggable": "0",
@@ -114,8 +115,8 @@ class FakeDevice:
                 return "Physical size: 1920x1080\n"
             case ["wm", "density"]:
                 return "Physical density: 160\n"
-            case ["dumpsys", "SurfaceFlinger", "--display-id"]:
-                return SF_DISPLAYS
+            case ["dumpsys", "display"]:
+                return self.dumpsys_display
             case _:
                 return ""
 
@@ -143,7 +144,15 @@ def test_parsers_on_recorded_output() -> None:
     assert parse_packages("package:a.b\npackage:c.d\nnoise\n") == {"a.b", "c.d"}
     assert parse_wm_size("Physical size: 2560x1440\nOverride size: 1920x1080\n") == (2560, 1440)
     assert parse_wm_density("Physical density: 200\n") == 200
-    assert count_sf_displays(SF_DISPLAYS) == 2
+    displays = parse_displays(DUMPSYS_DISPLAY)
+    assert [(d.display_id, d.size, d.kind, d.physical) for d in displays] == [
+        (0, "1920x1080", "INTERNAL", True),
+        (2, "528x792", "INTERNAL", True),
+        (3, "528x692", "VIRTUAL", False),
+        (4, "1280x480", "VIRTUAL", False),
+    ]
+    assert {d.density_dpi for d in displays} == {160}
+    assert parse_displays("") == ()
 
 
 def test_remote_command_survives_adb_joining() -> None:
@@ -220,6 +229,19 @@ def test_parity_catches_root_and_wrong_build() -> None:
     rooted = dataclasses.replace(facts, shell_uid=0, su_present=True, selinux="Permissive")
     failed = {check.check_id for check in evaluate(profile, rooted).checks if not check.ok}
     assert {"build_type", "shell_uid", "no_su_binary", "selinux_enforcing"} <= failed
+
+
+def test_parity_needs_cluster_geometry(tmp_path: Path) -> None:
+    """Два экрана есть всегда (образ добавляет приборку 528x792), поэтому сверяется размер."""
+    device = FakeDevice()
+    device.dumpsys_display = DUMPSYS_DISPLAY.replace("real 1280 x 480", "real 1024 x 600")
+    profile = load_twin_profile("parity-user")
+    provision(_runner(device, harness=True), profile, tmp_path / "state.json")
+    report = evaluate(profile, collect_parity_facts(_runner(device, harness=False)))
+    failed = [check for check in report.checks if not check.ok]
+    assert [check.check_id for check in failed] == ["cluster_display"]
+    assert failed[0].expected == "1280x480"
+    assert "1024x600 VIRTUAL" in failed[0].actual
 
 
 def test_vhal_profile_expects_userdebug(tmp_path: Path) -> None:

@@ -1,0 +1,1 @@
+Property:0x11100100, status: 0, timestamp: 6547054598, zone: 0x0, floatValues: [], int32Values: [], int64Values: [], bytes: [], string: 1GCARVIN123456789
