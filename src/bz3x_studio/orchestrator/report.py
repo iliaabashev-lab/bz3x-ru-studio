@@ -10,6 +10,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bz3x_studio.localization.center import MODULE as CENTER_RUN_MODULE
+from bz3x_studio.modules import MODULE_TITLES
 from bz3x_studio.orchestrator.actions import describe_action
 from bz3x_studio.orchestrator.executor import STATE_LABELS
 from bz3x_studio.orchestrator.plan import load_run
@@ -31,6 +33,8 @@ class VisitReport:
     driver_user_id: int | None = None
     scenario: str | None = None
     preflight: list[str] = field(default_factory=list)
+    # Приложения каталога с повреждёнными файлами: в визит не пошли.
+    excluded: list[str] = field(default_factory=list)
     capabilities: list[str] = field(default_factory=list)
     resumed: list[Resumed] = field(default_factory=list)
     outcomes: list[ModuleOutcome] = field(default_factory=list)
@@ -39,6 +43,36 @@ class VisitReport:
     reboot: str | None = None
     stop: str | None = None
     debug_log: Path | None = None
+
+    @property
+    def attention(self) -> list[str]:
+        """Что не записано или не сохранилось: из-за этого код выхода 1."""
+        found = [f"{o.plan.title}: не записан" for o in self.outcomes if o.plan.problems]
+        found += [f"{package}: файлы в каталоге повреждены" for package in self.excluded]
+        found += self.persistence or []
+        return found
+
+    def exit_code(self) -> int:
+        """0 готово, 1 записано или сохранилось не всё, 2 остановка."""
+        if self.stop:
+            return 2
+        return 1 if self.attention else 0
+
+    def verdict(self) -> str:
+        if self.stop:
+            return (
+                "ИТОГ: работа не закончена. Устраните причину остановки и нажмите кнопку ещё раз."
+            )
+        attention = self.attention
+        if self.dry_run:
+            head = "ИТОГ: сухой прогон закончен, в машину ничего не записано."
+            return head + (" Помешает записи: " + "; ".join(attention) + "." if attention else "")
+        if attention:
+            return "ИТОГ: записано не всё: " + "; ".join(attention) + "."
+        skipped = any(
+            o.plan.skipped or (o.result is not None and o.result.skipped) for o in self.outcomes
+        )
+        return "ИТОГ: готово." + (" Пропущенное перечислено выше с причиной." if skipped else "")
 
     def render(self) -> str:
         lines = [
@@ -61,7 +95,8 @@ class VisitReport:
         if self.resumed:
             lines += ["", "Дописано после паузы:"]
             lines += [
-                f"  {item.module}: {_resumed_word(item.outcome)} {item.detail}".rstrip()
+                f"  {module_title(item.module)}: "
+                f"{_resumed_word(item.outcome)} {item.detail}".rstrip()
                 for item in self.resumed
             ]
         for outcome in self.outcomes:
@@ -78,9 +113,15 @@ class VisitReport:
                 lines.append("  Все записанные шаги на месте.")
         if self.stop:
             lines += ["", f"ОСТАНОВКА: {self.stop}"]
+        lines += ["", self.verdict()]
         if self.debug_log is not None:
             lines += ["", f"Журнал команд adb: {self.debug_log}"]
         return "\n".join(lines) + "\n"
+
+
+def module_title(module: str) -> str:
+    """Имя модуля для оператора; прогон модуля 1 хранится под именем localization.center."""
+    return MODULE_TITLES.get("center" if module == CENTER_RUN_MODULE else module, module)
 
 
 def _section(lines: list[str], title: str, items: Sequence[str]) -> None:

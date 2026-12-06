@@ -49,11 +49,11 @@ from bz3x_studio.localization.center import (
     plan_center,
     read_center_state,
 )
-from bz3x_studio.modules import ModulePlan
+from bz3x_studio.modules import MODULE_TITLES, ModulePlan, size_text
 from bz3x_studio.modules.apps import plan_apps, read_apps_state
 from bz3x_studio.modules.cluster import plan_cluster, read_cluster_state
 from bz3x_studio.modules.voice import plan_voice, read_voice_state
-from bz3x_studio.orchestrator.actions import ActionContext, Device, describe_action
+from bz3x_studio.orchestrator.actions import SESSION_LEDGER, ActionContext, Device, describe_action
 from bz3x_studio.orchestrator.preflight import factory_ref, open_visit
 from bz3x_studio.orchestrator.report import VisitReport, write_report
 from bz3x_studio.orchestrator.session import LEASE_FILE, write_session
@@ -73,7 +73,7 @@ from bz3x_studio.orchestrator.visit import (
 from bz3x_studio.registry import Vehicle
 
 MODULES = ("center", "cluster", "voice", "apps")
-CENTER_TITLE = 'Модуль 1, экран 14,6"'
+CENTER_TITLE = MODULE_TITLES["center"]
 # Приложения раздела 5.1 ТЗ, которых ждёт визит (MISSING_ASSETS.md, раздел 1).
 EXPECTED_APPS = {
     "ru.vk.store": "RuStore",
@@ -105,7 +105,7 @@ def cmd_apps(args: argparse.Namespace) -> int:
             raise base.CliError(str(exc)) from exc
         base._print(
             f"Добавлено: {app.package} {app.version_name or ''} (versionCode {app.version_code}), "
-            f"файлов {len(app.files)}, {app.size_bytes / 1024**2:.1f} МБ."
+            f"файлов {len(app.files)}, {size_text(app.size_bytes)}."
         )
         if app.grants:
             base._print("Разрешения, которые программа выдаст: " + ", ".join(app.grants))
@@ -126,7 +126,7 @@ def cmd_apps(args: argparse.Namespace) -> int:
         state = "файлы целы" if not problems else "; ".join(problems)
         base._print(
             f"{app.package} {app.version_name or ''} ({app.version_code}), {role}, "
-            f"{app.size_bytes / 1024**2:.1f} МБ: {state}"
+            f"{size_text(app.size_bytes)}: {state}"
         )
     return 2 if broken else 0
 
@@ -239,13 +239,20 @@ def cmd_run(args: argparse.Namespace) -> int:
     modules = _modules(args.only)
     repo = _repo(args)
     try:
-        catalog = load_catalog(repo)
+        listed = load_catalog(repo)
     except CatalogError as exc:
         raise base.CliError(str(exc)) from exc
-    preflight, catalog = asset_check(repo, catalog)
+    preflight, catalog = asset_check(repo, listed)
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%SZ")
-    directory = layout.vehicle_dir(vehicle.vehicle_key) / "phase0" / stamp
-    directory.mkdir(parents=True, exist_ok=True)
+    visits_dir = layout.vehicle_dir(vehicle.vehicle_key) / "phase0"
+    directory = visits_dir / stamp
+    # Два нажатия в одну секунду не должны писать отчёт в одну папку.
+    number = 2
+    while directory.exists():
+        directory = visits_dir / f"{stamp}-{number}"
+        number += 1
+    directory.mkdir(parents=True)
+    stamp = directory.name
     model = f"{vehicle.model_name} {vehicle.model_year or ''}".strip()
     report = VisitReport(
         stamp=stamp,
@@ -253,6 +260,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         vin_masked=mask_vin(vehicle.vin),
         dry_run=args.dry_run,
         preflight=preflight,
+        excluded=[app.package for app in listed.apps if app not in catalog.apps],
         debug_log=directory / "debug.jsonl",
     )
     base._print(f"Машина по документам: {model}, VIN {report.vin_masked}")
@@ -350,7 +358,7 @@ def _dry_run(context: _Context, profile: VehicleProfile, caps: Capabilities) -> 
         planned |= install_packages(plan)
     base._print()
     base._print("Сухой прогон: в машину ничего не записано.")
-    return 0
+    return context.report.exit_code()
 
 
 def _write(
@@ -399,6 +407,7 @@ def _write(
             device,
             assets=asset_resolver(context.repo, context.catalog),
             heartbeat=heartbeat_from(watchdog.guard),
+            sessions_file=vehicle_dir / SESSION_LEDGER,
         )
         pending = unfinished_runs(vehicle_dir, visit.visit_id)
         if pending:
@@ -452,9 +461,7 @@ def _write(
         if directories:
             wrote = bool(report.resumed) or any(o.result for o in report.outcomes)
             _reboot_and_verify(context, ctx, profile, directories, wrote=wrote)
-    if report.stop:
-        return 2
-    return 1 if report.persistence else 0
+    return report.exit_code()
 
 
 def _reboot_and_verify(
@@ -496,7 +503,10 @@ def _reboot_and_verify(
     )
     if problem is not None:
         report.reboot = problem
-        report.stop = f"Проверка после перезагрузки не выполнена: {problem}."
+        report.stop = (
+            f"Проверка после перезагрузки не выполнена: {problem}. Когда магнитола "
+            "загрузится, подключите её и нажмите кнопку ещё раз: программа проверит записанное."
+        )
         return
     report.reboot = "выполнена, магнитола загрузилась, на экране водитель."
     found = verify_persistence(ctx, directories)

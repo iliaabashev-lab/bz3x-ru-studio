@@ -104,9 +104,10 @@ class ModuleOutcome:
             if result.skipped:
                 text += f", пропущено: {len(result.skipped)}"
             return text
+        reason = (result.reason or "").rstrip(". ")
         if result.outcome == "paused":
-            return f"пауза: {result.reason}"
-        return f"откат выполнен (шаг {result.failed_step or 'проверки'}): {result.reason}"
+            return f"пауза: {reason}"
+        return f"откат выполнен (шаг {result.failed_step or 'проверки'}): {reason}"
 
 
 def install_packages(plan: ModulePlan) -> frozenset[str]:

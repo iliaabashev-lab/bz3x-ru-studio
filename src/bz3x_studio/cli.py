@@ -74,6 +74,7 @@ from bz3x_studio.offline_repo import (
     verify_repository,
 )
 from bz3x_studio.orchestrator.actions import (
+    SESSION_LEDGER,
     ActionContext,
     ActionError,
     Device,
@@ -988,7 +989,11 @@ def _loc_continue(args: argparse.Namespace, *, rollback: bool) -> int:
             raise CliError("Машина не совпадает с прогоном. " + " ".join(problems))
         journal = WalJournal(directory / WAL_FILE, manifest)
         repo = find_bundle().offline_repo
-        ctx = ActionContext(shell, assets=asset_resolver(repo, load_app_catalog(repo)))
+        ctx = ActionContext(
+            shell,
+            assets=asset_resolver(repo, load_app_catalog(repo)),
+            sessions_file=directory.parents[1] / SESSION_LEDGER,
+        )
         if rollback:
             if not manifest.rollback_plan(journal.states):
                 _print("Откатывать нечего: шаги прогона не начинались или уже возвращены.")
@@ -1155,7 +1160,9 @@ def build_parser() -> argparse.ArgumentParser:
     runtime.add_argument("action", choices=["verify", "seal"])
     runtime.set_defaults(handler=cmd_runtime)
 
-    loc = sub.add_parser("loc", help='модуль 1: русификация экрана 14,6"')
+    loc = sub.add_parser(
+        "loc", help="модуль 1 отдельно; статус, продолжение и откат прогонов любого модуля"
+    )
     loc_sub = loc.add_subparsers(dest="action", required=True)
     loc_parsers = {
         "plan": loc_sub.add_parser("plan", help="показать план, в машине ничего не меняется"),

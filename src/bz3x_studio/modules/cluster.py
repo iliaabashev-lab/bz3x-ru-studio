@@ -29,7 +29,7 @@ from bz3x_studio.contracts.rollback_manifest import (
     expand_component,
 )
 from bz3x_studio.contracts.vehicle_profile import ClusterScenario, DisplayRole, VehicleProfile
-from bz3x_studio.modules import ModulePlan
+from bz3x_studio.modules import MODULE_TITLES, ModulePlan
 from bz3x_studio.modules.packages import (
     InstalledApp,
     install_plan,
@@ -48,7 +48,7 @@ from bz3x_studio.orchestrator.actions import (
 from bz3x_studio.orchestrator.plan import PlannedStep
 
 MODULE = "cluster"
-TITLE = "Модуль 2, приборка"
+TITLE = MODULE_TITLES[MODULE]
 CLUSTER_ZONE = "INSTRUMENT_CLUSTER"
 # Службы Android, через которые машина или приборка могут быть видны из Android.
 _VEHICLE_SERVICE = re.compile(
@@ -237,6 +237,15 @@ def plan_cluster(
         )
     if state.on_cluster:
         notes.append("Экран моста уже открыт на приборке.")
+    elif not install.steps:
+        # Запуск из shell только сразу после установки: приложение ещё «остановлено», и
+        # откат (force-stop) возвращает ровно исходное состояние. У работающего
+        # ассистента откат запуска остановил бы и голос; экран на приборке он
+        # открывает сам (PLAN.md, решение 20).
+        notes.append(
+            "Экран моста на приборке открывает само приложение ассистента: оно уже "
+            "установлено, запуск из shell не нужен."
+        )
     else:
         steps.append(
             PlannedStep(

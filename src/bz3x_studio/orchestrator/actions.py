@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import contextlib
+import json
+import os
 import re
 import subprocess
 from collections.abc import Callable, Sequence
@@ -58,6 +60,10 @@ class Device(Protocol):
 
 # Временные файлы программы на машине. Папка удаляется целиком в конце сессии.
 TMP_DIR = "/data/local/tmp/bz3x"
+# Номера открытых сессий pm install-create (файл на ноутбуке рядом с арендой питания).
+# Обрыв между install-create и commit оставляет сессию с копией APK в /data/app;
+# следующая сессия записи закрывает её по этому журналу.
+SESSION_LEDGER = "install-sessions.json"
 # Заливка: худший случай USB 2.0 с плохим кабелем, 2 МБ/с, плюс запас на старт.
 PUSH_BASE_TIMEOUT_S = 60.0
 PUSH_BYTES_PER_S = 2 * 1024**2
@@ -377,13 +383,48 @@ def _no_heartbeat() -> None:
     return None
 
 
+def read_sessions(path: Path) -> list[int]:
+    """Сессии установки, открытые и ещё не закрытые commit или abandon."""
+    if not path.is_file():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return [int(item) for item in data.get("sessions", [])]
+
+
+def _write_sessions(path: Path, sessions: Sequence[int]) -> None:
+    if not sessions:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        handle.write(json.dumps({"sessions": list(sessions)}) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    temporary.replace(path)
+
+
+def remember_session(path: Path | None, session: int) -> None:
+    if path is not None:
+        _write_sessions(path, [*read_sessions(path), session])
+
+
+def forget_session(path: Path | None, session: int) -> None:
+    if path is not None:
+        _write_sessions(path, [item for item in read_sessions(path) if item != session])
+
+
 @dataclass(frozen=True, slots=True)
 class ActionContext:
-    """Машина, файлы оффлайн-репозитория по SHA-256 и проверка питания перед долгой операцией."""
+    """Машина, файлы оффлайн-репозитория по SHA-256 и проверка питания перед долгой операцией.
+
+    sessions_file: журнал открытых сессий установки (SESSION_LEDGER) или None.
+    """
 
     device: Device
     assets: AssetResolver = _no_assets
     heartbeat: Heartbeat = _no_heartbeat
+    sessions_file: Path | None = None
 
 
 def unsupported(action: Action) -> UnsupportedAction:
@@ -503,7 +544,9 @@ def _install(ctx: ActionContext, action: InstallPackage) -> None:
         created = run_checked(
             shell, "pm", "install-create", "--user", user, "-S", str(total), write=True
         )
-        session = str(parse_session_id(created))
+        session_id = parse_session_id(created)
+        remember_session(ctx.sessions_file, session_id)
+        session = str(session_id)
         try:
             for index, ((sha, path), remote) in enumerate(zip(files, remotes, strict=True)):
                 ctx.heartbeat()
@@ -516,11 +559,14 @@ def _install(ctx: ActionContext, action: InstallPackage) -> None:
                 ctx.device, ["pm", "install-commit", session], INSTALL_COMMIT_TIMEOUT_S
             )
         except ActionError:
-            # Отказ abandon не важен: незавершённую сессию система удаляет сама,
-            # а причина сбоя уже в исключении, которое уходит выше.
+            # Причина сбоя уже в исключении, которое уходит выше. Если abandon не
+            # прошёл (связь пропала), номер остаётся в журнале сессий и сессию закроет
+            # следующая сессия записи.
             with contextlib.suppress(ActionError):
                 run_checked(shell, "pm", "install-abandon", session, write=True)
+                forget_session(ctx.sessions_file, session_id)
             raise
+        forget_session(ctx.sessions_file, session_id)
     finally:
         # Если связь пропала, папка TMP_DIR удаляется целиком в конце сессии.
         for remote in remotes:

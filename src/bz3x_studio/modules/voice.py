@@ -18,7 +18,7 @@ from bz3x_studio.apps.catalog import CatalogApp
 from bz3x_studio.car.parsers import AudioFacts, parse_audio, parse_role_holders
 from bz3x_studio.contracts.rollback_manifest import AppForceStop, AppLaunch
 from bz3x_studio.contracts.vehicle_profile import VehicleProfile
-from bz3x_studio.modules import ModulePlan
+from bz3x_studio.modules import MODULE_TITLES, ModulePlan
 from bz3x_studio.modules.packages import (
     BACKGROUND_OPS,
     InstalledApp,
@@ -36,7 +36,7 @@ from bz3x_studio.orchestrator.actions import DeviceShell, parse_deviceidle
 from bz3x_studio.orchestrator.plan import PlannedStep
 
 MODULE = "voice"
-TITLE = "Модуль 3, голос"
+TITLE = MODULE_TITLES[MODULE]
 ASSISTANT_ROLE = "android.app.role.ASSISTANT"
 VOICE_OPS = ("SYSTEM_ALERT_WINDOW", *BACKGROUND_OPS)
 

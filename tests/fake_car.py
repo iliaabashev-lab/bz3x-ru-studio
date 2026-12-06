@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -250,9 +250,15 @@ class FakeCar:
     link_lost: bool = False
     # Имена локальных файлов, которые портятся при передаче.
     corrupt_push: set[str] = field(default_factory=set)
+    # Префикс -> событие в машине перед первой такой командой (сон, перезагрузка,
+    # падение процесса). Срабатывает один раз; за одну команду не больше одного.
+    hooks: list[tuple[str, Callable[[FakeCar], None]]] = field(default_factory=list)
     # Пускает ли система shell запускать экраны на закрытом дисплее (FLAG_PRIVATE).
     private_display_launch: bool = False
     boots: int = 0
+    # Языки в работающей конфигурации (am get-config). None: сразу из настроек.
+    # Строка: как на настоящей магнитоле, новые языки видны только после перезагрузки.
+    config_locale: str | None = None
     next_session: int = 1000
     clock: int = int(NOW.timestamp())
 
@@ -393,6 +399,8 @@ class FakeCar:
             return lost
         self.log.append(argv)
         self.boots += 1
+        if self.config_locale is not None:
+            self.config_locale = self.locale() or "en-US"
         self.activities.clear()
         self.processes = {name: pid + 10_000 for name, pid in self.processes.items()}
         self.wakefulness = "Awake"
@@ -442,6 +450,12 @@ class FakeCar:
         return CommandResult(argv, 0, f"{local}: 1 file pushed, 0 skipped.\n", "")
 
     def _link(self, argv: tuple[str, ...]) -> CommandResult | None:
+        joined = " ".join(argv)
+        for index, (prefix, event) in enumerate(self.hooks):
+            if joined.startswith(prefix):
+                del self.hooks[index]
+                event(self)
+                break
         if self.lose_link_at is not None and len(self.log) >= self.lose_link_at:
             self.link_lost = True
         if self.lose_link_before is not None and " ".join(argv).startswith(self.lose_link_before):
@@ -784,6 +798,11 @@ class FakeCar:
             if state is None or not state.installed:
                 return self._ok(argv, "Failure [DELETE_FAILED_INTERNAL_ERROR]\n")
             state.installed = False
+            package = self.packages[rest[-1]]
+            if not package.system and not any(s.installed for _u, s in package.items()):
+                # Как PackageManagerService: обычный пакет, которого больше нет ни у
+                # одного пользователя, удаляется из системы целиком.
+                del self.packages[rest[-1]]
             return self._ok(argv, "Success\n")
         return self._err(argv, f"Unknown command: {verb}")
 
@@ -844,7 +863,7 @@ class FakeCar:
         if verb == "get-current-user":
             return self._ok(argv, f"{self.current_user}\n")
         if verb == "get-config":
-            locales = (self.locale() or "en-US").split(",")
+            locales = (self.config_locale or self.locale() or "en-US").split(",")
             tags = ",".join(tag.replace("-", "-r", 1) for tag in locales)
             return self._ok(
                 argv,

@@ -116,10 +116,21 @@ def test_cluster_bridge_on_android_display(tmp_path: Path) -> None:
     listeners = car.settings[("secure", DRIVER, "enabled_notification_listeners")]
     assert listeners == f"{ASSISTANT}/{ASSISTANT}.cluster.NavListener"
 
-    car.private_display_launch = True
     again = plan_cluster(profile, read_cluster_state(car, profile, app), app, can_hash=True)
-    assert kinds(again) == ["app_launch"], "повтор: ставится только то, чего нет"
-    assert run(car, again, profile, repo, tmp_path).outcome == "applied"
+    assert again.steps == (), "ассистент уже стоит: запуск из shell не планируется"
+    assert any("открывает само приложение ассистента" in note for note in again.notes)
+
+
+def test_cluster_launch_where_system_allows_it(tmp_path: Path) -> None:
+    car = FakeCar.android14(private_display_launch=True)
+    profile = profile_of(car)
+    repo, catalog = repo_with(tmp_path, (assistant_apk(), True))
+    app = catalog.assistant
+    assert app is not None
+    plan = plan_cluster(profile, read_cluster_state(car, profile, app), app, can_hash=True)
+    result = run(car, plan, profile, repo, tmp_path)
+    assert result.outcome == "applied"
+    assert not result.skipped
     assert f"{ASSISTANT}/.cluster.ClusterActivity" in car.activities[2]
     last = plan_cluster(profile, read_cluster_state(car, profile, app), app, can_hash=True)
     assert last.steps == ()

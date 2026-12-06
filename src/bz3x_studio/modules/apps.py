@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from bz3x_studio.apps.apk import DEVICE_ABIS
 from bz3x_studio.apps.catalog import CatalogApp
 from bz3x_studio.contracts.vehicle_profile import VehicleProfile
-from bz3x_studio.modules import ModulePlan
+from bz3x_studio.modules import MODULE_TITLES, ModulePlan
 from bz3x_studio.modules.packages import (
     BACKGROUND_OPS,
     InstalledApp,
@@ -32,7 +32,7 @@ from bz3x_studio.orchestrator.actions import DeviceShell, parse_deviceidle
 from bz3x_studio.orchestrator.plan import PlannedStep
 
 MODULE = "apps"
-TITLE = "Модуль 4, приложения"
+TITLE = MODULE_TITLES[MODULE]
 
 
 @dataclass(frozen=True, slots=True)

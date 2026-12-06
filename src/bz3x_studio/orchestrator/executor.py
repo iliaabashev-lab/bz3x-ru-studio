@@ -172,7 +172,7 @@ class Executor:
                         skipped=self._skipped(),
                     )
                 if not accepted:
-                    return self._rolled_back(verified, "Пробные шаги не прошли проверку.", None)
+                    return self._rolled_back(verified, "пробные шаги не прошли проверку", None)
                 canary = ()
             try:
                 reason = self._guard()
@@ -250,8 +250,12 @@ class Executor:
             self._notify(f"Откат шага {step.seq}: {describe_action(step.compensation)}")
             self._journal.append(step.seq, StepState.COMPENSATING)
             try:
-                apply_action(self._ctx, step.compensation)
+                # Сначала проверка: если запись не состоялась (отказ прав, обрыв до
+                # команды), машина уже в исходном состоянии и писать ничего не нужно.
                 mismatch = verify_action(self._ctx, step.compensation)
+                if mismatch is not None:
+                    apply_action(self._ctx, step.compensation)
+                    mismatch = verify_action(self._ctx, step.compensation)
             except DeviceLost as exc:
                 raise ExecutionError(
                     f"Связь с машиной пропала на откате шага {step.seq}: {exc}. "

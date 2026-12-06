@@ -2,10 +2,17 @@
 
 Программа оператора для GAC-Toyota bZ3X (EG10/AY502, 2025, SA8155P, AAOS + QNX):
 русификация экрана 14,6" и приборки 8,8", установка приложений и голосовой
-ассистент. Работа идёт по ТЗ ред. 23.0 в пять этапов, сейчас готов этап 1
-и модуль 1 (магнитола). План остальных модулей в [PLAN.md](PLAN.md).
+ассистент. Работа идёт по ТЗ ред. 23.0, этапы 0–6 из [PLAN.md](PLAN.md)
+сделаны: запуск в одну кнопку (Фаза 0, заводской архив, модули 1–4, проверка
+после перезагрузки, отчёт) и стресс-тесты на поддельных машинах Android 11 и
+AAOS 14. На настоящей машине программа ещё не запускалась. APK приложений и
+ассистента пока нет, список в [MISSING_ASSETS.md](MISSING_ASSETS.md).
 
-## Что есть в этапе 1
+Оператору: [docs/TRANSFER.md](docs/TRANSFER.md) (в папке переноса это
+`ПРОЧТИ.txt`) и [CHECKLIST_OPERATOR.md](CHECKLIST_OPERATOR.md)
+(`ПАМЯТКА-ОПЕРАТОРА.txt`).
+
+## Части программы
 
 | Часть | Где лежит | Что делает |
 |---|---|---|
@@ -16,15 +23,23 @@
 | Оффлайн-репозиторий | `offline_repo/manifest.json` | SHA-256 и размер каждого файла; лишний или изменённый файл блокирует работу |
 | Исполнитель записи | `src/bz3x_studio/orchestrator/` | Шаги манифеста с журналом до и после действия, сверка с машиной, откат при сбое, пауза при потере связи и продолжение с того же шага |
 | Модуль 1: магнитола | `src/bz3x_studio/localization/center.py` | Уровень 1Б: языки профиля водителя `ru-RU,en-US`, скрытие подтверждённых медиаприложений |
+| Фаза 0 и паспорт | `car/`, `introspector/` | Чтение машины без записи, проба возможностей shell, паспорт с источником каждого факта |
+| Заводской архив | `backup/factory.py` | Настройки, пакеты, роли и белый список до первой записи; докачка после обрыва |
+| Каталог приложений | `apps/` | Разбор APK (ZIP и двоичный манифест) без сторонних библиотек, `catalog.json` с SHA-256 |
+| Модули 2–4 | `modules/` | Приборка (сценарии A и B), голос, установка приложений сессией `pm install-*` |
+| Кнопка 3 | `cli_visit.py`, `orchestrator/visit.py`, `orchestrator/report.py` | Визит целиком: модули по очереди, пауза и продолжение, перезагрузка и проверка, отчёт с ИТОГ |
+| Сессия записи | `orchestrator/session.py`, `orchestrator/watchdog.py` | Удержание экрана, уборка временной папки и сессий установки, сторож процессов и питания |
 | Цифровой двойник | `src/bz3x_studio/twin/` | AAOS 14 в эмуляторе: экран и приборка, водитель не id 10, без root, SELinux enforcing, 10 искусственных сбоев |
 
 JSON Schema контрактов для Android-части лежат в `schemas/`. Тест в CI падает,
 если схема разошлась с моделью.
 
-## Установка на ноутбук
+## Окружение разработчика
 
-Нужны [uv](https://docs.astral.sh/uv/) 0.12.21 и интернет на время установки
-(uv сам скачает Python 3.12 и зависимости по `uv.lock`).
+Кнопкам оператора окружение не нужно: они берут Python из `runtime/` папки
+переноса. Для разработки нужны [uv](https://docs.astral.sh/uv/) 0.12.21 и
+интернет на время установки (uv сам скачает Python 3.12 и зависимости по
+`uv.lock`).
 
 Windows (PowerShell):
 
@@ -57,17 +72,24 @@ bz3x-studio offline verify [--repo <папка>]
 bz3x-studio offline add <путь> --kind ... --version ... --source ... --required-by ...
 bz3x-studio schemas export | check
 bz3x-studio twin sdk-install | doctor | render | up | provision | parity | fault | down
+bz3x-studio setup --bundle <папка>                 кнопка 1
+bz3x-studio car check [--ask-address]              кнопка 2, только чтение
+bz3x-studio run [--dry-run] [--only center,cluster,voice,apps] [--no-reboot]
+                                                   кнопка 3
+bz3x-studio apps add <apk или папка> [--assistant] [--background] | list
+bz3x-studio runtime seal | verify                  печать кода и проверка папки
 bz3x-studio loc plan --profile <паспорт.json>      план модуля 1, только чтение
-bz3x-studio loc apply --profile <паспорт.json>     запись с журналом отката
+bz3x-studio loc apply --profile <паспорт.json>     запись модуля 1 отдельно
 bz3x-studio loc status | resume --run <id> | rollback --run <id>
+                                                   прогоны любого модуля
 ```
 
 Перед командами в новом окне терминала задайте окружение, как напишет
 `dev-env`, или запускайте через `uv run --no-sync bz3x-studio ...`.
 
-Цифровой двойник описан в [docs/TWIN.md](docs/TWIN.md), устройство проекта и
-план этапов 2–5 в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), отступления от ТЗ
-с причинами в [docs/SPEC_DECISIONS.md](docs/SPEC_DECISIONS.md).
+Цифровой двойник описан в [docs/TWIN.md](docs/TWIN.md), устройство проекта в
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), решения по ТЗ с причинами в
+[PLAN.md](PLAN.md) и [docs/SPEC_DECISIONS.md](docs/SPEC_DECISIONS.md).
 
 ## Перенос на другой ноутбук
 
@@ -78,7 +100,8 @@ powershell -ExecutionPolicy ByPass -File scripts\make-transfer.ps1 -Destination 
 ```
 
 Скрипт кладёт в папку переноса копию проекта без окружения и кэшей, выгрузку
-реестра и памятку `ПРОЧТИ.txt`. Архивы Android SDK для Windows, macOS (Intel и
+реестра, кнопки и памятки `ПРОЧТИ.txt` и `ПАМЯТКА-ОПЕРАТОРА.txt`. Архивы
+Android SDK для Windows, macOS (Intel и
 Apple Silicon) и Linux лежат там же в `offline_repo/android`. Папку целиком
 копируют на внешний диск, на втором ноутбуке выполняют шаги из `ПРОЧТИ.txt`.
 

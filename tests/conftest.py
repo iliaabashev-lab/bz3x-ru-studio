@@ -316,3 +316,11 @@ def profile_factory() -> Callable[..., VehicleProfile]:
 def data_home(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Короткая латинская папка данных: программа отвергает длинные пути."""
     return tmp_path_factory.mktemp("h")
+
+
+@pytest.fixture
+def bundle(data_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Папка переноса для кнопки 3 (tests/visit_kit.py); возвращает папку данных."""
+    from tests.visit_kit import make_bundle
+
+    return make_bundle(data_home, tmp_path, monkeypatch)

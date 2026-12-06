@@ -160,4 +160,7 @@ class Watchdog:
         )
         self.sleep(self.settle_s)
         self.check_processes()
-        return not any(self.restarts.values())
+        restarted = sorted(name for name, count in self.restarts.items() if count)
+        if restarted:
+            raise RollbackRequired("после пробных шагов перезапускался " + ", ".join(restarted))
+        return True

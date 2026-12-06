@@ -8,7 +8,8 @@
 из него, а не своё промежуточное.
 
 Временная папка /data/local/tmp/bz3x чистится в начале (после оборванной
-прошлой сессии) и в `finally`.
+прошлой сессии) и в `finally`. Там же закрываются сессии `pm install-create`,
+которые оборванная установка оставила в журнале сессий (SESSION_LEDGER).
 """
 
 from __future__ import annotations
@@ -22,9 +23,13 @@ from pathlib import Path
 
 from bz3x_studio.contracts.common import utc_now
 from bz3x_studio.orchestrator.actions import (
+    SESSION_LEDGER,
     TMP_DIR,
     ActionError,
+    DeviceLost,
     DeviceShell,
+    forget_session,
+    read_sessions,
     read_setting,
     run_checked,
 )
@@ -126,6 +131,20 @@ def clean_tmp(shell: DeviceShell) -> None:
     run_checked(shell, "rm", "-rf", TMP_DIR)
 
 
+def abandon_sessions(shell: DeviceShell, ledger: Path, notify: Callable[[str], None]) -> None:
+    """Закрывает сессии установки, которые оборванная запись не довела до commit."""
+    for session in read_sessions(ledger):
+        try:
+            run_checked(shell, "pm", "install-abandon", str(session), write=True)
+            notify(f"Закрыта незавершённая сессия установки {session} прошлой записи.")
+        except DeviceLost:
+            raise
+        except ActionError as exc:
+            # Сессии уже нет: её довёл commit до обрыва связи или убрала система.
+            notify(f"Сессия установки {session} уже закрыта: {exc}")
+        forget_session(ledger, session)
+
+
 @dataclass
 class SessionReport:
     warnings: list[str]
@@ -141,7 +160,9 @@ def write_session(
     печатаются оператору и попадают в отчёт сессии.
     """
     report = SessionReport([])
+    ledger = lease_path.with_name(SESSION_LEDGER)
     clean_tmp(shell)
+    abandon_sessions(shell, ledger, notify)
     hold = PowerHold(shell, lease_path, notify)
     warning = hold.acquire()
     if warning:
@@ -150,6 +171,12 @@ def write_session(
     try:
         yield report
     finally:
+        try:
+            abandon_sessions(shell, ledger, notify)
+        except ActionError as exc:
+            message = f"Сессии установки не закрыты: {exc}. Их закроет следующая сессия записи."
+            notify(message)
+            report.warnings.append(message)
         try:
             clean_tmp(shell)
         except ActionError as exc:

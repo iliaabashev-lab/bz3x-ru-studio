@@ -7,78 +7,17 @@
 
 from __future__ import annotations
 
-import argparse
-import contextlib
 import json
-from collections.abc import Iterator
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from bz3x_studio import cli
-from bz3x_studio.apps.catalog import add_app
-from bz3x_studio.bundle import ENV_BUNDLE, find_bundle
-from bz3x_studio.car.device import DebugLog
-from bz3x_studio.cli import ENV_TWIN_HOME, main
-from bz3x_studio.orchestrator.actions import Device
-from bz3x_studio.paths import ENV_DATA_ROOT
-from bz3x_studio.registry import VehicleRegistry
-from tests.apk_builder import ASSISTANT, MIC, MUSIC, NAVI, assistant_apk, music_apk, navi_apk
-from tests.car.test_phase0_profile import ANSWERS
-from tests.conftest import NOW, VIN_A
+from bz3x_studio.bundle import find_bundle
+from bz3x_studio.cli import main
+from tests.apk_builder import ASSISTANT, MIC, MUSIC, NAVI
+from tests.conftest import VIN_A
 from tests.fake_car import FakeCar
-
-HIDDEN = "com.example.music"
-DRIVER = 10
-
-
-@pytest.fixture
-def bundle(data_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setenv(ENV_DATA_ROOT, str(data_home))
-    monkeypatch.delenv(ENV_TWIN_HOME, raising=False)
-    root = tmp_path / "bundle"
-    (root / "config").mkdir(parents=True)
-    (root / "config" / "hide-packages.txt").write_text(f"{HIDDEN}\n", encoding="utf-8")
-    repo = root / "offline_repo"
-    for name, data, assistant in (
-        ("assistant.apk", assistant_apk(), True),
-        ("navi.apk", navi_apk(), False),
-        ("music.apk", music_apk(), False),
-    ):
-        source = tmp_path / "incoming" / name
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_bytes(data)
-        add_app(repo, source, assistant=assistant, now=NOW)
-    monkeypatch.setenv(ENV_BUNDLE, str(root))
-    monkeypatch.setattr(cli, "SLEEP", lambda _seconds: None)
-    assert main(["registry", "add-vehicle", "--vin", VIN_A, "--model", "Toyota bZ3X"]) == 0
-    return data_home
-
-
-def attach(monkeypatch: pytest.MonkeyPatch, car: FakeCar) -> None:
-    @contextlib.contextmanager
-    def session(_: argparse.Namespace, log: DebugLog | None) -> Iterator[tuple[Device, str]]:
-        yield car, "CAR1"
-
-    monkeypatch.setattr(cli, "_car_session", session)
-
-
-def answers(tmp_path: Path, **changes: object) -> str:
-    path = tmp_path / "answers.json"
-    path.write_text(replace(ANSWERS, **changes).to_json(), encoding="utf-8")  # type: ignore[arg-type]
-    return str(path)
-
-
-def last_report(home: Path) -> str:
-    found = sorted(home.glob("vehicles/*/phase0/*/visit-report.txt"))
-    assert found, "отчёт визита не записан"
-    return found[-1].read_text(encoding="utf-8")
-
-
-def visits(home: Path) -> int:
-    with VehicleRegistry.open(home / "registry.sqlite3") as registry:
-        return len(registry.history(registry.list_vehicles()[0].vehicle_key))
+from tests.visit_kit import DRIVER, HIDDEN, answers, attach, last_report, visits
 
 
 def test_dry_run_writes_nothing(

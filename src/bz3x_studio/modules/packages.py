@@ -25,6 +25,7 @@ from bz3x_studio.contracts.rollback_manifest import (
     UninstallPackage,
 )
 from bz3x_studio.contracts.vehicle_profile import VehicleProfile, is_protected_package_name
+from bz3x_studio.modules import size_text
 from bz3x_studio.orchestrator.actions import (
     ActionError,
     DeviceLost,
@@ -129,8 +130,9 @@ def space_problem(free_bytes: int | None, payload_bytes: int) -> str | None:
         return "свободное место на /data не прочитано: заливка запрещена"
     if free_bytes < need:
         return (
-            f"на /data свободно {free_bytes / GIB:.1f} ГиБ, нужно {need / GIB:.1f} ГиБ "
-            f"(2 × {payload_bytes / GIB:.2f} ГиБ файлов + 5 ГиБ запаса)"
+            f"на /data не хватает {size_text(need - free_bytes)}: свободно "
+            f"{size_text(free_bytes)}, нужно {size_text(need)} (файлы {size_text(payload_bytes)} "
+            "дважды: копия во временной папке и установленная, плюс 5 ГиБ запаса)"
         )
     return None
 
