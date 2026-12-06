@@ -21,8 +21,12 @@ if ! safe "$data"; then
 fi
 export UV_PROJECT_ENVIRONMENT="$data/venv"
 cd "$root"
+if [ "$quiet" = "--quiet" ]; then
+    # Кнопке 1 инструменты разработчика (pytest, mypy, ruff) не нужны.
+    UV_LINK_MODE=copy uv sync --locked --no-dev -q
+    exit 0
+fi
 uv sync --locked
-if [ "$quiet" = "--quiet" ]; then exit 0; fi
 "$UV_PROJECT_ENVIRONMENT/bin/bz3x-studio" paths
 echo
 echo "Готово. Команды запускаются так: sh scripts/bz3x.sh twin doctor"

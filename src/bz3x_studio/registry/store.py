@@ -481,6 +481,8 @@ class VehicleRegistry:
         target = sqlite3.connect(destination)
         try:
             self._conn.backup(target)
+            # Копия без режима WAL: иначе любое чтение кладёт рядом -wal и -shm.
+            target.execute("PRAGMA journal_mode = DELETE")
         finally:
             target.close()
         return destination
@@ -496,7 +498,9 @@ class VehicleRegistry:
         if not source.is_file():
             raise RegistryError(f"Файл {source} не найден.")
         # Путь в URI экранируется: на флешке он может содержать пробелы, # или %.
-        uri = "file:" + urllib.parse.quote(source.resolve().as_posix(), safe="/:") + "?mode=ro"
+        # immutable=1: только чтение без блокировок и без служебных -wal/-shm рядом с файлом.
+        quoted = urllib.parse.quote(source.resolve().as_posix(), safe="/:")
+        uri = f"file:{quoted}?mode=ro&immutable=1"
         source_conn = sqlite3.connect(uri, uri=True)
         try:
             check = source_conn.execute("PRAGMA integrity_check").fetchone()[0]

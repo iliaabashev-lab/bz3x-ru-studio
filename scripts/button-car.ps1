@@ -14,7 +14,8 @@ Write-Host "bZ3X-RU Studio: проверка машины. В машине ни�
 Write-Host ""
 if (-not $NoPrompt -and -not $Address) {
     Write-Host "Машина подключена кабелем USB: просто нажмите Enter."
-    $Address = (Read-Host "Машина подключена по Wi-Fi: введите её IP-адрес и нажмите Enter").Trim()
+    $answer = Read-Host "Машина подключена по Wi-Fi: введите её IP-адрес и нажмите Enter"
+    if ($answer) { $Address = $answer.Trim() }
 }
 $cliArgs = @("car", "check", "--open", "--wait", "$Wait")
 if ($Address) { $cliArgs += @("--address", $Address) }

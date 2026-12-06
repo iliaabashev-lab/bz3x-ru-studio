@@ -97,6 +97,25 @@ jobs:
           uv run --no-sync bz3x-studio car check --allow-emulator --serial "$SERIAL"
           --adb-port "$ADB_PORT" --wait 120
 
+      - name: Снимки экранов двойника
+        if: always()
+        run: |
+          adb="$BZ3X_TWIN_HOME/sdk/platform-tools/adb"
+          if [ -x "$adb" ]; then
+            shots="$BZ3X_STUDIO_HOME/logs/screens-$PROFILE"
+            mkdir -p "$shots"
+            # Физические экраны SurfaceFlinger: центральный и приборка образа.
+            ids=$(timeout 60 "$adb" -P "$ADB_PORT" -s "$SERIAL" shell dumpsys SurfaceFlinger --display-id \
+              | sed -n 's/^Display \([0-9]*\) .*/\1/p' || true)
+            n=0
+            for id in $ids; do
+              timeout 60 "$adb" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p -d "$id" \
+                > "$shots/display-$n.png" || true
+              n=$((n + 1))
+            done
+            ls -la "$shots"
+          fi
+
       - name: Журнал Android (logcat)
         if: always()
         run: |

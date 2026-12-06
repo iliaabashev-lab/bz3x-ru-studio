@@ -236,3 +236,14 @@ def test_export_and_import(tmp_path: Path, profile: VehicleProfile) -> None:
 def test_import_missing_file(tmp_path: Path) -> None:
     with pytest.raises(RegistryError, match="не найден"):
         VehicleRegistry.import_copy(tmp_path / "nope.sqlite3", tmp_path / "new.sqlite3")
+
+
+def test_transfer_copy_leaves_no_sqlite_side_files(tmp_path: Path) -> None:
+    """Флешка с выгрузкой остаётся чистой: ни -wal, ни -shm после выгрузки и приёма."""
+    with VehicleRegistry.open(tmp_path / "pc" / "registry.sqlite3") as registry:
+        registry.register_vehicle(VIN_A, model_name="Toyota bZ3X")
+        exported = registry.export_copy(tmp_path / "usb" / "registry-20261206-0316.sqlite3")
+    target = tmp_path / "laptop" / "registry.sqlite3"
+    with VehicleRegistry.import_copy(exported, target) as imported:
+        assert len(imported.list_vehicles()) == 1
+    assert [path.name for path in exported.parent.iterdir()] == [exported.name]

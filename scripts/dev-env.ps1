@@ -25,7 +25,14 @@ if ($data -notmatch $safe) {
 $env:UV_PROJECT_ENVIRONMENT = Join-Path $data "venv"
 Push-Location $root
 try {
-    uv sync --locked
+    if ($Quiet) {
+        # Кнопке 1 инструменты разработчика (pytest, mypy, ruff) не нужны. Кэш uv и
+        # окружение бывают на разных дисках: копирование вместо жёстких ссылок.
+        $env:UV_LINK_MODE = "copy"
+        uv sync --locked --no-dev -q
+    } else {
+        uv sync --locked
+    }
     if ($LASTEXITCODE -ne 0) { throw "uv sync завершился с кодом $LASTEXITCODE" }
     if (-not $Quiet) { & (Join-Path $env:UV_PROJECT_ENVIRONMENT "Scripts\bz3x-studio.exe") paths }
 } finally {
