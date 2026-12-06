@@ -282,7 +282,10 @@ def test_merge_adds_new_cars_and_keeps_laptop_history(tmp_path: Path) -> None:
         assert len(registry.list_vehicles()) == 2
         again = registry.merge_from(second)
         assert again == MergeReport((), (), (), 0)
-    assert [path.name for path in second.parent.iterdir()] == ["registry-1.sqlite3", second.name]
+    assert sorted(path.name for path in second.parent.iterdir()) == [
+        "registry-1.sqlite3",
+        second.name,
+    ]
 
 
 def test_merge_reports_conflicts_and_keeps_laptop_data(tmp_path: Path) -> None:
