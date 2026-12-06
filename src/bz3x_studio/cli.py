@@ -1,4 +1,4 @@
-"""Командная строка bZ3X-RU Studio (этап 1: реестр, контракты, оффлайн-репозиторий, двойник)."""
+"""Командная строка bZ3X-RU Studio: реестр, контракты, двойник, Фаза 0, модуль 1."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import os
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,8 +29,9 @@ from bz3x_studio.car.survey import (
     vin_verdict,
     write_survey,
 )
+from bz3x_studio.contracts.rollback_manifest import RollbackManifest, StepState, load_wal_jsonl
 from bz3x_studio.contracts.schema_export import export_schemas, stale_schemas
-from bz3x_studio.contracts.vehicle_profile import VehicleProfile
+from bz3x_studio.contracts.vehicle_profile import LocalizationLevel, VehicleProfile
 from bz3x_studio.identity import (
     InvalidVinError,
     mask_vin,
@@ -39,6 +40,8 @@ from bz3x_studio.identity import (
     vin_check_digit,
     vin_check_digit_ok,
 )
+from bz3x_studio.localization.center import MODULE as CENTER_MODULE
+from bz3x_studio.localization.center import CenterPlan, plan_center, read_center_state
 from bz3x_studio.offline_repo import (
     AssetKind,
     load_manifest,
@@ -46,6 +49,20 @@ from bz3x_studio.offline_repo import (
     save_manifest,
     verify_repository,
 )
+from bz3x_studio.orchestrator.actions import ActionError, DeviceShell, describe_action
+from bz3x_studio.orchestrator.executor import STATE_LABELS, ExecutionError, Executor
+from bz3x_studio.orchestrator.journal import WalJournal
+from bz3x_studio.orchestrator.plan import (
+    MANIFEST_FILE,
+    WAL_FILE,
+    RunInfo,
+    build_manifest,
+    list_runs,
+    load_run,
+    runs_dir,
+    save_run,
+)
+from bz3x_studio.orchestrator.preflight import check_live_identity, factory_ref, open_visit
 from bz3x_studio.paths import DataLayout, UnsafePathError
 from bz3x_studio.registry import (
     FirmwareDowngradeDetected,
@@ -71,6 +88,7 @@ from bz3x_studio.twin.profile import TwinProfile, load_twin_profile
 from bz3x_studio.twin.render import adb_binary, emulator_argv, twin_environment, write_avd
 from bz3x_studio.twin.runner import (
     AdbRunner,
+    CommandResult,
     TwinCommandError,
     collect_parity_facts,
     provision,
@@ -594,11 +612,223 @@ def cmd_car(args: argparse.Namespace) -> int:
     return 2 if any(item.level == "СТОП" for item in items) else 0
 
 
+# --- модуль 1: русификация экрана 14,6" ----------------------------------------
+
+
+@contextlib.contextmanager
+def _car_device(args: argparse.Namespace) -> Iterator[DeviceShell]:
+    """Машина по adb для записи: свой сервер adb, запреты канала включены."""
+    adb = adb_binary(_twin_home(_layout()) / "sdk")
+    if not adb.is_file():
+        raise CliError("Нет adb. Сначала нажмите кнопку 1 (подготовка ноутбука).")
+    link = CarLink(adb, port=args.adb_port, notify=_print)
+    link.start()
+    try:
+        serial = args.serial
+        if args.address:
+            serial = link.connect(args.address)
+        _print("Ищу машину ...")
+        serial = link.wait_for_car(
+            serial=serial, allow_emulator=args.allow_emulator, timeout_s=args.wait
+        )
+        runner = AdbRunner(adb, server_port=args.adb_port, serial=serial, harness=False)
+
+        def shell(command: Sequence[str]) -> CommandResult:
+            return runner.execute(["shell", remote_command(command)], timeout=120)
+
+        yield shell
+    finally:
+        link.stop()
+
+
+def _load_profile(path: str) -> VehicleProfile:
+    return VehicleProfile.model_validate_json(Path(path).read_text(encoding="utf-8"))
+
+
+def _confirm(question: str, *, assume_yes: bool) -> bool:
+    if assume_yes:
+        return True
+    if not sys.stdin.isatty():
+        raise CliError("Нужно подтверждение оператора: запустите в окне терминала или с --yes.")
+    return input(f"{question} [да/нет]: ").strip().lower() in {"да", "д", "yes", "y"}
+
+
+def _require_same_car(shell: DeviceShell, profile: VehicleProfile) -> None:
+    problems = check_live_identity(
+        shell,
+        device_serial=profile.identity.device_serial,
+        fingerprint=profile.build.fingerprint,
+        driver_user_id=profile.users.driver_user_id,
+    )
+    if problems:
+        raise CliError("Машина не совпадает с паспортом. " + " ".join(problems))
+
+
+def _print_center_plan(plan: CenterPlan) -> None:
+    _print(f'Модуль 1, экран 14,6", уровень {plan.level.value}. Шагов: {len(plan.steps)}.')
+    for number, step in enumerate(plan.steps, start=1):
+        _print(f"  {number}. {describe_action(step.action)}")
+        _print(f"     откат: {describe_action(step.compensation)}")
+    for note in plan.notes:
+        _print(f"  Заметка: {note}")
+    for problem in plan.problems:
+        _print(f"  СТОП: {problem}")
+
+
+def _loc_plan(args: argparse.Namespace) -> int:
+    profile = _load_profile(args.profile)
+    with _car_device(args) as shell:
+        _require_same_car(shell, profile)
+        plan = plan_center(
+            profile, read_center_state(shell, profile), level=LocalizationLevel(args.level)
+        )
+    _print_center_plan(plan)
+    _print("В машине ничего не изменено: это только план.")
+    return 2 if plan.problems else 0
+
+
+def _loc_apply(args: argparse.Namespace) -> int:
+    profile = _load_profile(args.profile)
+    blockers = profile.write_blockers()
+    if blockers:
+        for blocker in blockers:
+            _print(f"  СТОП: {blocker.message}")
+        raise CliError("Запись в машину запрещена, пока причины выше не устранены.")
+    layout = _layout()
+    with _open_registry() as registry:
+        if registry.get_vehicle(profile.vehicle_key) is None:
+            raise CliError("Машины из паспорта нет в реестре. Добавьте её: registry add-vehicle.")
+        visit = open_visit(registry, profile.vehicle_key)
+        backup = registry.factory_original(profile.vehicle_key)
+    if visit is None:
+        raise CliError(
+            "У машины нет открытого визита. Визит открывается при снятии паспорта "
+            "и заводского архива (PLAN.md, пункт 2)."
+        )
+    if backup is None:
+        raise CliError(
+            "Нет заводского архива FACTORY_ORIGINAL: без него запись запрещена, "
+            "откатить машину к заводу будет не из чего."
+        )
+    with _car_device(args) as shell:
+        _require_same_car(shell, profile)
+        plan = plan_center(
+            profile, read_center_state(shell, profile), level=LocalizationLevel(args.level)
+        )
+        _print_center_plan(plan)
+        if plan.problems:
+            raise CliError("Запись по этому плану запрещена: паспорт расходится с машиной.")
+        if not plan.steps:
+            _print('Менять нечего: экран 14,6" уже в нужном состоянии.')
+            return 0
+        if not _confirm(f"Записать в машину шагов: {len(plan.steps)}?", assume_yes=args.yes):
+            _print("Отменено. В машине ничего не изменено.")
+            return 1
+        manifest = build_manifest(profile, plan.steps, factory_ref(backup))
+        directory = runs_dir(layout.vehicle_dir(profile.vehicle_key)) / str(manifest.manifest_id)
+        save_run(directory, manifest, RunInfo(visit.visit_id, CENTER_MODULE, plan.level.value))
+        executor = Executor(
+            manifest, WalJournal(directory / WAL_FILE, manifest), shell, notify=_print
+        )
+        result = executor.apply()
+    _print(f"Прогон: {directory}")
+    if result.outcome == "applied":
+        _print("Готово, все шаги проверены в машине.")
+        _print("Язык сменится после перезапуска магнитолы: выключите машину и включите снова.")
+        return 0
+    if result.outcome == "paused":
+        _print(f"Пауза: {result.reason}")
+        _print(f"Продолжить: loc resume --run {manifest.manifest_id}")
+        return 2
+    _print(f"Шаг {result.failed_step} не прошёл: {result.reason}")
+    _print(f"Откат выполнен, шаги {list(result.compensated)} возвращены.")
+    return 2
+
+
+def _vehicle_run(args: argparse.Namespace) -> tuple[Vehicle, Path]:
+    with _open_registry() as registry:
+        vehicle = _pick_vehicle(registry, args.vin)
+    directory = runs_dir(_layout().vehicle_dir(vehicle.vehicle_key)) / args.run
+    if not (directory / MANIFEST_FILE).is_file():
+        raise CliError(f"Прогона {args.run} у этой машины нет. Список: loc status.")
+    return vehicle, directory
+
+
+def _run_states(directory: Path, manifest: RollbackManifest) -> dict[int, StepState]:
+    wal = directory / WAL_FILE
+    if not wal.is_file():
+        return manifest.replay(())
+    return manifest.replay(load_wal_jsonl(wal.read_text(encoding="utf-8")).records)
+
+
+def _loc_status(args: argparse.Namespace) -> int:
+    with _open_registry() as registry:
+        vehicle = _pick_vehicle(registry, args.vin)
+    runs = list_runs(_layout().vehicle_dir(vehicle.vehicle_key))
+    if not runs:
+        _print("Прогонов записи у этой машины нет.")
+        return 0
+    for directory in runs:
+        manifest, info = load_run(directory)
+        states = _run_states(directory, manifest)
+        stamp = manifest.created_at.strftime("%Y-%m-%d %H:%M UTC")
+        _print(f"Прогон {manifest.manifest_id}  {stamp}  {info.module}")
+        for step in manifest.steps:
+            label = STATE_LABELS[states[step.seq]]
+            _print(f"  {step.seq}. {label:<12} {describe_action(step.action)}")
+    return 0
+
+
+def _loc_continue(args: argparse.Namespace, *, rollback: bool) -> int:
+    vehicle, directory = _vehicle_run(args)
+    manifest, _ = load_run(directory)
+    if vehicle.device_serial is None:
+        raise CliError("У машины в реестре не записан серийный номер магнитолы.")
+    with _car_device(args) as shell:
+        problems = check_live_identity(
+            shell,
+            device_serial=vehicle.device_serial,
+            fingerprint=manifest.build_fingerprint,
+            driver_user_id=manifest.driver_user_id,
+        )
+        if problems:
+            raise CliError("Машина не совпадает с прогоном. " + " ".join(problems))
+        journal = WalJournal(directory / WAL_FILE, manifest)
+        executor = Executor(manifest, journal, shell, notify=_print)
+        if rollback:
+            if not manifest.rollback_plan(journal.states):
+                _print("Откатывать нечего: шаги прогона не начинались или уже возвращены.")
+                return 0
+            if not _confirm("Вернуть машину в состояние до прогона?", assume_yes=args.yes):
+                _print("Отменено.")
+                return 1
+            compensated = executor.rollback()
+            _print(f"Откат выполнен, шаги {list(compensated)} возвращены.")
+            _print("Язык вернётся после перезапуска магнитолы.")
+            return 0
+        result = executor.apply()
+    if result.outcome == "applied":
+        _print("Готово, все шаги проверены в машине.")
+        return 0
+    _print(f"{'Пауза' if result.outcome == 'paused' else 'Откат'}: {result.reason}")
+    return 2
+
+
+def cmd_loc(args: argparse.Namespace) -> int:
+    if args.action == "plan":
+        return _loc_plan(args)
+    if args.action == "apply":
+        return _loc_apply(args)
+    if args.action == "status":
+        return _loc_status(args)
+    return _loc_continue(args, rollback=args.action == "rollback")
+
+
 # --- разбор аргументов ---------------------------------------------------------
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="bz3x-studio", description="bZ3X-RU Studio, этап 1")
+    parser = argparse.ArgumentParser(prog="bz3x-studio", description="bZ3X-RU Studio")
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -673,6 +903,34 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--open", action="store_true", help="открыть отчёт после проверки")
     car.set_defaults(handler=cmd_car)
 
+    loc = sub.add_parser("loc", help='модуль 1: русификация экрана 14,6"')
+    loc_sub = loc.add_subparsers(dest="action", required=True)
+    loc_parsers = {
+        "plan": loc_sub.add_parser("plan", help="показать план, в машине ничего не меняется"),
+        "apply": loc_sub.add_parser("apply", help="записать план в машину с журналом отката"),
+        "resume": loc_sub.add_parser("resume", help="продолжить прогон после паузы"),
+        "rollback": loc_sub.add_parser("rollback", help="вернуть машину в состояние до прогона"),
+    }
+    for name in ("plan", "apply"):
+        loc_parsers[name].add_argument("--profile", required=True, help="паспорт машины (JSON)")
+        loc_parsers[name].add_argument(
+            "--level", choices=[level.value for level in LocalizationLevel], default="1B"
+        )
+    for name in ("resume", "rollback"):
+        loc_parsers[name].add_argument("--run", required=True, help="id прогона из loc status")
+        loc_parsers[name].add_argument("--vin", help="если в реестре несколько машин")
+    for name in ("apply", "resume", "rollback"):
+        loc_parsers[name].add_argument("--yes", action="store_true", help="без вопроса оператору")
+    for parser_item in loc_parsers.values():
+        parser_item.add_argument("--address", help="IP машины для отладки по Wi-Fi")
+        parser_item.add_argument("--serial", help="serial устройства adb")
+        parser_item.add_argument("--adb-port", type=int, default=CAR_ADB_PORT)
+        parser_item.add_argument("--wait", type=float, default=180)
+        parser_item.add_argument("--allow-emulator", action="store_true", help="двойник")
+    status = loc_sub.add_parser("status", help="прогоны записи и состояние шагов")
+    status.add_argument("--vin", help="если в реестре несколько машин")
+    loc.set_defaults(handler=cmd_loc)
+
     twin = sub.add_parser("twin", help="цифровой двойник AAOS")
     twin_sub = twin.add_subparsers(dest="action", required=True)
     actions = {
@@ -729,6 +987,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         SdkInstallError,
         TwinCommandError,
         CarConnectError,
+        ActionError,
+        ExecutionError,
         LookupError,
         FileNotFoundError,
         ValueError,
