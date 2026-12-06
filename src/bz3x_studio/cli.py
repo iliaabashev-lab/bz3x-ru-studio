@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import dataclasses
 import json
 import os
 import re
@@ -18,6 +19,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from bz3x_studio import __version__
+from bz3x_studio.apps.catalog import asset_resolver
+from bz3x_studio.apps.catalog import load_catalog as load_app_catalog
 from bz3x_studio.backup.factory import BackupError, ensure_snapshot
 from bz3x_studio.bundle import (
     find_bundle,
@@ -71,6 +74,7 @@ from bz3x_studio.offline_repo import (
     verify_repository,
 )
 from bz3x_studio.orchestrator.actions import (
+    ActionContext,
     ActionError,
     Device,
     DeviceShell,
@@ -91,6 +95,7 @@ from bz3x_studio.orchestrator.plan import (
 )
 from bz3x_studio.orchestrator.preflight import check_live_identity, factory_ref, open_visit
 from bz3x_studio.orchestrator.session import LEASE_FILE, write_session
+from bz3x_studio.orchestrator.visit import heartbeat_from
 from bz3x_studio.orchestrator.watchdog import Watchdog, launcher_package
 from bz3x_studio.paths import DataLayout, UnsafePathError
 from bz3x_studio.registry import (
@@ -982,6 +987,8 @@ def _loc_continue(args: argparse.Namespace, *, rollback: bool) -> int:
         if problems:
             raise CliError("Машина не совпадает с прогоном. " + " ".join(problems))
         journal = WalJournal(directory / WAL_FILE, manifest)
+        repo = find_bundle().offline_repo
+        ctx = ActionContext(shell, assets=asset_resolver(repo, load_app_catalog(repo)))
         if rollback:
             if not manifest.rollback_plan(journal.states):
                 _print("Откатывать нечего: шаги прогона не начинались или уже возвращены.")
@@ -990,7 +997,7 @@ def _loc_continue(args: argparse.Namespace, *, rollback: bool) -> int:
                 _print("Отменено.")
                 return 1
             with write_session(shell, directory.parents[1] / LEASE_FILE, _print):
-                compensated = Executor(manifest, journal, shell, notify=_print).rollback()
+                compensated = Executor(manifest, journal, ctx, notify=_print).rollback()
             _print(f"Откат выполнен, шаги {list(compensated)} возвращены.")
             _print("Язык вернётся после перезапуска магнитолы.")
             return 0
@@ -999,7 +1006,7 @@ def _loc_continue(args: argparse.Namespace, *, rollback: bool) -> int:
             executor = Executor(
                 manifest,
                 journal,
-                shell,
+                dataclasses.replace(ctx, heartbeat=heartbeat_from(watchdog.guard)),
                 guard=watchdog.guard,
                 canary_ok=watchdog.canary_ok,
                 notify=_print,
@@ -1053,6 +1060,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("paths", help="показать папки данных").set_defaults(handler=cmd_paths)
+    # Кнопка 3 и каталог приложений живут в cli_visit: он сам импортирует этот модуль.
+    from bz3x_studio import cli_visit
+
+    cli_visit.add_parsers(sub)
 
     vin = sub.add_parser("vin", help="проверить VIN и показать ключ автомобиля")
     vin.add_argument("vin")
