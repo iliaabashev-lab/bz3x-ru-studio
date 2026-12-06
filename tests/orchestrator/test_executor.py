@@ -8,13 +8,12 @@ import pytest
 
 from bz3x_studio.contracts.rollback_manifest import (
     FactoryOriginalRef,
-    InstallPackage,
+    LocaleSet,
     PackageSetHidden,
     RollbackManifest,
     SettingPut,
     SettingRestore,
     StepState,
-    UninstallPackage,
     WalIntegrityError,
     WalStep,
 )
@@ -234,15 +233,15 @@ def test_foreign_or_broken_journal_is_refused(tmp_path: Path) -> None:
 
 def test_unsupported_action_is_refused_before_any_write(tmp_path: Path) -> None:
     step = PlannedStep(
-        "install",
+        "locale",
         "test",
-        InstallPackage(package=MEDIA, user_id=DRIVER, version_code=2, apk_sha256=("b" * 64,)),
-        UninstallPackage(package=MEDIA, user_id=DRIVER),
+        LocaleSet(locales=("ru-RU",)),
+        LocaleSet(locales=("zh-CN",)),
     )
     manifest = manifest_of(step)
     device = car()
     wal = tmp_path / "wal.jsonl"
-    with pytest.raises(UnsupportedAction, match="install_package"):
+    with pytest.raises(UnsupportedAction, match="locale_set"):
         run(manifest, wal, device)
     assert not wal.exists()
     assert device.log == []
@@ -300,7 +299,7 @@ def test_manifest_is_bound_to_profile_and_saved_run_round_trips(tmp_path: Path) 
         PackageSetHidden(package="com.gac.launcher", user_id=DRIVER, hidden=True),
         PackageSetHidden(package="com.gac.launcher", user_id=DRIVER, hidden=False),
     )
-    with pytest.raises(ValueError, match="скрывать запрещено"):
+    with pytest.raises(ValueError, match="производителю или Android"):
         manifest_of(hide_protected)
     manifest = build_manifest(
         make_profile(), [locale_step()], FACTORY, manifest_id=uuid.uuid4(), created_at=NOW

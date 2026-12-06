@@ -1,8 +1,9 @@
 """Кнопка 1: подготовка ноутбука из папки переноса одной командой.
 
-Порядок: сверка архивов с манифестом, приём реестра, adb для машины, затем
-двойник, если ноутбуку хватает памяти и места. Каждый шаг можно повторять:
-уже сделанное пропускается.
+Порядок: сверка окружения и кода с манифестами SHA-256, сверка архивов, приём
+реестра, adb для машины в папку переноса, затем двойник, если ноутбуку хватает
+памяти и места. Интернет не нужен. Каждый шаг можно повторять: уже сделанное
+пропускается.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from bz3x_studio.bundle import Bundle, platform_tag, verify_code, verify_runtime
 from bz3x_studio.contracts.vehicle_profile import LAPTOP_MIN_FREE_BYTES
 from bz3x_studio.identity import mask_vin
 from bz3x_studio.offline_repo import load_manifest, verify_repository
@@ -112,6 +114,27 @@ def run_setup(
 ) -> list[SetupStep]:
     """twin: None решает по памяти и месту, True ставит всегда, False не ставит."""
     steps: list[SetupStep] = []
+    layout_bundle = Bundle(bundle, platform_tag())
+    if layout_bundle.python_dir.is_dir():
+        notify("Сверяю Python, библиотеки и код с манифестами SHA-256 ...")
+        problems = verify_runtime(layout_bundle) + verify_code(layout_bundle)
+        if problems:
+            more = f" и ещё {len(problems) - 5}" if len(problems) > 5 else ""
+            steps.append(
+                SetupStep(
+                    "ОШИБКА",
+                    "Файлы программы не совпадают с манифестом: "
+                    + "; ".join(problems[:5])
+                    + more
+                    + ". Скопируйте папку переноса заново (антивирус мог изменить файлы).",
+                )
+            )
+            return steps
+        steps.append(SetupStep("OK", "Python, библиотеки и код совпали с манифестами."))
+    else:
+        steps.append(
+            SetupStep("ВНИМАНИЕ", "Запуск не из папки переноса: окружение runtime/ не проверено.")
+        )
     repo = bundle / "offline_repo"
     archives = repo / "android"
     if not archives.is_dir():
@@ -150,21 +173,21 @@ def run_setup(
     catalog = load_catalog()
     sdk_root, cache = twin_home / "sdk", twin_home / "cache"
 
-    def install(sdk_path: str) -> None:
+    def install(sdk_path: str, root: Path = sdk_root) -> None:
         package = catalog.package(sdk_path)
         notify(f"Ставлю {sdk_path} r{package.revision} ...")
-        install_package(package, sdk_root, cache, host, archives_dir=archives)
+        install_package(package, root, cache, host, archives_dir=archives)
 
     try:
-        install("platform-tools")
+        install("platform-tools", layout_bundle.sdk_root)
     except SdkInstallError as exc:
         steps.append(SetupStep("ОШИБКА", f"adb не установлен: {exc}"))
         return steps
-    steps.append(SetupStep("OK", "adb для связи с машиной установлен."))
+    steps.append(SetupStep("OK", f"adb для связи с машиной: {layout_bundle.adb}."))
 
     fits, reason = twin_fits(twin_home)
     if twin is False or (twin is None and not fits):
-        why = reason if twin is None else "отключён ключом --no-twin"
+        why = reason if twin is None else "отключён ключом --twin no"
         steps.append(
             SetupStep(
                 "ПРОПУЩЕНО",
@@ -176,6 +199,7 @@ def run_setup(
     abi = image_abi_for_host(host[1])
     try:
         install("emulator")
+        install("platform-tools")
         for name in TWIN_PROFILES:
             profile = load_twin_profile(name)
             image = catalog.system_image(profile.image, abi)

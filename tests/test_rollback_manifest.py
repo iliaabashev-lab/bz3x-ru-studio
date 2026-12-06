@@ -233,7 +233,7 @@ def test_hiding_protected_package_refused(profile: VehicleProfile) -> None:
     for side in ("action", "compensation"):
         data["steps"][2][side]["package"] = "com.gac.launcher"
     manifest = RollbackManifest.model_validate(data)
-    with pytest.raises(ValueError, match="скрывать запрещено"):
+    with pytest.raises(ValueError, match="производителю или Android"):
         manifest.check_against_profile(profile)
 
 

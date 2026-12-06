@@ -19,6 +19,7 @@ from tests.fake_car import FakeCar
 
 MEDIA = "com.example.media"
 LOCALE = ("system", 11, "system_locales")
+STAY_ON = ("global", None, "stay_on_while_plugged_in")
 
 
 @pytest.fixture
@@ -39,6 +40,7 @@ def car(monkeypatch: pytest.MonkeyPatch) -> FakeCar:
         yield device
 
     monkeypatch.setattr(cli, "_car_device", fake_device)
+    monkeypatch.setattr(cli, "SLEEP", lambda _seconds: None)
     return device
 
 
@@ -86,6 +88,9 @@ def test_apply_status_rollback(
     assert "все шаги проверены" in out
     assert car.settings[LOCALE] == "ru-RU,en-US"
     assert car.packages[MEDIA][11].hidden
+    assert ("svc", "power", "stayon", "true") in car.log
+    assert STAY_ON not in car.settings, "удержание экрана снято, исходного значения не было"
+    assert ("rm", "-rf", "/data/local/tmp/bz3x") in car.log
 
     assert main(["loc", "status"]) == 0
     status = capsys.readouterr().out
@@ -144,17 +149,40 @@ def test_other_car_or_build_is_refused(
     assert car.writes() == []
 
 
-def test_failed_step_is_rolled_back_by_cli(
+def test_closed_hide_falls_back_to_disable_user(
     home: Path, car: FakeCar, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     prepare_registry()
     car.fail["pm hide"] = "Error: java.lang.SecurityException: shell cannot hide"
     profile = write_profile(tmp_path / "p.json")
+    assert main(["loc", "apply", "--profile", profile, "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "Шаг 2 пропущен" in out
+    assert car.settings[LOCALE] == "ru-RU,en-US"
+    assert not car.packages[MEDIA][11].hidden
+    assert car.packages[MEDIA][11].enabled == 3, "запасной путь: pm disable-user"
+
+    assert main(["loc", "status"]) == 0
+    run_id = capsys.readouterr().out.split("Прогон ")[1].split()[0]
+    assert main(["loc", "rollback", "--run", run_id, "--yes"]) == 0
+    assert car.packages[MEDIA][11].enabled == 0
+    assert car.settings[LOCALE] == "zh-CN"
+
+
+def test_failed_step_is_rolled_back_by_cli(
+    home: Path, car: FakeCar, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prepare_registry()
+    # Сервис производителя молча возвращает свой язык: запись не применилась.
+    car.ignore.add("settings --user 11 put system system_locales")
+    profile = write_profile(tmp_path / "p.json")
     assert main(["loc", "apply", "--profile", profile, "--yes"]) == 2
     out = capsys.readouterr().out
-    assert "Шаг 2 не прошёл" in out
+    assert "Шаг 1 не прошёл" in out
     assert "Откат выполнен" in out
     assert car.settings[LOCALE] == "zh-CN"
+    assert not car.packages[MEDIA][11].hidden
+    assert STAY_ON not in car.settings
 
 
 def test_paused_run_resumes(
@@ -162,14 +190,18 @@ def test_paused_run_resumes(
 ) -> None:
     prepare_registry()
     profile = write_profile(tmp_path / "p.json")
-    # До `pm hide` 7 команд: 3 сверки машины, 2 чтения состояния, запись и проверка языка.
-    car.lose_link_at = 7
+    car.lose_link_before = "pm hide"
     assert main(["loc", "apply", "--profile", profile, "--yes"]) == 2
     out = capsys.readouterr().out
     assert "Пауза" in out
+    assert "Удержание экрана не снято" in out
+    lease = home / "vehicles" / make_profile().vehicle_key / "power-lease.json"
+    assert lease.is_file(), "исходное значение удержания сохранено для следующей сессии"
     run_id = out.split("loc resume --run ")[1].split()[0]
-    car.lose_link_at = None
+    car.lose_link_before = None
     car.link_lost = False
     assert main(["loc", "resume", "--run", run_id, "--yes"]) == 0
     assert car.packages[MEDIA][11].hidden
+    assert not lease.exists()
+    assert STAY_ON not in car.settings
     assert main(["loc", "resume", "--run", "нет-такого", "--yes"]) == 2

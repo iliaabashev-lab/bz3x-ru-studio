@@ -7,24 +7,44 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
 from bz3x_studio import __version__
+from bz3x_studio.backup.factory import BackupError, ensure_snapshot
+from bz3x_studio.bundle import (
+    find_bundle,
+    seal_code,
+    seal_runtime,
+    verify_code,
+    verify_runtime,
+)
+from bz3x_studio.car.attest import OperatorAnswers, ask_answers, load_answers
 from bz3x_studio.car.connect import CAR_ADB_PORT, CarConnectError, CarLink
+from bz3x_studio.car.device import AdbCar, DebugLog
+from bz3x_studio.car.parsers import parse_vhal_value
+from bz3x_studio.car.phase0 import (
+    Capabilities,
+    Probe,
+    capabilities,
+    capability_lines,
+    out,
+    outputs,
+    run_phase0,
+    save_phase0,
+)
 from bz3x_studio.car.survey import (
-    ProbeOutput,
     SurveyFacts,
     Verdict,
     analyze,
     render_report,
-    run_probes,
-    save_raw,
     verdicts,
     vin_verdict,
     write_survey,
@@ -40,6 +60,7 @@ from bz3x_studio.identity import (
     vin_check_digit,
     vin_check_digit_ok,
 )
+from bz3x_studio.introspector.profile_builder import ProfileBuildError, build_profile
 from bz3x_studio.localization.center import MODULE as CENTER_MODULE
 from bz3x_studio.localization.center import CenterPlan, plan_center, read_center_state
 from bz3x_studio.offline_repo import (
@@ -49,7 +70,13 @@ from bz3x_studio.offline_repo import (
     save_manifest,
     verify_repository,
 )
-from bz3x_studio.orchestrator.actions import ActionError, DeviceShell, describe_action
+from bz3x_studio.orchestrator.actions import (
+    ActionError,
+    Device,
+    DeviceShell,
+    describe_action,
+    run_checked,
+)
 from bz3x_studio.orchestrator.executor import STATE_LABELS, ExecutionError, Executor
 from bz3x_studio.orchestrator.journal import WalJournal
 from bz3x_studio.orchestrator.plan import (
@@ -63,6 +90,8 @@ from bz3x_studio.orchestrator.plan import (
     save_run,
 )
 from bz3x_studio.orchestrator.preflight import check_live_identity, factory_ref, open_visit
+from bz3x_studio.orchestrator.session import LEASE_FILE, write_session
+from bz3x_studio.orchestrator.watchdog import Watchdog, launcher_package
 from bz3x_studio.paths import DataLayout, UnsafePathError
 from bz3x_studio.registry import (
     FirmwareDowngradeDetected,
@@ -88,11 +117,9 @@ from bz3x_studio.twin.profile import TwinProfile, load_twin_profile
 from bz3x_studio.twin.render import adb_binary, emulator_argv, twin_environment, write_avd
 from bz3x_studio.twin.runner import (
     AdbRunner,
-    CommandResult,
     TwinCommandError,
     collect_parity_facts,
     provision,
-    remote_command,
 )
 from bz3x_studio.twin.sdk import SdkInstallError, install_package
 
@@ -100,6 +127,9 @@ SOURCE_ROOT = Path(__file__).resolve().parents[2]
 ENV_TWIN_HOME = "BZ3X_TWIN_HOME"
 LOW_VOLTAGE_DEFAULT_V = 12.5
 DISK_PRESSURE_LEAVE_MIB = 4096
+PROFILE_FILE = "profile.json"
+# Пауза сторожа после пробных шагов. Тесты подменяют её, чтобы не ждать 10 секунд.
+SLEEP: Callable[[float], None] = time.sleep
 
 
 class CliError(RuntimeError):
@@ -507,15 +537,6 @@ def _pick_vehicle(registry: VehicleRegistry, vin: str | None) -> Vehicle:
     return vehicles[int(answer) - 1]
 
 
-def _probe(runner: AdbRunner, command: tuple[str, ...]) -> ProbeOutput:
-    text = remote_command(command)
-    try:
-        result = runner.execute(["shell", text], timeout=90)
-    except subprocess.TimeoutExpired:
-        return ProbeOutput(command[0], text, -1, "", "нет ответа за 90 с")
-    return ProbeOutput(command[0], text, result.returncode, result.stdout, result.stderr)
-
-
 def _record_in_registry(vehicle: Vehicle, facts: SurveyFacts, *, emulator: bool) -> list[Verdict]:
     if emulator:
         return [Verdict("OK", "Это двойник: в реестр клиента ничего не записано.")]
@@ -551,16 +572,31 @@ def _open_file(path: Path) -> None:
         return
 
 
-def cmd_car(args: argparse.Namespace) -> int:
-    layout = _layout()
-    adb = adb_binary(_twin_home(layout) / "sdk")
-    if not adb.is_file():
-        raise CliError("Нет adb. Сначала нажмите кнопку 1 (подготовка ноутбука).")
-    with _open_registry() as registry:
-        vehicle = _pick_vehicle(registry, args.vin)
-    _print(
-        f"Машина по документам: {vehicle.model_name} {vehicle.model_year or ''}, VIN {vehicle.vin}"
-    )
+def _bundle_adb() -> Path:
+    """adb только из папки переноса: runtime/<платформа>/sdk/platform-tools."""
+    bundle = find_bundle()
+    if not bundle.adb.is_file():
+        raise CliError(
+            f"Нет adb в папке переноса ({bundle.adb}). Нажмите кнопку 1 (подготовка ноутбука)."
+        )
+    return bundle.adb
+
+
+def _ask_address(args: argparse.Namespace) -> None:
+    if not getattr(args, "ask_address", False) or args.address or not sys.stdin.isatty():
+        return
+    answer = input(
+        "Машина подключена кабелем USB: нажмите Enter. По Wi-Fi: введите её IP-адрес: "
+    ).strip()
+    if answer:
+        args.address = answer
+
+
+@contextlib.contextmanager
+def _car_session(args: argparse.Namespace, log: DebugLog | None) -> Iterator[tuple[Device, str]]:
+    """Машина по adb: свой сервер adb, запреты канала, таймауты, журнал отладки."""
+    adb = _bundle_adb()
+    _ask_address(args)
     link = CarLink(adb, port=args.adb_port, notify=_print)
     link.start()
     try:
@@ -572,26 +608,119 @@ def cmd_car(args: argparse.Namespace) -> int:
             serial=serial, allow_emulator=args.allow_emulator, timeout_s=args.wait
         )
         runner = AdbRunner(adb, server_port=args.adb_port, serial=serial, harness=False)
-        _print(f"Машина на связи ({serial}). Читаю данные, в машине ничего не меняется ...")
-        outputs = run_probes(lambda command: _probe(runner, command))
+        yield AdbCar(runner, log=log), serial
     finally:
         link.stop()
-    if not outputs["getprop"].ok:
-        raise CarConnectError(
-            "Связь с машиной пропала во время чтения: "
-            + (outputs["getprop"].stderr.strip() or "нет ответа")
-            + ". Проверьте кабель и нажмите кнопку 2 ещё раз."
+
+
+@contextlib.contextmanager
+def _car_device(args: argparse.Namespace) -> Iterator[Device]:
+    """Машина для записи; журнал отладки команд пишется в logs/ папки данных."""
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%SZ")
+    log = DebugLog(_layout().logs / f"car-{stamp}.jsonl")
+    try:
+        with _car_session(args, log) as (device, _serial):
+            yield device
+    finally:
+        log.close()
+
+
+def _operator_answers(args: argparse.Namespace) -> OperatorAnswers | None:
+    if args.answers:
+        return load_answers(Path(args.answers))
+    if args.no_questions or not sys.stdin.isatty():
+        return None
+    return ask_answers(input, _print, args.operator)
+
+
+def _vhal_vin(probes: dict[str, Probe]) -> str | None:
+    value = parse_vhal_value(out(probes, "vhal_vin"))
+    return value if value is not None and re.fullmatch(r"[A-Z0-9]{17}", value) else None
+
+
+def _passport(
+    args: argparse.Namespace,
+    probes: dict[str, Probe],
+    caps: Capabilities,
+    vehicle: Vehicle,
+    directory: Path,
+    *,
+    emulator: bool,
+) -> list[Verdict]:
+    answers = _operator_answers(args)
+    if answers is None:
+        return [
+            Verdict(
+                "ВНИМАНИЕ",
+                "Паспорт не собран: нет ответов оператора. Запустите кнопку 2 в окне "
+                "или с --answers файл.json.",
+            )
+        ]
+    (directory / "answers.json").write_text(answers.to_json(), encoding="utf-8")
+    try:
+        built = build_profile(
+            probes,
+            caps,
+            answers,
+            registry_vin=vehicle.vin,
+            hide_list=find_bundle().hide_list(),
+            captured_at=datetime.now(UTC),
+            trust_vhal_vin=not emulator,
         )
+    except ProfileBuildError as exc:
+        return [Verdict("СТОП", f"Паспорт машины не собран: {exc}")]
+    path = directory / PROFILE_FILE
+    path.write_text(built.profile.model_dump_json(indent=1) + "\n", encoding="utf-8")
+    scenario = {
+        "A": "приборка отдельным дисплеем Android (сценарий A)",
+        "B": "приборку рисует QNX, Android её не видит (сценарий B)",
+        "unknown": "домен приборки не определён",
+    }[built.profile.displays.scenario.value]
+    items = [Verdict("OK", f"Паспорт машины собран ({path.name}): {scenario}.")]
+    items += [Verdict("ВНИМАНИЕ", note) for note in built.notes]
+    items += [
+        Verdict("ВНИМАНИЕ", f"Запись будет запрещена: {blocker.message}")
+        for blocker in built.profile.write_blockers()
+    ]
+    return items
+
+
+def _car_check(args: argparse.Namespace) -> int:
+    layout = _layout()
+    with _open_registry() as registry:
+        vehicle = _pick_vehicle(registry, args.vin)
+    _print(
+        f"Машина по документам: {vehicle.model_name} {vehicle.model_year or ''}, "
+        f"VIN {mask_vin(vehicle.vin)}"
+    )
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%SZ")
     directory = layout.vehicle_dir(vehicle.vehicle_key) / "phase0" / stamp
-    save_raw(outputs, directory)
-    facts = analyze(outputs)
+    directory.mkdir(parents=True, exist_ok=True)
+    log = DebugLog(directory / "debug.jsonl")
+    try:
+        with _car_session(args, log) as (device, serial):
+            _print(f"Машина на связи ({serial}). Читаю данные, в машине ничего не меняется ...")
+            probes = run_phase0(device)
+    finally:
+        log.close()
+    if not probes["getprop"].ok:
+        raise CarConnectError(
+            "Связь с машиной пропала во время чтения: "
+            + (probes["getprop"].stderr.strip() or "нет ответа")
+            + ". Проверьте кабель и нажмите кнопку 2 ещё раз."
+        )
+    save_phase0(probes, directory)
+    caps = capabilities(probes)
+    facts = analyze(outputs(probes))
     emulator = serial.startswith("emulator-")
-    vin_item = vin_verdict(facts.vhal_vin, vehicle.vin, emulator=emulator)
+    vin_item = vin_verdict(_vhal_vin(probes), vehicle.vin, emulator=emulator)
     registry_items = (
         [] if vin_item.level == "СТОП" else _record_in_registry(vehicle, facts, emulator=emulator)
     )
     items = verdicts(facts, vin_item=vin_item, registry_items=registry_items)
+    items += [Verdict(level, text) for level, text in capability_lines(caps)]
+    if vin_item.level != "СТОП":
+        items += _passport(args, probes, caps, vehicle, directory, emulator=emulator)
     model = f"{vehicle.model_name} {vehicle.model_year or ''}".strip()
     report_text = render_report(
         model=model,
@@ -612,33 +741,59 @@ def cmd_car(args: argparse.Namespace) -> int:
     return 2 if any(item.level == "СТОП" for item in items) else 0
 
 
+def _latest_profile(vehicle_key: str) -> Path:
+    root = _layout().vehicle_dir(vehicle_key) / "phase0"
+    found = sorted(root.glob(f"*/{PROFILE_FILE}"))
+    if not found:
+        raise CliError("Паспорта этой машины нет: сначала нажмите кнопку 2 (проверка машины).")
+    return found[-1]
+
+
+def _car_backup(args: argparse.Namespace) -> int:
+    layout = _layout()
+    with _open_registry() as registry:
+        vehicle = _pick_vehicle(registry, args.vin)
+    profile_path = Path(args.profile) if args.profile else _latest_profile(vehicle.vehicle_key)
+    profile = _load_profile(str(profile_path))
+    if profile.vehicle_key != vehicle.vehicle_key:
+        raise CliError("Паспорт снят с другой машины, чем выбрана в реестре.")
+    _print(f"Паспорт: {profile_path}")
+    with _car_device(args) as device:
+        _require_same_car(device, profile)
+        with _open_registry() as registry:
+            visit = open_visit(registry, profile.vehicle_key) or registry.start_visit(
+                profile, args.operator
+            )
+            packages = [p.name for p in profile.packages if p.hide_confirmation is not None]
+            outcome = ensure_snapshot(
+                device,
+                registry,
+                data_root=layout.root,
+                vehicle_dir=layout.vehicle_dir(profile.vehicle_key),
+                profile=profile,
+                visit_id=visit.visit_id,
+                kind="FACTORY_ORIGINAL",
+                packages=packages,
+                notify=_print,
+            )
+    backup = outcome.backup
+    _print(
+        f"Заводской архив {'снят' if outcome.created else 'уже был'}: {backup.archive_relpath}, "
+        f"{backup.size_bytes / 1024:.0f} КБ, SHA-256 индекса {backup.index_sha256[:16]}…"
+    )
+    for name in outcome.failed_optional:
+        _print(f"  Не прочитано (необязательная часть): {name}")
+    _print("В машине ничего не изменено: архив только читает настройки и списки.")
+    return 0
+
+
+def cmd_car(args: argparse.Namespace) -> int:
+    if args.action == "backup":
+        return _car_backup(args)
+    return _car_check(args)
+
+
 # --- модуль 1: русификация экрана 14,6" ----------------------------------------
-
-
-@contextlib.contextmanager
-def _car_device(args: argparse.Namespace) -> Iterator[DeviceShell]:
-    """Машина по adb для записи: свой сервер adb, запреты канала включены."""
-    adb = adb_binary(_twin_home(_layout()) / "sdk")
-    if not adb.is_file():
-        raise CliError("Нет adb. Сначала нажмите кнопку 1 (подготовка ноутбука).")
-    link = CarLink(adb, port=args.adb_port, notify=_print)
-    link.start()
-    try:
-        serial = args.serial
-        if args.address:
-            serial = link.connect(args.address)
-        _print("Ищу машину ...")
-        serial = link.wait_for_car(
-            serial=serial, allow_emulator=args.allow_emulator, timeout_s=args.wait
-        )
-        runner = AdbRunner(adb, server_port=args.adb_port, serial=serial, harness=False)
-
-        def shell(command: Sequence[str]) -> CommandResult:
-            return runner.execute(["shell", remote_command(command)], timeout=120)
-
-        yield shell
-    finally:
-        link.stop()
 
 
 def _load_profile(path: str) -> VehicleProfile:
@@ -662,6 +817,31 @@ def _require_same_car(shell: DeviceShell, profile: VehicleProfile) -> None:
     )
     if problems:
         raise CliError("Машина не совпадает с паспортом. " + " ".join(problems))
+
+
+def _watchdog(shell: DeviceShell, driver_user_id: int) -> Watchdog:
+    """Сторож с запомненными процессами системы и лаунчера водителя."""
+    try:
+        home = run_checked(
+            shell,
+            "cmd",
+            "package",
+            "resolve-activity",
+            "--brief",
+            "--user",
+            str(driver_user_id),
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.HOME",
+        )
+        launcher = launcher_package(home)
+    except ActionError as exc:
+        _print(f"Лаунчер водителя не определён ({exc}): сторож следит без него.")
+        launcher = None
+    watchdog = Watchdog(shell, driver_user_id, launcher=launcher, sleep=SLEEP, notify=_print)
+    watchdog.baseline()
+    return watchdog
 
 
 def _print_center_plan(plan: CenterPlan) -> None:
@@ -725,12 +905,20 @@ def _loc_apply(args: argparse.Namespace) -> int:
             _print("Отменено. В машине ничего не изменено.")
             return 1
         manifest = build_manifest(profile, plan.steps, factory_ref(backup))
-        directory = runs_dir(layout.vehicle_dir(profile.vehicle_key)) / str(manifest.manifest_id)
+        vehicle_dir = layout.vehicle_dir(profile.vehicle_key)
+        directory = runs_dir(vehicle_dir) / str(manifest.manifest_id)
         save_run(directory, manifest, RunInfo(visit.visit_id, CENTER_MODULE, plan.level.value))
-        executor = Executor(
-            manifest, WalJournal(directory / WAL_FILE, manifest), shell, notify=_print
-        )
-        result = executor.apply()
+        with write_session(shell, vehicle_dir / LEASE_FILE, _print):
+            watchdog = _watchdog(shell, profile.users.driver_user_id)
+            executor = Executor(
+                manifest,
+                WalJournal(directory / WAL_FILE, manifest),
+                shell,
+                guard=watchdog.guard,
+                canary_ok=watchdog.canary_ok,
+                notify=_print,
+            )
+            result = executor.apply()
     _print(f"Прогон: {directory}")
     if result.outcome == "applied":
         _print("Готово, все шаги проверены в машине.")
@@ -794,7 +982,6 @@ def _loc_continue(args: argparse.Namespace, *, rollback: bool) -> int:
         if problems:
             raise CliError("Машина не совпадает с прогоном. " + " ".join(problems))
         journal = WalJournal(directory / WAL_FILE, manifest)
-        executor = Executor(manifest, journal, shell, notify=_print)
         if rollback:
             if not manifest.rollback_plan(journal.states):
                 _print("Откатывать нечего: шаги прогона не начинались или уже возвращены.")
@@ -802,11 +989,22 @@ def _loc_continue(args: argparse.Namespace, *, rollback: bool) -> int:
             if not _confirm("Вернуть машину в состояние до прогона?", assume_yes=args.yes):
                 _print("Отменено.")
                 return 1
-            compensated = executor.rollback()
+            with write_session(shell, directory.parents[1] / LEASE_FILE, _print):
+                compensated = Executor(manifest, journal, shell, notify=_print).rollback()
             _print(f"Откат выполнен, шаги {list(compensated)} возвращены.")
             _print("Язык вернётся после перезапуска магнитолы.")
             return 0
-        result = executor.apply()
+        with write_session(shell, directory.parents[1] / LEASE_FILE, _print):
+            watchdog = _watchdog(shell, manifest.driver_user_id)
+            executor = Executor(
+                manifest,
+                journal,
+                shell,
+                guard=watchdog.guard,
+                canary_ok=watchdog.canary_ok,
+                notify=_print,
+            )
+            result = executor.apply()
     if result.outcome == "applied":
         _print("Готово, все шаги проверены в машине.")
         return 0
@@ -822,6 +1020,28 @@ def cmd_loc(args: argparse.Namespace) -> int:
     if args.action == "status":
         return _loc_status(args)
     return _loc_continue(args, rollback=args.action == "rollback")
+
+
+def cmd_runtime(args: argparse.Namespace) -> int:
+    """Печать папки переноса: код и Python с библиотеками сверяются с манифестами."""
+    bundle = find_bundle()
+    if args.action == "seal":
+        _print(f"Код запечатан: файлов {seal_code(bundle)} ({bundle.code_manifest}).")
+        if bundle.python_dir.is_dir():
+            count = seal_runtime(bundle)
+            _print(f"Python и библиотеки запечатаны: файлов {count} ({bundle.runtime_manifest}).")
+        return 0
+    problems = verify_code(bundle)
+    if bundle.python_dir.is_dir():
+        problems += verify_runtime(bundle)
+    else:
+        problems.append(f"нет Python папки переноса: {bundle.python_dir}")
+    if not bundle.adb.is_file():
+        problems.append(f"нет adb: {bundle.adb}")
+    for problem in problems:
+        _print(f"  ОШИБКА: {problem}")
+    _print("Папка переноса цела." if not problems else f"Расхождений: {len(problems)}.")
+    return 2 if problems else 0
 
 
 # --- разбор аргументов ---------------------------------------------------------
@@ -901,7 +1121,28 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow-emulator", action="store_true", help="проверка на двойнике вместо машины"
     )
     check.add_argument("--open", action="store_true", help="открыть отчёт после проверки")
+    check.add_argument(
+        "--ask-address", action="store_true", help="спросить IP машины для Wi-Fi (кнопка 2)"
+    )
+    check.add_argument("--answers", help="ответы оператора из JSON вместо вопросов")
+    check.add_argument(
+        "--no-questions", action="store_true", help="не спрашивать, паспорт не собирать"
+    )
+    backup = car_sub.add_parser("backup", help="снять заводской архив FACTORY_ORIGINAL")
+    backup.add_argument("--vin", help="если в реестре несколько машин")
+    backup.add_argument("--profile", help="паспорт (по умолчанию последний с кнопки 2)")
+    backup.add_argument("--address", help="IP машины для отладки по Wi-Fi")
+    backup.add_argument("--serial", help="serial устройства adb")
+    backup.add_argument("--adb-port", type=int, default=CAR_ADB_PORT)
+    backup.add_argument("--wait", type=float, default=180)
+    backup.add_argument("--allow-emulator", action="store_true", help="двойник")
+    for item in (check, backup):
+        item.add_argument("--operator", default="оператор", help="имя оператора для реестра")
     car.set_defaults(handler=cmd_car)
+
+    runtime = sub.add_parser("runtime", help="папка переноса: проверка или печать")
+    runtime.add_argument("action", choices=["verify", "seal"])
+    runtime.set_defaults(handler=cmd_runtime)
 
     loc = sub.add_parser("loc", help='модуль 1: русификация экрана 14,6"')
     loc_sub = loc.add_subparsers(dest="action", required=True)
@@ -989,6 +1230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         CarConnectError,
         ActionError,
         ExecutionError,
+        BackupError,
         LookupError,
         FileNotFoundError,
         ValueError,

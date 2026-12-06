@@ -96,12 +96,12 @@ def test_without_twin_installs_only_adb(
     root, manifest = bundle
     _registry_copy(root, tmp_path, "20261201-1000")
     steps = _run(root, manifest, data_home, twin=False)
-    assert _levels(steps) == ["OK", "OK", "OK", "ПРОПУЩЕНО"]
-    assert "автомобилей: 1" in steps[1].text
+    assert _levels(steps) == ["ВНИМАНИЕ", "OK", "OK", "OK", "ПРОПУЩЕНО"]
+    assert "автомобилей: 1" in steps[2].text
     assert installed.paths == ["platform-tools"]
 
     again = _run(root, manifest, data_home, twin=False)
-    assert "уже на ноутбуке" in again[1].text
+    assert "уже на ноутбуке" in again[2].text
 
 
 def test_newest_registry_export_wins(bundle: tuple[Path, Path], tmp_path: Path) -> None:
@@ -128,10 +128,10 @@ def test_second_transfer_adds_new_car(
         laptop.update_vehicle_details(vehicle_key_for_vin(VIN_A), owner_name="Владелец Б")
 
     steps = _run(root, manifest, data_home, twin=False)
-    assert _levels(steps) == ["OK", "OK", "ВНИМАНИЕ", "OK", "ПРОПУЩЕНО"]
-    assert "новых машин 1; всего 2" in steps[1].text
-    assert mask_vin(VIN_A) in steps[2].text
-    assert VIN_A not in steps[2].text
+    assert _levels(steps) == ["ВНИМАНИЕ", "OK", "OK", "ВНИМАНИЕ", "OK", "ПРОПУЩЕНО"]
+    assert "новых машин 1; всего 2" in steps[2].text
+    assert mask_vin(VIN_A) in steps[3].text
+    assert VIN_A not in steps[3].text
     with VehicleRegistry.open(DataLayout(root=data_home).registry_db) as laptop:
         car = laptop.get_vehicle(vehicle_key_for_vin(VIN_A))
         assert car is not None
@@ -144,8 +144,8 @@ def test_damaged_registry_export_does_not_stop_adb(
     root, manifest = bundle
     (root / "registry-20261201-1000.sqlite3").write_bytes(b"not a database" * 100)
     steps = _run(root, manifest, data_home, twin=False)
-    assert _levels(steps) == ["OK", "ОШИБКА", "OK", "ПРОПУЩЕНО"]
-    assert "не читается" in steps[1].text
+    assert _levels(steps) == ["ВНИМАНИЕ", "OK", "ОШИБКА", "OK", "ПРОПУЩЕНО"]
+    assert "не читается" in steps[2].text
     assert installed.paths == ["platform-tools"]
 
 
@@ -156,8 +156,8 @@ def test_os_litter_is_ignored(
     for name in (".DS_Store", "._a.zip", "Thumbs.db"):
         (root / "offline_repo" / "android" / name).write_bytes(b"x")
     steps = _run(root, manifest, data_home, twin=False)
-    assert steps[0].level == "OK"
-    assert steps[1].level == "ПРОПУЩЕНО"  # выгрузки реестра нет
+    assert steps[1].level == "OK"
+    assert steps[2].level == "ПРОПУЩЕНО"  # выгрузки реестра нет
 
 
 def test_damaged_archive_stops_setup(
@@ -167,16 +167,16 @@ def test_damaged_archive_stops_setup(
     (root / "offline_repo" / "android" / "b.zip").write_bytes(b"broken")
     (root / "offline_repo" / "android" / "extra.zip").write_bytes(b"x")
     steps = _run(root, manifest, data_home)
-    assert _levels(steps) == ["ОШИБКА"]
-    assert "повреждён android/b.zip" in steps[0].text
-    assert "лишний android/extra.zip" in steps[0].text
+    assert _levels(steps) == ["ВНИМАНИЕ", "ОШИБКА"]
+    assert "повреждён android/b.zip" in steps[1].text
+    assert "лишний android/extra.zip" in steps[1].text
     assert installed.paths == []
 
 
 def test_missing_offline_repo(tmp_path: Path, data_home: Path) -> None:
     steps = _run(tmp_path / "empty", tmp_path / "manifest.json", data_home)
-    assert _levels(steps) == ["ОШИБКА"]
-    assert "целиком" in steps[0].text
+    assert _levels(steps) == ["ВНИМАНИЕ", "ОШИБКА"]
+    assert "целиком" in steps[1].text
 
 
 def test_adb_install_failure(
@@ -219,7 +219,7 @@ def test_twin_installed_and_checked(
     root, manifest = bundle
     steps = _run(root, manifest, data_home, twin=True)
     assert installed.paths[:2] == ["platform-tools", "emulator"]
-    assert len(installed.paths) == 4  # и по образу на каждый профиль
+    assert len(installed.paths) == 5  # adb двойника и по образу на каждый профиль
     assert any("профили parity-user и parity-vhal" in step.text for step in steps)
     assert (data_home / "twin" / "avd" / "bz3x-parity-user.avd" / "config.ini").is_file()
     assert (data_home / "twin" / "avd" / "bz3x-parity-vhal.avd" / "config.ini").is_file()

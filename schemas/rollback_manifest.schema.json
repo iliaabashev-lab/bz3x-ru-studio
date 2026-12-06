@@ -1,5 +1,78 @@
 {
   "$defs": {
+    "AppForceStop": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "app_force_stop",
+          "default": "app_force_stop",
+          "title": "Kind",
+          "type": "string"
+        },
+        "package": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+          "title": "Package",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "package",
+        "user_id"
+      ],
+      "title": "AppForceStop",
+      "type": "object"
+    },
+    "AppLaunch": {
+      "additionalProperties": false,
+      "description": "Первый запуск: приложение выходит из состояния stopped и получает событие загрузки.",
+      "properties": {
+        "component": {
+          "maxLength": 300,
+          "pattern": "^[a-zA-Z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+/\\.?[A-Za-z_][A-Za-z0-9_.$]*$",
+          "title": "Component",
+          "type": "string"
+        },
+        "display_id": {
+          "anyOf": [
+            {
+              "maximum": 1000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Display Id"
+        },
+        "kind": {
+          "const": "app_launch",
+          "default": "app_launch",
+          "title": "Kind",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "component",
+        "user_id"
+      ],
+      "title": "AppLaunch",
+      "type": "object"
+    },
     "AppOpSet": {
       "additionalProperties": false,
       "properties": {
@@ -45,6 +118,34 @@
         "user_id"
       ],
       "title": "AppOpSet",
+      "type": "object"
+    },
+    "DeviceIdleWhitelist": {
+      "additionalProperties": false,
+      "description": "Белый список энергосбережения (cmd deviceidle whitelist). Он общий для всех пользователей.",
+      "properties": {
+        "kind": {
+          "const": "deviceidle_whitelist",
+          "default": "deviceidle_whitelist",
+          "title": "Kind",
+          "type": "string"
+        },
+        "package": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+          "title": "Package",
+          "type": "string"
+        },
+        "present": {
+          "title": "Present",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "package",
+        "present"
+      ],
+      "title": "DeviceIdleWhitelist",
       "type": "object"
     },
     "FactoryOriginalRef": {
@@ -161,6 +262,7 @@
     },
     "InstallPackage": {
       "additionalProperties": false,
+      "description": "session: файлы из оффлайн-репозитория сессией pm; existing: та же версия уже в машине.",
       "properties": {
         "apk_sha256": {
           "items": {
@@ -176,6 +278,15 @@
           "const": "install_package",
           "default": "install_package",
           "title": "Kind",
+          "type": "string"
+        },
+        "method": {
+          "default": "session",
+          "enum": [
+            "session",
+            "existing"
+          ],
+          "title": "Method",
           "type": "string"
         },
         "package": {
@@ -229,6 +340,40 @@
         "locales"
       ],
       "title": "LocaleSet",
+      "type": "object"
+    },
+    "NotificationListenerSet": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed": {
+          "title": "Allowed",
+          "type": "boolean"
+        },
+        "component": {
+          "maxLength": 300,
+          "pattern": "^[a-zA-Z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+/\\.?[A-Za-z_][A-Za-z0-9_.$]*$",
+          "title": "Component",
+          "type": "string"
+        },
+        "kind": {
+          "const": "notification_listener",
+          "default": "notification_listener",
+          "title": "Kind",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "component",
+        "user_id",
+        "allowed"
+      ],
+      "title": "NotificationListenerSet",
       "type": "object"
     },
     "OverlayFabricate": {
@@ -331,6 +476,46 @@
         "user_id"
       ],
       "title": "OverlaySetEnabled",
+      "type": "object"
+    },
+    "PackageSetEnabled": {
+      "additionalProperties": false,
+      "description": "pm enable / disable-user / default-state для одного пользователя.",
+      "properties": {
+        "kind": {
+          "const": "package_set_enabled",
+          "default": "package_set_enabled",
+          "title": "Kind",
+          "type": "string"
+        },
+        "package": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$",
+          "title": "Package",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "default",
+            "enabled",
+            "disabled_user"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "package",
+        "user_id",
+        "state"
+      ],
+      "title": "PackageSetEnabled",
       "type": "object"
     },
     "PackageSetHidden": {
@@ -638,14 +823,19 @@
         "action": {
           "discriminator": {
             "mapping": {
+              "app_force_stop": "#/$defs/AppForceStop",
+              "app_launch": "#/$defs/AppLaunch",
               "appop_set": "#/$defs/AppOpSet",
+              "deviceidle_whitelist": "#/$defs/DeviceIdleWhitelist",
               "file_push": "#/$defs/FilePush",
               "file_remove": "#/$defs/FileRemove",
               "install_package": "#/$defs/InstallPackage",
               "locale_set": "#/$defs/LocaleSet",
+              "notification_listener": "#/$defs/NotificationListenerSet",
               "overlay_fabricate": "#/$defs/OverlayFabricate",
               "overlay_remove": "#/$defs/OverlayRemove",
               "overlay_set_enabled": "#/$defs/OverlaySetEnabled",
+              "package_set_enabled": "#/$defs/PackageSetEnabled",
               "package_set_hidden": "#/$defs/PackageSetHidden",
               "permission_grant": "#/$defs/PermissionGrant",
               "permission_revoke": "#/$defs/PermissionRevoke",
@@ -695,6 +885,21 @@
             },
             {
               "$ref": "#/$defs/PackageSetHidden"
+            },
+            {
+              "$ref": "#/$defs/PackageSetEnabled"
+            },
+            {
+              "$ref": "#/$defs/DeviceIdleWhitelist"
+            },
+            {
+              "$ref": "#/$defs/NotificationListenerSet"
+            },
+            {
+              "$ref": "#/$defs/AppLaunch"
+            },
+            {
+              "$ref": "#/$defs/AppForceStop"
             },
             {
               "$ref": "#/$defs/FilePush"
@@ -713,14 +918,19 @@
         "compensation": {
           "discriminator": {
             "mapping": {
+              "app_force_stop": "#/$defs/AppForceStop",
+              "app_launch": "#/$defs/AppLaunch",
               "appop_set": "#/$defs/AppOpSet",
+              "deviceidle_whitelist": "#/$defs/DeviceIdleWhitelist",
               "file_push": "#/$defs/FilePush",
               "file_remove": "#/$defs/FileRemove",
               "install_package": "#/$defs/InstallPackage",
               "locale_set": "#/$defs/LocaleSet",
+              "notification_listener": "#/$defs/NotificationListenerSet",
               "overlay_fabricate": "#/$defs/OverlayFabricate",
               "overlay_remove": "#/$defs/OverlayRemove",
               "overlay_set_enabled": "#/$defs/OverlaySetEnabled",
+              "package_set_enabled": "#/$defs/PackageSetEnabled",
               "package_set_hidden": "#/$defs/PackageSetHidden",
               "permission_grant": "#/$defs/PermissionGrant",
               "permission_revoke": "#/$defs/PermissionRevoke",
@@ -772,6 +982,21 @@
               "$ref": "#/$defs/PackageSetHidden"
             },
             {
+              "$ref": "#/$defs/PackageSetEnabled"
+            },
+            {
+              "$ref": "#/$defs/DeviceIdleWhitelist"
+            },
+            {
+              "$ref": "#/$defs/NotificationListenerSet"
+            },
+            {
+              "$ref": "#/$defs/AppLaunch"
+            },
+            {
+              "$ref": "#/$defs/AppForceStop"
+            },
+            {
               "$ref": "#/$defs/FilePush"
             },
             {
@@ -780,10 +1005,28 @@
           ],
           "title": "Compensation"
         },
+        "fallback_of": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fallback Of"
+        },
         "module": {
           "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
           "title": "Module",
           "type": "string"
+        },
+        "optional": {
+          "default": false,
+          "title": "Optional",
+          "type": "boolean"
         },
         "seq": {
           "minimum": 1,

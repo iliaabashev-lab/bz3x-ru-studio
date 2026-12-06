@@ -1,0 +1,232 @@
+"""Действия журнала на поддельной машине: установка, разрешения, appops, запуск, откат."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+from bz3x_studio.car.device import AdbCar, DebugLog, mask_vins
+from bz3x_studio.contracts.common import sha256_hex
+from bz3x_studio.contracts.rollback_manifest import (
+    Action,
+    AppForceStop,
+    AppLaunch,
+    AppOpSet,
+    DeviceIdleWhitelist,
+    InstallPackage,
+    NotificationListenerSet,
+    PackageSetEnabled,
+    PermissionGrant,
+    PermissionRevoke,
+    UninstallPackage,
+)
+from bz3x_studio.orchestrator.actions import (
+    ActionContext,
+    ActionError,
+    CorruptTransfer,
+    DeviceLost,
+    PermissionDenied,
+    apply_action,
+    verify_action,
+)
+from bz3x_studio.twin.runner import AdbRunner, CommandResult
+from tests.conftest import VIN_A
+from tests.fake_car import FakeCar, fake_apk
+
+APP = "ru.bz3x.assistant"
+DRIVER = 10
+MIC = "android.permission.RECORD_AUDIO"
+
+
+def repo(tmp_path: Path, *files: bytes) -> tuple[dict[str, Path], tuple[str, ...]]:
+    assets: dict[str, Path] = {}
+    for index, data in enumerate(files):
+        path = tmp_path / f"part{index}.apk"
+        path.write_bytes(data)
+        assets[sha256_hex(data)] = path
+    return assets, tuple(assets)
+
+
+def context(car: FakeCar, assets: dict[str, Path]) -> ActionContext:
+    return ActionContext(car, assets=lambda sha: assets[sha])
+
+
+def install_action(shas: tuple[str, ...], version: int = 3) -> InstallPackage:
+    return InstallPackage(package=APP, user_id=DRIVER, version_code=version, apk_sha256=shas)
+
+
+def test_split_install_for_driver_only(tmp_path: Path) -> None:
+    car = FakeCar.android11()
+    base = fake_apk(APP, 3, permissions=[MIC])
+    split = fake_apk(APP, 3, split="config.arm64_v8a")
+    assets, shas = repo(tmp_path, base, split)
+    ctx = context(car, assets)
+    action = install_action(shas)
+    apply_action(ctx, action)
+    assert verify_action(ctx, action) is None
+    assert car.packages[APP][DRIVER].installed
+    assert not car.packages[APP][0].installed, "у системного пользователя не ставится"
+    create = next(cmd for cmd in car.log if cmd[:2] == ("pm", "install-create"))
+    assert create[2:4] == ("--user", "10")
+    assert not [p for p in car.files if p.startswith("/data/local/tmp/bz3x/")], "файлы убраны"
+    apply_action(ctx, action)
+    assert sum(1 for cmd in car.log if cmd[:2] == ("pm", "install-create")) == 1, "повтор не ставит"
+
+
+def test_corrupted_transfer_stops_before_install(tmp_path: Path) -> None:
+    car = FakeCar.android11()
+    assets, shas = repo(tmp_path, fake_apk(APP, 3))
+    car.corrupt_push.add("part0.apk")
+    with pytest.raises(CorruptTransfer, match="кабель"):
+        apply_action(context(car, assets), install_action(shas))
+    assert APP not in car.packages
+    assert not any(cmd[:2] == ("pm", "install-create") for cmd in car.log)
+    assert car.files == {}
+
+
+def test_commit_failure_abandons_session(tmp_path: Path) -> None:
+    car = FakeCar.android11()
+    car.fail_stdout["pm install-commit"] = "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]\n"
+    assets, shas = repo(tmp_path, fake_apk(APP, 3))
+    with pytest.raises(ActionError, match="INSUFFICIENT_STORAGE"):
+        apply_action(context(car, assets), install_action(shas))
+    assert any(cmd[:2] == ("pm", "install-abandon") for cmd in car.log)
+    assert car.files == {}
+
+
+def test_push_timeout_is_lost_link(tmp_path: Path) -> None:
+    car = FakeCar.android11(timeout={"push"})
+    assets, shas = repo(tmp_path, fake_apk(APP, 3))
+    with pytest.raises(DeviceLost):
+        apply_action(context(car, assets), install_action(shas))
+
+
+def test_other_installed_version_is_refused(tmp_path: Path) -> None:
+    car = FakeCar.android11()
+    car.add_package(APP, 0, DRIVER, version_code=9)
+    assets, shas = repo(tmp_path, fake_apk(APP, 3))
+    with pytest.raises(ActionError, match="версии 9"):
+        apply_action(context(car, assets), install_action(shas))
+
+
+def test_same_version_for_other_user_uses_install_existing(tmp_path: Path) -> None:
+    car = FakeCar.android11()
+    data = fake_apk(APP, 3)
+    car.add_package(APP, 0, apks=[data], version_code=3)
+    car.packages[APP].users[DRIVER] = type(car.packages[APP][0])(installed=False)
+    assets, shas = repo(tmp_path, data)
+    apply_action(context(car, assets), install_action(shas))
+    assert car.packages[APP][DRIVER].installed
+    assert ("pm", "install-existing", "--user", "10", APP) in car.log
+
+
+def test_grants_appops_deviceidle_listener_launch_and_undo(tmp_path: Path) -> None:
+    car = FakeCar.android11()
+    car.add_package(APP, 0, DRIVER, permissions=[MIC])
+    ctx = ActionContext(car)
+    component = f"{APP}/.cluster.NavListener"
+    forward: list[Action] = [
+        PermissionGrant(package=APP, permission=MIC, user_id=DRIVER),
+        AppOpSet(package=APP, op="SYSTEM_ALERT_WINDOW", mode="allow", user_id=DRIVER),
+        AppOpSet(package=APP, op="RUN_IN_BACKGROUND", mode="allow", user_id=DRIVER),
+        DeviceIdleWhitelist(package=APP, present=True),
+        NotificationListenerSet(component=component, user_id=DRIVER, allowed=True),
+        AppLaunch(component=f"{APP}/.MainActivity", user_id=DRIVER, display_id=0),
+    ]
+    backward: list[Action] = [
+        PermissionRevoke(package=APP, permission=MIC, user_id=DRIVER),
+        AppOpSet(package=APP, op="SYSTEM_ALERT_WINDOW", mode="default", user_id=DRIVER),
+        AppOpSet(package=APP, op="RUN_IN_BACKGROUND", mode="default", user_id=DRIVER),
+        DeviceIdleWhitelist(package=APP, present=False),
+        NotificationListenerSet(component=component, user_id=DRIVER, allowed=False),
+        AppForceStop(package=APP, user_id=DRIVER),
+    ]
+    for action in forward:
+        apply_action(ctx, action)
+        assert verify_action(ctx, action) is None, action.kind
+    assert ("appops", "set", "--user", "10", APP, "SYSTEM_ALERT_WINDOW", "allow") in car.log
+    assert car.settings[("secure", DRIVER, "enabled_notification_listeners")] == (
+        f"{APP}/{APP}.cluster.NavListener"
+    )
+    for action in backward:
+        apply_action(ctx, action)
+        assert verify_action(ctx, action) is None, action.kind
+    assert "user" not in car.deviceidle.get(APP, set())
+
+
+def test_permission_refusal_is_classified(tmp_path: Path) -> None:
+    car = FakeCar.android11()
+    car.add_package(APP, 0, DRIVER, permissions=[MIC])
+    car.fail["pm grant"] = (
+        "Exception occurred while executing 'grant':\n"
+        "java.lang.SecurityException: grantRuntimePermission: Neither user 2000 nor current "
+        "process has android.permission.GRANT_RUNTIME_PERMISSIONS."
+    )
+    with pytest.raises(PermissionDenied):
+        apply_action(ActionContext(car), PermissionGrant(package=APP, permission=MIC, user_id=10))
+
+
+def test_disable_user_and_uninstall(tmp_path: Path) -> None:
+    car = FakeCar.android11()
+    car.add_package("com.example.music", 0, DRIVER, system=True)
+    ctx = ActionContext(car)
+    disable = PackageSetEnabled(package="com.example.music", user_id=DRIVER, state="disabled_user")
+    apply_action(ctx, disable)
+    assert verify_action(ctx, disable) is None
+    car.add_package(APP, 0, DRIVER)
+    uninstall = UninstallPackage(package=APP, user_id=DRIVER)
+    apply_action(ctx, uninstall)
+    assert verify_action(ctx, uninstall) is None
+    apply_action(ctx, uninstall)
+    assert sum(1 for cmd in car.log if cmd[:2] == ("pm", "uninstall")) == 1
+
+
+# --- канал adb ------------------------------------------------------------------------
+
+
+class Executor:
+    def __init__(self, *, hang: bool = False) -> None:
+        self.calls: list[list[str]] = []
+        self.hang = hang
+
+    def __call__(self, argv: Sequence[str], timeout: float) -> CommandResult:
+        self.calls.append(list(argv))
+        if self.hang:
+            raise subprocess.TimeoutExpired(list(argv), timeout)
+        return CommandResult(tuple(argv), 0, f"VIN {VIN_A}\n", "")
+
+
+def test_adb_car_logs_commands_with_masked_vin(tmp_path: Path) -> None:
+    executor = Executor()
+    runner = AdbRunner(Path("adb"), server_port=5039, serial="CAR", executor=executor)
+    log = DebugLog(tmp_path / "debug.jsonl")
+    car = AdbCar(runner, log=log)
+    result = car(["getprop", "ro.serialno"])
+    assert result.argv == ("getprop", "ro.serialno")
+    car.push(tmp_path / "a.apk", "/data/local/tmp/bz3x/a.apk", 60)
+    log.close()
+    assert executor.calls[0][-2:] == ["shell", "getprop ro.serialno"]
+    assert executor.calls[1][-3:] == ["push", str(tmp_path / "a.apk"), "/data/local/tmp/bz3x/a.apk"]
+    text = (tmp_path / "debug.jsonl").read_text(encoding="utf-8")
+    assert VIN_A not in text
+    assert json.loads(text.splitlines()[0])["code"] == 0
+
+
+def test_adb_car_timeout_is_logged_and_raised(tmp_path: Path) -> None:
+    runner = AdbRunner(Path("adb"), server_port=5039, serial="CAR", executor=Executor(hang=True))
+    log = DebugLog(tmp_path / "debug.jsonl")
+    with pytest.raises(subprocess.TimeoutExpired):
+        AdbCar(runner, log=log).run_long(["pm", "install-commit", "1"], 600)
+    log.close()
+    assert '"timeout"' in (tmp_path / "debug.jsonl").read_text(encoding="utf-8")
+
+
+def test_vin_masking_keeps_hashes() -> None:
+    digest = "a" * 64
+    assert mask_vins(f"{VIN_A} {digest} 12345678901234567") == (
+        f"LZZ{'*' * 10}{VIN_A[-4:]} {digest} 12345678901234567"
+    )

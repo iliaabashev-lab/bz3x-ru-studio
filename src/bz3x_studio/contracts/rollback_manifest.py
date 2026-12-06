@@ -33,7 +33,11 @@ from bz3x_studio.contracts.common import (
     canonical_json,
     sha256_hex,
 )
-from bz3x_studio.contracts.vehicle_profile import HidePolicy, VehicleProfile
+from bz3x_studio.contracts.vehicle_profile import (
+    HidePolicy,
+    VehicleProfile,
+    is_protected_package_name,
+)
 
 SettingNamespace = Literal["global", "secure", "system"]
 SettingKey = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.\-]{1,128}$")]
@@ -46,6 +50,27 @@ OverlayName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{2,63}$"
 LocaleTag = Annotated[
     str, StringConstraints(pattern=r"^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$")
 ]
+ComponentName = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^[a-zA-Z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+/\.?[A-Za-z_][A-Za-z0-9_.$]*$",
+        max_length=300,
+    ),
+]
+EnabledState = Literal["default", "enabled", "disabled_user"]
+InstallMethod = Literal["session", "existing"]
+
+
+def component_package(component: str) -> str:
+    return component.split("/", 1)[0]
+
+
+def expand_component(component: str) -> str:
+    """pkg/.Cls -> pkg/pkg.Cls: так компонент хранится в настройках Android."""
+    package, cls = component.split("/", 1)
+    return f"{package}/{package}{cls}" if cls.startswith(".") else component
+
+
 # Запись файлов разрешена только в пользовательские области: защита системных разделов.
 RemotePath = Annotated[
     str,
@@ -64,11 +89,14 @@ class _UserScoped(Contract):
 
 
 class InstallPackage(_UserScoped):
+    """session: файлы из оффлайн-репозитория сессией pm; existing: та же версия уже в машине."""
+
     kind: Literal["install_package"] = "install_package"
     package: PackageName
     user_id: AndroidUserId
     version_code: int = Field(ge=0)
     apk_sha256: tuple[Sha256Hex, ...] = Field(min_length=1, max_length=64)
+    method: InstallMethod = "session"
 
     def target(self) -> tuple[object, ...]:
         return ("package", self.package, self.user_id)
@@ -200,6 +228,68 @@ class PackageSetHidden(_UserScoped):
         return ("package_hidden", self.package, self.user_id)
 
 
+class PackageSetEnabled(_UserScoped):
+    """pm enable / disable-user / default-state для одного пользователя."""
+
+    kind: Literal["package_set_enabled"] = "package_set_enabled"
+    package: PackageName
+    user_id: AndroidUserId
+    state: EnabledState
+
+    def target(self) -> tuple[object, ...]:
+        return ("package_enabled", self.package, self.user_id)
+
+
+class DeviceIdleWhitelist(_UserScoped):
+    """Белый список энергосбережения (cmd deviceidle whitelist). Он общий для всех пользователей."""
+
+    kind: Literal["deviceidle_whitelist"] = "deviceidle_whitelist"
+    package: PackageName
+    present: bool
+
+    def target(self) -> tuple[object, ...]:
+        return ("deviceidle", self.package)
+
+
+class NotificationListenerSet(_UserScoped):
+    kind: Literal["notification_listener"] = "notification_listener"
+    component: ComponentName
+    user_id: AndroidUserId
+    allowed: bool
+
+    @property
+    def package(self) -> str:
+        return component_package(self.component)
+
+    def target(self) -> tuple[object, ...]:
+        return ("notification_listener", expand_component(self.component), self.user_id)
+
+
+class AppLaunch(_UserScoped):
+    """Первый запуск: приложение выходит из состояния stopped и получает событие загрузки."""
+
+    kind: Literal["app_launch"] = "app_launch"
+    component: ComponentName
+    user_id: AndroidUserId
+    display_id: int | None = Field(default=None, ge=0, le=1_000_000)
+
+    @property
+    def package(self) -> str:
+        return component_package(self.component)
+
+    def target(self) -> tuple[object, ...]:
+        return ("app_process", self.package, self.user_id)
+
+
+class AppForceStop(_UserScoped):
+    kind: Literal["app_force_stop"] = "app_force_stop"
+    package: PackageName
+    user_id: AndroidUserId
+
+    def target(self) -> tuple[object, ...]:
+        return ("app_process", self.package, self.user_id)
+
+
 class FilePush(_UserScoped):
     kind: Literal["file_push"] = "file_push"
     remote_path: RemotePath
@@ -233,6 +323,11 @@ Action = Annotated[
     | OverlaySetEnabled
     | LocaleSet
     | PackageSetHidden
+    | PackageSetEnabled
+    | DeviceIdleWhitelist
+    | NotificationListenerSet
+    | AppLaunch
+    | AppForceStop
     | FilePush
     | FileRemove,
     Field(discriminator="kind"),
@@ -248,6 +343,10 @@ COMPENSATIONS: dict[str, frozenset[str]] = {
     "overlay_set_enabled": frozenset({"overlay_set_enabled"}),
     "locale_set": frozenset({"locale_set"}),
     "package_set_hidden": frozenset({"package_set_hidden"}),
+    "package_set_enabled": frozenset({"package_set_enabled"}),
+    "deviceidle_whitelist": frozenset({"deviceidle_whitelist"}),
+    "notification_listener": frozenset({"notification_listener"}),
+    "app_launch": frozenset({"app_force_stop"}),
     "file_push": frozenset({"file_remove"}),
 }
 
@@ -261,20 +360,30 @@ class StepState(StrEnum):
     FAILED = "failed"
     COMPENSATING = "compensating"
     COMPENSATED = "compensated"
+    # Необязательный шаг не принят машиной и состояние не изменилось, или запасной
+    # шаг не понадобился. Откатывать нечего.
+    SKIPPED = "skipped"
 
 
 # COMPENSATING -> COMPENSATING: повторный запуск отката после обрыва посреди отката.
 TRANSITIONS: dict[StepState, frozenset[StepState]] = {
-    StepState.PLANNED: frozenset({StepState.INTENT_LOGGED}),
-    StepState.INTENT_LOGGED: frozenset({StepState.APPLYING, StepState.COMPENSATING}),
-    StepState.APPLYING: frozenset({StepState.APPLIED, StepState.FAILED, StepState.COMPENSATING}),
-    StepState.APPLIED: frozenset({StepState.VERIFIED, StepState.FAILED, StepState.COMPENSATING}),
+    StepState.PLANNED: frozenset({StepState.INTENT_LOGGED, StepState.SKIPPED}),
+    StepState.INTENT_LOGGED: frozenset(
+        {StepState.APPLYING, StepState.COMPENSATING, StepState.SKIPPED}
+    ),
+    StepState.APPLYING: frozenset(
+        {StepState.APPLIED, StepState.FAILED, StepState.COMPENSATING, StepState.SKIPPED}
+    ),
+    StepState.APPLIED: frozenset(
+        {StepState.VERIFIED, StepState.FAILED, StepState.COMPENSATING, StepState.SKIPPED}
+    ),
     StepState.VERIFIED: frozenset({StepState.COMPENSATING}),
     StepState.FAILED: frozenset({StepState.COMPENSATING}),
     StepState.COMPENSATING: frozenset({StepState.COMPENSATING, StepState.COMPENSATED}),
     StepState.COMPENSATED: frozenset(),
+    StepState.SKIPPED: frozenset(),
 }
-_NOTHING_TO_UNDO = frozenset({StepState.PLANNED, StepState.COMPENSATED})
+_NOTHING_TO_UNDO = frozenset({StepState.PLANNED, StepState.COMPENSATED, StepState.SKIPPED})
 
 
 class WalIntegrityError(ValueError):
@@ -288,6 +397,10 @@ class WalStep(Contract):
     action: Action
     compensation: Action
     canary: bool = False
+    # Отказ машины не валит прогон: шаг пропускается, если состояние не изменилось.
+    optional: bool = False
+    # Запасной шаг: выполняется, только если шаг с этим номером пропущен.
+    fallback_of: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def _compensation_pairs(self) -> WalStep:
@@ -403,6 +516,18 @@ class RollbackManifest(Contract):
         step_ids = [step.step_id for step in self.steps]
         if len(step_ids) != len(set(step_ids)):
             raise ValueError("id шагов повторяются")
+        for step in self.steps:
+            if step.fallback_of is None:
+                continue
+            if step.fallback_of >= step.seq:
+                raise ValueError(f"{step.step_id}: запасной шаг идёт после основного")
+            primary = self.steps[step.fallback_of - 1]
+            if not (primary.optional and step.optional):
+                raise ValueError(
+                    f"{step.step_id}: основной и запасной шаги должны быть необязательными"
+                )
+            if primary.fallback_of is not None:
+                raise ValueError(f"{step.step_id}: запасной шаг к запасному шагу не допускается")
         canary_flags = [step.canary for step in self.steps]
         if canary_flags != sorted(canary_flags, reverse=True):
             raise ValueError("пробные шаги (canary) должны идти до основного блока")
@@ -429,11 +554,8 @@ class RollbackManifest(Contract):
         if self.driver_user_id != profile.users.driver_user_id:
             raise ValueError("id профиля водителя в манифесте не совпадает с паспортом")
         for step in self.steps:
-            action = step.action
-            if isinstance(action, PackageSetHidden) and action.hidden:
-                package = profile.package(action.package)
-                if package is None or package.hide_policy is not HidePolicy.HIDEABLE_CONFIRMED:
-                    raise ValueError(f"{step.step_id}: пакет {action.package} скрывать запрещено")
+            for action in (step.action, step.compensation):
+                _check_package_rules(step.step_id, action, profile)
 
     def replay(self, records: Sequence[WalRecord]) -> dict[int, StepState]:
         states = {step.seq: StepState.PLANNED for step in self.steps}
@@ -463,3 +585,24 @@ class RollbackManifest(Contract):
         return tuple(
             step for step in reversed(self.steps) if states[step.seq] not in _NOTHING_TO_UNDO
         )
+
+
+def _check_package_rules(step_id: str, action: Action, profile: VehicleProfile) -> None:
+    """Раздел 2.3 ТЗ: пакеты производителя и Android программа не трогает никогда."""
+    package_name = getattr(action, "package", None)
+    if not isinstance(package_name, str):
+        return
+    if is_protected_package_name(package_name):
+        raise ValueError(f"{step_id}: пакет {package_name} принадлежит производителю или Android")
+    record = profile.package(package_name)
+    hides = (isinstance(action, PackageSetHidden) and action.hidden) or (
+        isinstance(action, PackageSetEnabled) and action.state == "disabled_user"
+    )
+    if hides:
+        if record is None or record.hide_policy is not HidePolicy.HIDEABLE_CONFIRMED:
+            raise ValueError(f"{step_id}: пакет {package_name} скрывать запрещено")
+        return
+    if isinstance(action, PackageSetHidden | PackageSetEnabled):
+        return
+    if record is not None and record.system:
+        raise ValueError(f"{step_id}: системный пакет {package_name} менять запрещено")

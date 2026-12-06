@@ -9,7 +9,8 @@
         "verified",
         "failed",
         "compensating",
-        "compensated"
+        "compensated",
+        "skipped"
       ],
       "title": "StepState",
       "type": "string"

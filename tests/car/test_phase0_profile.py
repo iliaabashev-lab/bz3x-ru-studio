@@ -1,0 +1,226 @@
+"""Фаза 0, проба возможностей и паспорт на двух профилях: Android 11 (машина) и 14 (двойник)."""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from bz3x_studio.car.attest import OperatorAnswers, load_answers
+from bz3x_studio.car.parsers import (
+    parse_audio,
+    parse_display_details,
+    parse_occupant_displays,
+    parse_vhal_value,
+)
+from bz3x_studio.car.phase0 import capabilities, capability_lines, run_phase0, save_phase0
+from bz3x_studio.contracts.vehicle_profile import ClusterScenario, VinSource
+from bz3x_studio.introspector.profile_builder import (
+    BuiltProfile,
+    ProfileBuildError,
+    build_profile,
+)
+from bz3x_studio.twin.runner import CommandResult
+from tests.conftest import NOW, VIN_A, VIN_B
+from tests.fake_car import FakeCar
+
+ANSWERS = OperatorAnswers(
+    operator="Оператор 1",
+    ready=True,
+    voltage_12v=13.6,
+    seat_memory_ok=True,
+    face_id_ok=True,
+    keys_ok=True,
+    ota_auto_update_off=True,
+    no_pending_update=True,
+    answered_at=NOW,
+)
+
+
+def passport(
+    car: FakeCar,
+    *,
+    answers: OperatorAnswers = ANSWERS,
+    vin: str = VIN_A,
+    hide_list: tuple[str, ...] = (),
+    planned_install_bytes: int = 0,
+    trust_vhal_vin: bool = True,
+) -> BuiltProfile:
+    probes = run_phase0(car)
+    return build_profile(
+        probes,
+        capabilities(probes),
+        answers,
+        registry_vin=vin,
+        hide_list=hide_list,
+        planned_install_bytes=planned_install_bytes,
+        captured_at=NOW,
+        trust_vhal_vin=trust_vhal_vin,
+    )
+
+
+PROFILES = [FakeCar.android11, FakeCar.android14]
+
+
+@pytest.mark.parametrize("make", PROFILES)
+def test_phase0_reads_only_and_finds_driver_user(make: Callable[[], FakeCar]) -> None:
+    car = make()
+    probes = run_phase0(car)
+    assert car.writes() == [], "Фаза 0 только читает"
+    caps = capabilities(probes)
+    assert caps.driver_user_id == 10, "водитель берётся из am get-current-user, не user 0"
+    assert probes["packages_driver"].argv[-2:] == ("--user", "10")
+    assert caps.uid == 2000
+    assert caps.selinux == "Enforcing"
+    assert caps.build_type == "user"
+    assert caps.problems() == []
+    assert caps.can_hide is True
+    assert caps.can_install is True
+    assert caps.has_sha256sum
+    assert caps.data_free_bytes == 20 * 1024**3
+
+
+def test_android11_passport_is_qnx_cluster_and_operator_vin() -> None:
+    built = passport(FakeCar.android11(), hide_list=("com.example.music", "com.gac.media"))
+    profile = built.profile
+    assert profile.build.sdk_int == 30
+    assert profile.build.oem_branch == "S502"
+    assert profile.users.driver_user_id == 10
+    assert profile.users.headless_system_user_mode
+    assert profile.slots.ab_update
+    assert profile.slots.current_slot == "_a"
+    assert profile.identity.vin_source is VinSource.OPERATOR_DOCUMENT
+    assert profile.displays.scenario is ClusterScenario.B_QNX_ISOLATED
+    assert profile.displays.center.width_px == 2560
+    assert profile.displays.center.physical_diagonal_in == 14.6
+    assert profile.overlays.fabricated_overlays.value == "absent", "на Android 11 их нет"
+    assert profile.power.gear is not None
+    assert profile.power.gear.name == "PARK"
+    assert profile.write_blockers() == []
+    music = profile.package("com.example.music")
+    assert music is not None
+    assert music.hide_confirmation == "att-hide-list"
+    gac = profile.package("com.gac.media")
+    assert gac is not None
+    assert gac.hide_confirmation is None, "пакеты GAC не скрываются даже по списку"
+    assert any("производителя" in note for note in built.notes)
+
+
+def test_android14_passport_reads_vin_and_android_cluster() -> None:
+    car = FakeCar.android14(vin=VIN_A)
+    profile = passport(car).profile
+    assert profile.build.sdk_int == 34
+    assert profile.identity.vin_source is VinSource.VHAL_INFO_VIN
+    assert profile.displays.scenario is ClusterScenario.A_ANDROID_DISPLAY
+    cluster = [d for d in profile.displays.android_displays if d.role.value == "cluster"]
+    assert [d.display_id for d in cluster] == [2], "дисплей приборки из зон, а не display 0"
+    assert profile.power.gear is not None
+
+
+def test_other_car_vin_stops_passport() -> None:
+    with pytest.raises(ProfileBuildError, match="не та машина"):
+        passport(FakeCar.android14(vin=VIN_B))
+
+
+def test_twin_vin_is_not_trusted_when_asked() -> None:
+    profile = passport(FakeCar.android14(vin=VIN_B), trust_vhal_vin=False).profile
+    assert profile.identity.vin_source is VinSource.OPERATOR_DOCUMENT
+
+
+def test_operator_no_answers_block_writing() -> None:
+    answers = replace(ANSWERS, ready=False, voltage_12v=None, ota_auto_update_off=False)
+    codes = {
+        b.code for b in passport(FakeCar.android11(), answers=answers).profile.write_blockers()
+    }
+    assert {"not_ready", "power_source", "ota_auto_update"} <= codes
+
+
+def test_low_data_blocks_writing() -> None:
+    car = FakeCar.android11(data_free_kib=3 * 1024**2)
+    built = passport(car, planned_install_bytes=1024**3)
+    assert "storage_reserve" in {b.code for b in built.profile.write_blockers()}
+
+
+def test_closed_permissions_are_reported_not_guessed() -> None:
+    car = FakeCar.android11()
+    car.shell_permissions = frozenset({"android.permission.DUMP"})
+    caps = capabilities(run_phase0(car))
+    assert caps.can_hide is False
+    assert caps.can_install is False
+    assert caps.can_write_settings is False
+    lines = capability_lines(caps)
+    assert any(level == "ВНИМАНИЕ" and "pm hide" in text for level, text in lines)
+
+
+def test_timeouts_and_lost_link_do_not_crash_phase0() -> None:
+    car = FakeCar.android11(timeout={"dumpsys audio"})
+    probes = run_phase0(car)
+    assert probes["audio"].returncode == -1
+    assert "нет ответа" in probes["audio"].stderr
+    lost = FakeCar.android11(lose_link_at=0)
+    caps = capabilities(run_phase0(lost))
+    assert caps.problems(), "без связи паспорт не собирается"
+    with pytest.raises(ProfileBuildError):
+        build_profile(run_phase0(lost), caps, ANSWERS, registry_vin=VIN_A, captured_at=NOW)
+
+
+def test_save_phase0_keeps_raw_and_hashes(tmp_path: Path) -> None:
+    probes = run_phase0(FakeCar.android11())
+    index = save_phase0(probes, tmp_path)
+    assert (tmp_path / "raw" / "getprop.txt").is_file()
+    assert '"stdout_sha256"' in index.read_text(encoding="utf-8")
+
+
+def test_answers_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "answers.json"
+    path.write_text(ANSWERS.to_json(), encoding="utf-8")
+    assert load_answers(path) == ANSWERS
+
+
+# --- разборщики на обоих форматах ---------------------------------------------------
+
+
+def _dump(car: FakeCar, *args: str) -> str:
+    return car(args).stdout
+
+
+@pytest.mark.parametrize("make", PROFILES)
+def test_display_parser_reads_both_formats(make: Callable[[], FakeCar]) -> None:
+    car = make()
+    details = parse_display_details(_dump(car, "dumpsys", "display"))
+    assert [d.display_id for d in details] == [d.display_id for d in car.displays]
+    assert all(d.density_dpi for d in details)
+    assert details[0].physical
+
+
+def test_vhal_parser_reads_android11_and_14() -> None:
+    assert parse_vhal_value("CarPropertyValue{mPropertyId=0x11400400, mValue=4}") == "4"
+    text14 = "Property:0x11400400, status: 0, floatValues: [], int32Values: [8], string: "
+    assert parse_vhal_value(text14) == "8"
+    assert parse_vhal_value("java.lang.SecurityException: requires permission") is None
+
+
+def test_occupant_zones_and_audio() -> None:
+    car = FakeCar.android14()
+    zones = parse_occupant_displays(
+        _dump(car, "dumpsys", "car_service", "--services", "CarOccupantZoneService")
+    )
+    assert zones == {0: "MAIN", 2: "INSTRUMENT_CLUSTER"}
+    car.recording = ("com.gac.voice",)
+    car.focus_owners = ("com.gac.media",)
+    facts = parse_audio(_dump(car, "dumpsys", "audio"))
+    assert facts.focus_owners == ("com.gac.media",)
+    assert facts.recording_packages == ("com.gac.voice",)
+
+
+def test_probe_shell_errors_are_codes_not_exceptions() -> None:
+    def shell(args: Sequence[str]) -> CommandResult:
+        if args[0] == "dumpsys":
+            raise subprocess.TimeoutExpired(list(args), 60)
+        return CommandResult(tuple(args), 1, "", "error: closed")
+
+    probes = run_phase0(shell)
+    assert {probe.returncode for probe in probes.values()} == {-1, 1}

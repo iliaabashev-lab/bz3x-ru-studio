@@ -19,7 +19,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from bz3x_studio.contracts.rollback_manifest import PackageSetHidden, SettingPut, SettingRestore
+from bz3x_studio.contracts.rollback_manifest import (
+    EnabledState,
+    PackageSetEnabled,
+    PackageSetHidden,
+    SettingPut,
+    SettingRestore,
+)
 from bz3x_studio.contracts.vehicle_profile import (
     HidePolicy,
     LocalizationLevel,
@@ -50,6 +56,11 @@ class CenterState:
     system_locales: str | None
     hidden: frozenset[str] = frozenset()
     missing: frozenset[str] = frozenset()
+    # enabled= из dumpsys для кандидатов на скрытие: 0 по умолчанию, 1 включён, 2-4 выключен.
+    enabled: tuple[tuple[str, int | None], ...] = ()
+
+    def enabled_code(self, package: str) -> int | None:
+        return dict(self.enabled).get(package)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,13 +91,16 @@ def read_center_state(shell: DeviceShell, profile: VehicleProfile) -> CenterStat
     locales = read_setting(shell, "system", SYSTEM_LOCALES_KEY, driver)
     hidden: set[str] = set()
     missing: set[str] = set()
+    enabled: list[tuple[str, int | None]] = []
     for package in hide_candidates(profile):
         state = read_package_user_state(shell, package.name, driver)
         if state is None or not state.installed:
             missing.add(package.name)
-        elif state.hidden:
+            continue
+        enabled.append((package.name, state.enabled))
+        if state.hidden or (state.enabled is not None and state.enabled >= 2):
             hidden.add(package.name)
-    return CenterState(locales, frozenset(hidden), frozenset(missing))
+    return CenterState(locales, frozenset(hidden), frozenset(missing), tuple(enabled))
 
 
 def plan_center(
@@ -94,7 +108,13 @@ def plan_center(
     state: CenterState,
     *,
     level: LocalizationLevel = LocalizationLevel.L1B,
+    can_hide: bool | None = None,
 ) -> CenterPlan:
+    """can_hide: проба прав сказала, пускают ли shell к pm hide; None, если неизвестно.
+
+    Скрытие идёт двумя необязательными шагами: pm hide и запасной pm disable-user.
+    Если проба показала, что pm hide недоступен, остаётся только запасной путь.
+    """
     allowed = allowed_localization_levels(profile.security, profile.overlays)
     if level not in allowed:
         raise LocalizationPlanError(
@@ -128,6 +148,7 @@ def plan_center(
                     user_id=driver,
                     previous_value=state.system_locales,
                 ),
+                canary=True,
             )
         )
     index = 0
@@ -139,15 +160,42 @@ def plan_center(
             )
             continue
         if package.name in state.hidden:
-            notes.append(f"{package.name} уже скрыт.")
+            notes.append(f"{package.name} уже скрыт или отключён.")
             continue
         index += 1
+        hide_id = f"center-hide-{index:02d}"
+        first = not steps
+        if can_hide is not False:
+            steps.append(
+                PlannedStep(
+                    step_id=hide_id,
+                    module=MODULE,
+                    action=PackageSetHidden(package=package.name, user_id=driver, hidden=True),
+                    compensation=PackageSetHidden(
+                        package=package.name, user_id=driver, hidden=False
+                    ),
+                    canary=first,
+                    optional=True,
+                )
+            )
+        previous: EnabledState = "enabled" if state.enabled_code(package.name) == 1 else "default"
         steps.append(
             PlannedStep(
-                step_id=f"center-hide-{index:02d}",
+                step_id=f"center-disable-{index:02d}",
                 module=MODULE,
-                action=PackageSetHidden(package=package.name, user_id=driver, hidden=True),
-                compensation=PackageSetHidden(package=package.name, user_id=driver, hidden=False),
+                action=PackageSetEnabled(
+                    package=package.name, user_id=driver, state="disabled_user"
+                ),
+                compensation=PackageSetEnabled(
+                    package=package.name, user_id=driver, state=previous
+                ),
+                canary=first and can_hide is False,
+                optional=True,
+                fallback_for=hide_id if can_hide is not False else None,
             )
+        )
+    if can_hide is False and index:
+        notes.append(
+            "pm hide на этой сборке закрыт для shell: приложения отключаются pm disable-user."
         )
     return CenterPlan(level=level, steps=tuple(steps), notes=tuple(notes), problems=tuple(problems))

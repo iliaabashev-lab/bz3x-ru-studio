@@ -34,6 +34,9 @@ class PlannedStep:
     action: Action
     compensation: Action
     canary: bool = False
+    optional: bool = False
+    # step_id основного шага: этот шаг выполняется, только если основной пропущен.
+    fallback_for: str | None = None
 
 
 def build_manifest(
@@ -47,6 +50,10 @@ def build_manifest(
     """Манифест под этот паспорт: другой машине или сборке он не подойдёт."""
     if not steps:
         raise ValueError("план пуст: в машине менять нечего")
+    seq_of = {step.step_id: seq for seq, step in enumerate(steps, start=1)}
+    missing = [s.fallback_for for s in steps if s.fallback_for and s.fallback_for not in seq_of]
+    if missing:
+        raise ValueError(f"запасной шаг ссылается на неизвестные шаги: {missing}")
     manifest = RollbackManifest.model_validate(
         {
             "manifest_id": str(manifest_id or uuid.uuid4()),
@@ -64,6 +71,8 @@ def build_manifest(
                     "action": step.action.model_dump(mode="json"),
                     "compensation": step.compensation.model_dump(mode="json"),
                     "canary": step.canary,
+                    "optional": step.optional,
+                    "fallback_of": seq_of[step.fallback_for] if step.fallback_for else None,
                 }
                 for seq, step in enumerate(steps, start=1)
             ],

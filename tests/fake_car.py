@@ -1,80 +1,566 @@
-"""Машина для тестов записи: отвечает на команды adb shell, как магнитола AAOS.
+"""Поддельная магнитола для тестов: отвечает на команды adb shell, как AAOS.
 
-Хранит настройки и состояние пакетов по пользователям, ведёт список команд и
-умеет ломаться: ошибка команды, пропажа связи после N команд, запись, которую
-машина молча не применила (так ведут себя сервисы производителя, возвращающие
-свои значения).
+Два готовых профиля:
+* FakeCar.android11(): SA8155P (msmnile_gvmq), Android 11 / API 30, сборка
+  user/release-keys, водитель user 10, приборку рисует QNX (у Android один экран);
+* FakeCar.android14(): двойник AAOS 14 / API 34, водитель user 10, приборка
+  отдельным дисплеем Android.
+FakeCar() без профиля оставлен для старых тестов: паспорт из tests.conftest.
+
+Вывод команд повторяет форматы AOSP 11 и 14 (dumpsys display, car_service, VHAL
+и т. д.). Записанный с настоящей машины вывод сюда не попадал: см. PLAN.md,
+раздел «Что на этом ПК не проверить».
+
+Поломки: fail (код 255 и stderr), fail_stdout (код 0, отказ в выводе, как у pm
+в Android 11), ignore (успех без изменения), timeout (subprocess.TimeoutExpired),
+lose_link_at (связь пропадает перед N-й командой), corrupt_push (файл портится
+при передаче), restart() (процесс перезапускается).
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import hashlib
+import json
+import subprocess
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from bz3x_studio.twin.runner import CommandResult
-from tests.conftest import FINGERPRINT
+from tests.conftest import FINGERPRINT, NOW
+
+GIB = 1024**3
+LOCALE_KEY = "system_locales"
+
+SHELL_PERMISSIONS = frozenset(
+    {
+        "android.permission.WRITE_SECURE_SETTINGS",
+        "android.permission.MANAGE_USERS",
+        "android.permission.CHANGE_COMPONENT_ENABLED_STATE",
+        "android.permission.INSTALL_PACKAGES",
+        "android.permission.DELETE_PACKAGES",
+        "android.permission.GRANT_RUNTIME_PERMISSIONS",
+        "android.permission.REVOKE_RUNTIME_PERMISSIONS",
+        "android.permission.MANAGE_APP_OPS_MODES",
+        "android.permission.DEVICE_POWER",
+        "android.permission.INTERACT_ACROSS_USERS_FULL",
+        "android.permission.DUMP",
+    }
+)
+PM_COMMANDS = (
+    "path",
+    "list",
+    "install",
+    "install-create",
+    "install-write",
+    "install-commit",
+    "install-abandon",
+    "install-existing",
+    "uninstall",
+    "enable",
+    "disable-user",
+    "default-state",
+    "hide",
+    "unhide",
+    "grant",
+    "revoke",
+)
+CMD_SERVICES = (
+    "activity",
+    "appops",
+    "audio",
+    "car_service",
+    "deviceidle",
+    "display",
+    "notification",
+    "overlay",
+    "package",
+    "power",
+    "role",
+    "settings",
+    "wifi",
+)
+
+
+def fake_apk(
+    package: str,
+    version_code: int,
+    *,
+    split: str | None = None,
+    permissions: Sequence[str] = (),
+    size: int = 4096,
+) -> bytes:
+    """Содержимое «APK» для поддельной машины: JSON с данными пакета и заполнитель."""
+    meta = {
+        "package": package,
+        "version_code": version_code,
+        "split": split,
+        "permissions": list(permissions),
+    }
+    head = b"FAKEAPK\n" + json.dumps(meta).encode("utf-8") + b"\n"
+    return head + b"\0" * max(0, size - len(head))
+
+
+def _apk_meta(data: bytes) -> dict[str, object] | None:
+    if not data.startswith(b"FAKEAPK\n"):
+        return None
+    line = data.split(b"\n", 2)[1]
+    meta: dict[str, object] = json.loads(line)
+    return meta
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 @dataclass
 class PackageState:
     installed: bool = True
     hidden: bool = False
+    enabled: int = 0
+    stopped: bool = False
+    granted: dict[str, bool] = field(default_factory=dict)
+    appops: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class FakePackage:
+    """Пакет: состояние по пользователям (car.packages[pkg][user]) и файлы APK."""
+
+    name: str
+    version_code: int = 1
+    system: bool = False
+    installer: str | None = None
+    apks: list[bytes] = field(default_factory=list)
+    permissions: tuple[str, ...] = ()
+    users: dict[int, PackageState] = field(default_factory=dict)
+    uid: int = 10123
+
+    def __getitem__(self, user: int) -> PackageState:
+        return self.users[user]
+
+    def __contains__(self, user: object) -> bool:
+        return user in self.users
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(self.users)
+
+    def get(self, user: int) -> PackageState | None:
+        return self.users.get(user)
+
+    def items(self) -> list[tuple[int, PackageState]]:
+        return sorted(self.users.items())
+
+
+@dataclass
+class FakeDisplay:
+    display_id: int
+    name: str
+    kind: str
+    width: int
+    height: int
+    density: int
+    dpi: float
+    flags: tuple[str, ...] = ()
+    owner: str | None = None
+
+
+@dataclass
+class FakeUser:
+    user_id: int
+    name: str
+    flags_hex: str
+    running: bool = True
+
+
+def _default_users() -> list[FakeUser]:
+    return [FakeUser(0, "System", "813"), FakeUser(11, "Driver", "412")]
+
+
+def _default_displays() -> list[FakeDisplay]:
+    return [
+        FakeDisplay(0, "Built-in Screen", "INTERNAL", 2560, 1440, 200, 201.2, ("FLAG_SECURE",)),
+        FakeDisplay(2, "Cluster", "INTERNAL", 1920, 720, 160, 218.2, ("FLAG_PRIVATE",)),
+    ]
 
 
 @dataclass
 class FakeCar:
     serial: str = "HU0001"
     fingerprint: str = FINGERPRINT
+    sdk: int = 33
     current_user: int = 11
+    users: list[FakeUser] = field(default_factory=_default_users)
+    props: dict[str, str] = field(default_factory=dict)
     settings: dict[tuple[str, int | None, str], str] = field(default_factory=dict)
-    packages: dict[str, dict[int, PackageState]] = field(default_factory=dict)
+    packages: dict[str, FakePackage] = field(default_factory=dict)
+    displays: list[FakeDisplay] = field(default_factory=_default_displays)
+    # Дисплей -> тип по CarOccupantZoneManager (1 MAIN, 2 INSTRUMENT_CLUSTER).
+    zones: dict[int, int] = field(default_factory=lambda: {0: 1, 2: 2})
+    shell_permissions: frozenset[str] = SHELL_PERMISSIONS
+    pm_commands: tuple[str, ...] = PM_COMMANDS
+    cmd_services: tuple[str, ...] = CMD_SERVICES
+    data_total_kib: int = 64 * 1024**2
+    data_free_kib: int = 20 * 1024**2
+    wakefulness: str = "Awake"
+    cpms_state: str = "ON"
+    gear: int = 4
+    speed: float = 0.0
+    ignition: int = 4
+    parking_brake: bool = True
+    vin: str | None = None
+    vhal_readable: bool = True
+    has_sha256sum: bool = True
+    processes: dict[str, int] = field(default_factory=dict)
+    deviceidle: dict[str, set[str]] = field(default_factory=dict)
+    roles: dict[tuple[int, str], list[str]] = field(default_factory=dict)
+    launcher: str = "com.android.car.carlauncher/.CarLauncher"
+    activities: dict[int, list[str]] = field(default_factory=dict)
+    fonts: tuple[str, ...] = ("Roboto-Regular.ttf", "NotoSansCJK-Regular.ttc", "DroidSans.ttf")
+    focus_owners: tuple[str, ...] = ()
+    recording: tuple[str, ...] = ()
+    files: dict[str, bytes] = field(default_factory=dict)
+    sessions: dict[int, dict[str, object]] = field(default_factory=dict)
     log: list[tuple[str, ...]] = field(default_factory=list)
     # Префикс команды через пробел -> stderr: команда завершится с кодом 255.
     fail: dict[str, str] = field(default_factory=dict)
+    # Префикс -> текст отказа в stdout при коде 0 (так отвечает pm в Android 11).
+    fail_stdout: dict[str, str] = field(default_factory=dict)
     # Команды, которые отвечают успехом, но состояние не меняют.
     ignore: set[str] = field(default_factory=set)
+    # Команды, на которые машина не отвечает: subprocess.TimeoutExpired.
+    timeout: set[str] = field(default_factory=set)
     # Связь пропадает перед командой с этим номером (с нуля).
     lose_link_at: int | None = None
+    # Связь пропадает перед первой командой с этим префиксом.
+    lose_link_before: str | None = None
     link_lost: bool = False
+    # Имена локальных файлов, которые портятся при передаче.
+    corrupt_push: set[str] = field(default_factory=set)
+    next_session: int = 1000
+    clock: int = int(NOW.timestamp())
+
+    def __post_init__(self) -> None:
+        if not self.processes:
+            self.processes = {
+                "system_server": 1100,
+                "com.android.systemui": 1200,
+                "surfaceflinger": 600,
+                "com.android.car": 1300,
+                self.launcher.split("/")[0]: 1400,
+            }
+
+    # --- профили -----------------------------------------------------------------
+
+    @classmethod
+    def android11(cls, **changes: object) -> FakeCar:
+        """SA8155P msmnile_gvmq, Android 11 / API 30, user/release-keys, приборка в QNX."""
+        car = cls(
+            serial="8155GVM0A1B2C3",
+            fingerprint=(
+                "GAC/msmnile_gvmq/msmnile_gvmq:11/RKQ1.210420.001/S502.20250101:user/release-keys"
+            ),
+            sdk=30,
+            current_user=10,
+            users=[FakeUser(0, "System", "813"), FakeUser(10, "Driver", "412")],
+            displays=[FakeDisplay(0, "Built-in Screen", "INTERNAL", 2560, 1440, 200, 201.2)],
+            zones={0: 1},
+            vin=None,
+            launcher="com.gac.launcher/.MainActivity",
+        )
+        car.props.update(
+            {
+                "ro.product.model": "EG10",
+                "ro.board.platform": "msmnile",
+                "ro.build.display.id": "msmnile_gvmq-user 11 RKQ1.210420.001 S502 release-keys",
+                "ro.build.version.release": "11",
+                "ro.build.version.security_patch": "2024-12-05",
+                "ro.build.date.utc": "1735689600",
+                "ro.build.ab_update": "true",
+                "ro.boot.slot_suffix": "_a",
+                "ro.boot.verifiedbootstate": "green",
+                "ro.boot.flash.locked": "1",
+                "ro.boot.veritymode": "enforcing",
+                "ro.fw.mu.headless_system_user": "true",
+            }
+        )
+        car.settings[("system", 10, LOCALE_KEY)] = "zh-CN"
+        car.add_package("com.gac.launcher", 10, 0, system=True)
+        car.add_package("com.gac.media", 10, 0, system=True, version_code=3)
+        car.add_package("com.android.car.media", 10, 0, system=True, version_code=30)
+        car.add_package("com.example.music", 10, 0, system=True, version_code=7)
+        car.add_package("com.gac.voice", 10, 0, system=True)
+        car.deviceidle = {"com.android.car": {"system"}, "com.gac.voice": {"system"}}
+        car.roles[(10, "android.app.role.ASSISTANT")] = ["com.gac.voice"]
+        car.focus_owners = ("com.gac.media",)
+        for name, value in changes.items():
+            setattr(car, name, value)
+        return car
+
+    @classmethod
+    def android14(cls, **changes: object) -> FakeCar:
+        """Двойник AAOS 14 / API 34, user/release-keys, приборка дисплеем Android."""
+        car = cls(
+            serial="TWIN14X0001",
+            fingerprint=(
+                "google/sdk_gcar_arm64/emulator_car64_arm64:14/UAA1.250512.001/17031044:"
+                "user/release-keys"
+            ),
+            sdk=34,
+            current_user=10,
+            users=[FakeUser(0, "Driver", "813"), FakeUser(10, "Driver", "412")],
+            displays=[
+                FakeDisplay(0, "Built-in Screen", "INTERNAL", 1920, 1080, 160, 160.0),
+                FakeDisplay(
+                    2, "Built-in Screen", "INTERNAL", 528, 792, 160, 160.0, ("FLAG_PRIVATE",)
+                ),
+            ],
+            zones={0: 1, 2: 2},
+            vin="1GCARVIN123456789",
+        )
+        car.props.update(
+            {
+                "ro.product.model": "Car on arm64 emulator",
+                "ro.build.display.id": "sdk_gcar_arm64-user 14 UAA1.250512.001 release-keys",
+                "ro.build.version.release": "14",
+                "ro.build.version.security_patch": "2025-05-05",
+                "ro.build.date.utc": "1747000000",
+                "ro.build.ab_update": "false",
+                "ro.boot.verifiedbootstate": "green",
+                "ro.boot.vbmeta.device_state": "locked",
+                "ro.fw.mu.headless_system_user": "true",
+            }
+        )
+        car.settings[("system", 10, LOCALE_KEY)] = "en-US"
+        car.add_package("com.android.car.media", 10, 0, system=True, version_code=34)
+        car.add_package("com.example.music", 10, 0, system=True, version_code=7)
+        car.add_package("com.google.android.carassistant", 10, 0, system=True)
+        car.deviceidle = {"com.android.car": {"system"}}
+        car.roles[(10, "android.app.role.ASSISTANT")] = ["com.google.android.carassistant"]
+        for name, value in changes.items():
+            setattr(car, name, value)
+        return car
+
+    # --- подготовка и осмотр ------------------------------------------------------
+
+    def add_package(
+        self,
+        package: str,
+        *users: int,
+        system: bool = False,
+        version_code: int = 1,
+        hidden: bool = False,
+        apks: Sequence[bytes] = (),
+        permissions: Sequence[str] = (),
+    ) -> FakePackage:
+        item = FakePackage(
+            package,
+            version_code=version_code,
+            system=system,
+            apks=list(apks) or [fake_apk(package, version_code, permissions=permissions)],
+            permissions=tuple(permissions),
+            users={user: PackageState(hidden=hidden) for user in users},
+            uid=10000 + 100 + len(self.packages),
+        )
+        self.packages[package] = item
+        return item
 
     def install(self, package: str, *users: int, hidden: bool = False) -> None:
-        self.packages[package] = {user: PackageState(hidden=hidden) for user in users}
+        """Старое имя для тестов модуля 1: пакет у пользователей, по умолчанию виден."""
+        self.add_package(package, *users, hidden=hidden)
+
+    def restart(self, process: str) -> None:
+        self.processes[process] = self.processes.get(process, 5000) + 1000
 
     def writes(self) -> list[tuple[str, ...]]:
-        return [cmd for cmd in self.log if cmd[0] == "pm" or "put" in cmd or "delete" in cmd]
+        """Команды, которые меняют машину (чтение сюда не попадает)."""
+        return [command for command in self.log if _is_write(command)]
+
+    def locale(self, user: int | None = None) -> str | None:
+        return self.settings.get(
+            ("system", self.current_user if user is None else user, LOCALE_KEY)
+        )
+
+    # --- канал (Device) ----------------------------------------------------------
 
     def __call__(self, args: Sequence[str]) -> CommandResult:
-        argv = tuple(args)
+        return self._run(tuple(args), long=False)
+
+    def run_long(self, args: Sequence[str], timeout_s: float) -> CommandResult:
+        return self._run(tuple(args), long=True, timeout_s=timeout_s)
+
+    def push(self, local: Path, remote: str, timeout_s: float) -> CommandResult:
+        argv = ("push", local.name, remote)
+        lost = self._link(argv)
+        if lost is not None:
+            return lost
+        self.log.append(argv)
+        joined = " ".join(argv)
+        if any(joined.startswith(prefix) for prefix in self.timeout):
+            raise subprocess.TimeoutExpired(list(argv), timeout_s)
+        data = local.read_bytes()
+        if local.name in self.corrupt_push:
+            data = data[:-1] + bytes([data[-1] ^ 0xFF]) if data else b"x"
+        self.files[remote] = data
+        return CommandResult(argv, 0, f"{local}: 1 file pushed, 0 skipped.\n", "")
+
+    def _link(self, argv: tuple[str, ...]) -> CommandResult | None:
         if self.lose_link_at is not None and len(self.log) >= self.lose_link_at:
+            self.link_lost = True
+        if self.lose_link_before is not None and " ".join(argv).startswith(self.lose_link_before):
             self.link_lost = True
         if self.link_lost:
             return CommandResult(argv, 1, "", f"error: device '{self.serial}' not found")
+        return None
+
+    def _run(self, argv: tuple[str, ...], *, long: bool, timeout_s: float = 60) -> CommandResult:
+        lost = self._link(argv)
+        if lost is not None:
+            return lost
         self.log.append(argv)
         joined = " ".join(argv)
+        if any(joined.startswith(prefix) for prefix in self.timeout):
+            raise subprocess.TimeoutExpired(list(argv), timeout_s)
         for prefix, stderr in self.fail.items():
             if joined.startswith(prefix):
                 return CommandResult(argv, 255, "", stderr)
+        for prefix, stdout in self.fail_stdout.items():
+            if joined.startswith(prefix):
+                return CommandResult(argv, 0, stdout, "")
         if any(joined.startswith(prefix) for prefix in self.ignore):
-            return CommandResult(argv, 0, "", "")
+            return CommandResult(argv, 0, "Success\n", "")
         return self._answer(argv)
+
+    # --- ответы ------------------------------------------------------------------
 
     def _ok(self, argv: tuple[str, ...], stdout: str = "") -> CommandResult:
         return CommandResult(argv, 0, stdout, "")
 
+    def _err(self, argv: tuple[str, ...], stderr: str, code: int = 255) -> CommandResult:
+        return CommandResult(argv, code, "", stderr)
+
     def _answer(self, argv: tuple[str, ...]) -> CommandResult:
         head = argv[0]
-        if head == "getprop":
-            props = {"ro.serialno": self.serial, "ro.build.fingerprint": self.fingerprint}
+        handlers = {
+            "getprop": self._getprop,
+            "id": lambda a: self._ok(
+                a,
+                "uid=2000(shell) gid=2000(shell) groups=2000(shell),1007(log) "
+                "context=u:r:shell:s0\n",
+            ),
+            "getenforce": lambda a: self._ok(a, "Enforcing\n"),
+            "settings": self._settings,
+            "pm": self._pm,
+            "am": self._am,
+            "dumpsys": self._dumpsys,
+            "cmd": self._cmd,
+            "appops": self._appops,
+            "wm": lambda a: self._ok(a, f"Physical density: {self.displays[0].density}\n"),
+            "df": self._df,
+            "service": self._service_list,
+            "sha256sum": self._sha256sum,
+            "which": lambda a: CommandResult(a, 1, "", ""),
+            "ls": lambda a: self._ok(a, "\n".join(self.fonts) + "\n"),
+            "date": lambda a: self._ok(a, f"{self.clock}\n"),
+            "pidof": self._pidof,
+            "svc": self._svc,
+            "mkdir": lambda a: self._ok(a),
+            "rm": self._rm,
+        }
+        handler = handlers.get(head)
+        if handler is None:
+            return self._err(argv, f"/system/bin/sh: {head}: inaccessible or not found", 127)
+        return handler(argv)
+
+    def _all_props(self) -> dict[str, str]:
+        build_id, incremental = self.fingerprint.split(":")[1].split("/")[1:3]
+        build_type, tags = self.fingerprint.split(":")[2].split("/")
+        props = {
+            "ro.serialno": self.serial,
+            "ro.build.fingerprint": self.fingerprint,
+            "ro.build.id": build_id,
+            "ro.build.version.incremental": incremental,
+            "ro.build.type": build_type,
+            "ro.build.tags": tags,
+            "ro.build.version.sdk": str(self.sdk),
+            "ro.build.version.release": self.fingerprint.split(":")[1].split("/")[0],
+            "ro.build.display.id": f"{build_id} {tags}",
+            "ro.build.date.utc": "1735689600",
+            "ro.debuggable": "0",
+            "ro.build.ab_update": "false",
+        }
+        props.update(self.props)
+        return props
+
+    def _getprop(self, argv: tuple[str, ...]) -> CommandResult:
+        props = self._all_props()
+        if len(argv) > 1:
             return self._ok(argv, props.get(argv[1], "") + "\n")
-        if argv[:2] == ("am", "get-current-user"):
-            return self._ok(argv, f"{self.current_user}\n")
-        if head == "settings":
-            return self._settings(argv)
-        if head == "pm" and argv[1] in {"hide", "unhide"}:
-            return self._hide(argv)
-        if argv[:2] == ("dumpsys", "package"):
-            return self._dumpsys(argv)
-        return CommandResult(argv, 127, "", f"/system/bin/sh: {head}: inaccessible or not found")
+        return self._ok(
+            argv, "".join(f"[{key}]: [{value}]\n" for key, value in sorted(props.items()))
+        )
+
+    def _df(self, argv: tuple[str, ...]) -> CommandResult:
+        used = self.data_total_kib - self.data_free_kib
+        return self._ok(
+            argv,
+            "Filesystem       1K-blocks     Used Available Use% Mounted on\n"
+            f"/dev/block/dm-5 {self.data_total_kib} {used} {self.data_free_kib}  30% /data\n",
+        )
+
+    def _service_list(self, argv: tuple[str, ...]) -> CommandResult:
+        lines = ["Found 4 services:"]
+        names = ["car_service: [android.car.ICar]", "package: [android.content.pm.IPackageManager]"]
+        names.append("vendor.gac.vehicle@1.0::IVehicleExt/default: []")
+        names.append("activity: [android.app.IActivityManager]")
+        lines += [f"{index}\t{name}" for index, name in enumerate(names)]
+        return self._ok(argv, "\n".join(lines) + "\n")
+
+    def _sha256sum(self, argv: tuple[str, ...]) -> CommandResult:
+        if not self.has_sha256sum:
+            return self._err(argv, "/system/bin/sh: sha256sum: inaccessible or not found", 127)
+        path = argv[1]
+        if path == "/system/bin/sh":
+            return self._ok(argv, f"{sha256(b'sh')}  {path}\n")
+        data = self.files.get(path)
+        if data is None:
+            data = self._apk_by_path(path)
+        if data is None:
+            return self._err(argv, f"sha256sum: {path}: No such file or directory", 1)
+        return self._ok(argv, f"{sha256(data)}  {path}\n")
+
+    def _apk_by_path(self, path: str) -> bytes | None:
+        for package in self.packages.values():
+            for index, data in enumerate(package.apks):
+                if path == self._apk_path(package, index):
+                    return data
+        return None
+
+    @staticmethod
+    def _apk_path(package: FakePackage, index: int) -> str:
+        name = "base.apk" if index == 0 else f"split_{index}.apk"
+        return f"/data/app/~~x/{package.name}-y/{name}"
+
+    def _pidof(self, argv: tuple[str, ...]) -> CommandResult:
+        pid = self.processes.get(argv[1])
+        return self._ok(argv, f"{pid}\n") if pid else CommandResult(argv, 1, "", "")
+
+    def _svc(self, argv: tuple[str, ...]) -> CommandResult:
+        if argv[1:3] != ("power", "stayon"):
+            return self._err(argv, f"Unknown command: {' '.join(argv[1:])}")
+        value = {"true": "7", "false": "0", "usb": "2", "ac": "1", "wireless": "4"}[argv[3]]
+        self.settings[("global", None, "stay_on_while_plugged_in")] = value
+        return self._ok(argv)
+
+    def _rm(self, argv: tuple[str, ...]) -> CommandResult:
+        target = argv[-1]
+        for path in [
+            p for p in self.files if p == target or p.startswith(target.rstrip("/") + "/")
+        ]:
+            del self.files[path]
+        return self._ok(argv)
+
+    # --- settings ------------------------------------------------------------------
 
     def _settings(self, argv: tuple[str, ...]) -> CommandResult:
         rest = list(argv[1:])
@@ -82,7 +568,21 @@ class FakeCar:
         if rest[0] == "--user":
             user = int(rest[1])
             rest = rest[2:]
-        verb, namespace, key = rest[:3]
+        verb, namespace = rest[0], rest[1]
+        if namespace != "global" and user is None:
+            user = self.current_user
+        if namespace == "global":
+            user = None
+        if verb == "list":
+            lines = [
+                f"{key}={value}"
+                for (ns, owner, key), value in sorted(
+                    self.settings.items(), key=lambda item: item[0][2]
+                )
+                if ns == namespace and owner == user
+            ]
+            return self._ok(argv, "\n".join(lines) + ("\n" if lines else ""))
+        key = rest[2]
         slot = (namespace, user, key)
         if verb == "get":
             return self._ok(argv, self.settings.get(slot, "null") + "\n")
@@ -92,26 +592,553 @@ class FakeCar:
         if verb == "delete":
             existed = self.settings.pop(slot, None) is not None
             return self._ok(argv, f"Deleted {int(existed)} rows\n")
-        return CommandResult(argv, 255, "", f"Invalid command: {verb}")
+        return self._err(argv, f"Invalid command: {verb}")
 
-    def _hide(self, argv: tuple[str, ...]) -> CommandResult:
-        verb, _, user_text, package = argv[1:5]
-        state = self.packages.get(package, {}).get(int(user_text))
+    # --- pm --------------------------------------------------------------------------
+
+    @staticmethod
+    def _user_arg(args: list[str], default: int) -> tuple[int, list[str]]:
+        if "--user" in args:
+            index = args.index("--user")
+            user = int(args[index + 1])
+            return user, args[:index] + args[index + 2 :]
+        return default, args
+
+    def _pm(self, argv: tuple[str, ...]) -> CommandResult:
+        verb = argv[1]
+        user, rest = self._user_arg(list(argv[2:]), self.current_user)
+        if verb == "help":
+            return self._ok(argv, self._pm_help())
+        if verb == "list":
+            return self._pm_list(argv, rest, user)
+        if verb in {"hide", "unhide"}:
+            state = self._state(rest[-1], user)
+            if state is None:
+                return self._err(argv, f"Error: Unknown package: {rest[-1]}")
+            state.hidden = verb == "hide"
+            return self._ok(
+                argv, f"Package {rest[-1]} new hidden state: {str(state.hidden).lower()}\n"
+            )
+        if verb in {"enable", "disable-user", "default-state"}:
+            state = self._state(rest[-1], user)
+            if state is None:
+                return self._err(argv, f"Error: Unknown package: {rest[-1]}")
+            state.enabled = {"enable": 1, "disable-user": 3, "default-state": 0}[verb]
+            words = {1: "enabled", 3: "disabled-user", 0: "default"}
+            return self._ok(argv, f"Package {rest[-1]} new state: {words[state.enabled]}\n")
+        if verb in {"grant", "revoke"}:
+            return self._grant(argv, rest, user, verb == "grant")
+        if verb == "path":
+            package = self.packages.get(rest[-1])
+            state = package.get(user) if package else None
+            if package is None or state is None or not state.installed:
+                return CommandResult(argv, 1, "", "")
+            paths = [f"package:{self._apk_path(package, i)}" for i in range(len(package.apks))]
+            return self._ok(argv, "\n".join(paths) + "\n")
+        if verb.startswith("install") or verb == "uninstall":
+            return self._install(argv, verb, rest, user)
+        return self._err(argv, f"Unknown command: {verb}")
+
+    def _pm_help(self) -> str:
+        lines = ["Package manager (package) commands:", "  help", "    Print this help text.", ""]
+        for name in self.pm_commands:
+            lines += [f"  {name} [--user USER_ID] PACKAGE", "    Does the thing.", ""]
+        return "\n".join(lines) + "\n"
+
+    def _pm_list(self, argv: tuple[str, ...], rest: list[str], user: int) -> CommandResult:
+        if rest[0] == "users":
+            lines = ["Users:"]
+            for item in self.users:
+                running = " running" if item.running else ""
+                lines.append(f"\tUserInfo{{{item.user_id}:{item.name}:{item.flags_hex}}}{running}")
+            return self._ok(argv, "\n".join(lines) + "\n")
+        if rest[0] == "features":
+            features = [
+                "android.hardware.wifi",
+                "android.hardware.location.gps",
+                "android.hardware.type.automotive",
+            ]
+            return self._ok(argv, "".join(f"feature:{name}\n" for name in features))
+        flags = set(rest[1:])
+        lines = []
+        for package in sorted(self.packages.values(), key=lambda item: item.name):
+            state = package.get(user)
+            if state is None:
+                continue
+            if not (state.installed and not state.hidden) and "-u" not in flags:
+                continue
+            if ("-3" in flags and package.system) or ("-s" in flags and not package.system):
+                continue
+            if "-d" in flags and state.enabled not in (2, 3, 4):
+                continue
+            line = f"package:{package.name}"
+            if "--show-versioncode" in flags:
+                line += f" versionCode:{package.version_code}"
+            if "-i" in flags:
+                line += f"  installer={package.installer or 'null'}"
+            if "-U" in flags:
+                line += f" uid:{package.uid}"
+            lines.append(line)
+        return self._ok(argv, "".join(line + "\n" for line in lines))
+
+    def _state(self, package: str, user: int) -> PackageState | None:
+        item = self.packages.get(package)
+        return None if item is None else item.get(user)
+
+    def _grant(
+        self, argv: tuple[str, ...], rest: list[str], user: int, grant: bool
+    ) -> CommandResult:
+        package, permission = rest[0], rest[1]
+        item = self.packages.get(package)
+        state = item.get(user) if item else None
+        if item is None or state is None:
+            return self._err(
+                argv,
+                "Exception occurred while executing 'grant':\n"
+                f"java.lang.IllegalArgumentException: Unknown package: {package}",
+            )
+        if item.permissions and permission not in item.permissions:
+            return self._err(
+                argv,
+                "Exception occurred while executing 'grant':\njava.lang.SecurityException: "
+                f"Package {package} has not requested permission {permission}",
+            )
+        state.granted[permission] = grant
+        return self._ok(argv)
+
+    def _install(
+        self, argv: tuple[str, ...], verb: str, rest: list[str], user: int
+    ) -> CommandResult:
+        if verb == "install-create":
+            total = int(rest[rest.index("-S") + 1]) if "-S" in rest else 0
+            if total > self.data_free_kib * 1024:
+                return self._ok(argv, "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]\n")
+            number = self.next_session
+            self.next_session += 1
+            self.sessions[number] = {"user": user, "total": total, "files": []}
+            return self._ok(argv, f"Success: created install session [{number}]\n")
+        if verb == "install-write":
+            size, session_text, name, remote = rest[1], rest[2], rest[3], rest[4]
+            session = self.sessions.get(int(session_text))
+            data = self.files.get(remote)
+            if session is None or data is None:
+                return self._err(argv, f"Error: unable to open file: {remote}")
+            if len(data) != int(size):
+                return self._ok(argv, "Failure [INSTALL_FAILED_INVALID_APK: size mismatch]\n")
+            files = session["files"]
+            assert isinstance(files, list)
+            files.append((name, data))
+            return self._ok(argv, f"Success: streamed {size} bytes\n")
+        if verb == "install-commit":
+            return self._commit(argv, int(rest[0]))
+        if verb == "install-abandon":
+            self.sessions.pop(int(rest[0]), None)
+            return self._ok(argv, "Success\n")
+        if verb == "install-existing":
+            item = self.packages.get(rest[-1])
+            if item is None:
+                return self._ok(argv, f"Package {rest[-1]} doesn't exist\n")
+            item.users.setdefault(user, PackageState(installed=False)).installed = True
+            return self._ok(argv, f"Package {rest[-1]} installed for user: {user}\n")
+        if verb == "uninstall":
+            state = self._state(rest[-1], user)
+            if state is None or not state.installed:
+                return self._ok(argv, "Failure [DELETE_FAILED_INTERNAL_ERROR]\n")
+            state.installed = False
+            return self._ok(argv, "Success\n")
+        return self._err(argv, f"Unknown command: {verb}")
+
+    def _commit(self, argv: tuple[str, ...], session_id: int) -> CommandResult:
+        session = self.sessions.pop(session_id, None)
+        if session is None:
+            return self._err(argv, f"Error: Unknown session {session_id}")
+        files = session["files"]
+        assert isinstance(files, list)
+        metas = [_apk_meta(data) for _name, data in files]
+        if not files or any(meta is None for meta in metas):
+            return self._ok(argv, "Failure [INSTALL_PARSE_FAILED_NOT_APK]\n")
+        names = {str(meta["package"]) for meta in metas if meta is not None}
+        if len(names) != 1:
+            return self._ok(argv, "Failure [INSTALL_FAILED_INVALID_APK: split mismatch]\n")
+        package = names.pop()
+        base = [meta for meta in metas if meta is not None and meta.get("split") is None]
+        if len(base) != 1:
+            return self._ok(argv, "Failure [INSTALL_FAILED_INVALID_APK: Missing split for base]\n")
+        version = int(str(base[0]["version_code"]))
+        existing = self.packages.get(package)
+        if existing is not None and existing.version_code > version:
+            return self._ok(argv, "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]\n")
+        user = int(str(session["user"]))
+        ordered = [
+            data
+            for (_name, data), meta in zip(files, metas, strict=True)
+            if meta and meta.get("split") is None
+        ]
+        ordered += [
+            data
+            for (_name, data), meta in zip(files, metas, strict=True)
+            if meta and meta.get("split") is not None
+        ]
+        permissions = base[0].get("permissions") or []
+        assert isinstance(permissions, list)
+        if existing is None:
+            existing = self.add_package(
+                package,
+                version_code=version,
+                apks=ordered,
+                permissions=[str(p) for p in permissions],
+            )
+            for other in self.users:
+                existing.users[other.user_id] = PackageState(installed=False)
+        existing.version_code = version
+        existing.apks = ordered
+        existing.installer = "com.android.shell"
+        state = existing.users.setdefault(user, PackageState())
+        state.installed = True
+        state.stopped = True
+        return self._ok(argv, "Success\n")
+
+    # --- am --------------------------------------------------------------------------
+
+    def _am(self, argv: tuple[str, ...]) -> CommandResult:
+        verb = argv[1]
+        if verb == "get-current-user":
+            return self._ok(argv, f"{self.current_user}\n")
+        if verb == "get-config":
+            locales = (self.locale() or "en-US").split(",")
+            tags = ",".join(tag.replace("-", "-r", 1) for tag in locales)
+            return self._ok(
+                argv,
+                "abi: arm64-v8a\n"
+                f"config: mcc0-mnc0-{tags}-ldltr-sw720dp-land-car-notnight-v{self.sdk}\n",
+            )
+        user, rest = self._user_arg(list(argv[2:]), self.current_user)
+        if verb == "force-stop":
+            state = self._state(rest[-1], user)
+            if state is not None:
+                state.stopped = True
+            for shown in self.activities.values():
+                shown[:] = [comp for comp in shown if not comp.startswith(rest[-1] + "/")]
+            return self._ok(argv)
+        if verb == "start":
+            component = rest[rest.index("-n") + 1]
+            display = int(rest[rest.index("--display") + 1]) if "--display" in rest else 0
+            package = component.split("/")[0]
+            state = self._state(package, user)
+            if state is None or not state.installed:
+                return self._ok(
+                    argv, f"Error type 3\nError: Activity class {{{component}}} does not exist.\n"
+                )
+            if display not in {item.display_id for item in self.displays}:
+                return self._ok(argv, f"Error: Display {display} does not exist\n")
+            state.stopped = False
+            self.activities.setdefault(display, []).append(component)
+            return self._ok(
+                argv,
+                f"Starting: Intent {{ cmp={component} }}\nStatus: ok\nActivity: {component}\n"
+                "TotalTime: 310\nWaitTime: 330\nComplete\n",
+            )
+        return self._err(argv, f"Unknown command: {verb}")
+
+    # --- appops ------------------------------------------------------------------------
+
+    def _appops(self, argv: tuple[str, ...]) -> CommandResult:
+        verb = argv[1]
+        user, rest = self._user_arg(list(argv[2:]), self.current_user)
+        state = self._state(rest[0], user)
         if state is None:
-            return CommandResult(argv, 255, "", f"Error: Unknown package: {package}")
-        state.hidden = verb == "hide"
-        return self._ok(argv, f"Package {package} new hidden state: {str(state.hidden).lower()}\n")
+            return self._err(argv, f"Error: Unknown package: {rest[0]}")
+        if verb == "set":
+            state.appops[rest[1]] = rest[2]
+            return self._ok(argv)
+        if verb == "get":
+            mode = state.appops.get(rest[1])
+            if mode is None:
+                return self._ok(argv, "No operations.\n")
+            return self._ok(argv, f"{rest[1]}: {mode}; time=+1m2s ago\n")
+        return self._err(argv, f"Unknown command: {verb}")
+
+    # --- cmd ----------------------------------------------------------------------------
+
+    def _cmd(self, argv: tuple[str, ...]) -> CommandResult:
+        if argv[1] == "-l":
+            return self._ok(argv, "".join(f"{name}\n" for name in self.cmd_services))
+        service = argv[1]
+        if service not in self.cmd_services:
+            return self._err(argv, f"cmd: Can't find service: {service}", 20)
+        rest = argv[2:]
+        if service == "overlay":
+            if rest[0] == "help":
+                extra = "  fabricate --target PACKAGE ...\n" if self.sdk >= 31 else ""
+                return self._ok(
+                    argv, "Overlay manager (overlay) commands:\n  list\n  enable\n" + extra
+                )
+            return self._ok(argv, "android\n[x] com.android.systemui.auto_generated_rro_vendor__\n")
+        if service == "deviceidle":
+            if len(rest) == 1:
+                lines = [
+                    f"{kind},{package},{self._uid(package)}"
+                    for package, kinds in sorted(self.deviceidle.items())
+                    for kind in sorted(kinds)
+                ]
+                return self._ok(argv, "\n".join(lines) + "\n")
+            change = rest[1]
+            package = change[1:]
+            kinds = self.deviceidle.setdefault(package, set())
+            if change.startswith("+"):
+                kinds.add("user")
+                return self._ok(argv, f"Added: {package}\n")
+            kinds.discard("user")
+            if not kinds:
+                self.deviceidle.pop(package)
+            return self._ok(argv, f"Removed: {package}\n")
+        if service == "notification":
+            verb, component, user_text = rest[0], rest[1], rest[2]
+            slot = ("secure", int(user_text), "enabled_notification_listeners")
+            current = [item for item in self.settings.get(slot, "").split(":") if item]
+            if verb == "allow_listener" and component not in current:
+                current.append(component)
+            if verb == "disallow_listener":
+                current = [item for item in current if item != component]
+            if current:
+                self.settings[slot] = ":".join(current)
+            else:
+                self.settings.pop(slot, None)
+            return self._ok(argv)
+        if service == "role":
+            user, remaining = self._user_arg(list(rest[1:]), self.current_user)
+            holders = self.roles.get((user, remaining[-1]), [])
+            return self._ok(argv, "".join(f"{name}\n" for name in holders))
+        if service == "package":
+            return self._ok(
+                argv,
+                "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n"
+                f"{self.launcher}\n",
+            )
+        if service == "wifi":
+            return self._ok(argv, "Wifi is enabled\nWifi is not connected\n")
+        if service == "car_service":
+            return self._vhal(argv, rest)
+        return self._err(argv, f"Unknown command: {' '.join(rest)}")
+
+    def _uid(self, package: str) -> int:
+        item = self.packages.get(package)
+        return item.uid if item else 1000
+
+    def _vhal(self, argv: tuple[str, ...], rest: tuple[str, ...]) -> CommandResult:
+        if rest[0] != "get-property-value":
+            return self._err(argv, f"Unknown command: {rest[0]}")
+        prop = int(rest[1], 0)
+        values: dict[int, str | None] = {
+            0x11100100: self.vin,
+            0x11400400: str(self.gear),
+            0x11200402: "true" if self.parking_brake else "false",
+            0x11400409: str(self.ignition),
+            0x11600207: str(self.speed),
+        }
+        value = values.get(prop)
+        if not self.vhal_readable or value is None:
+            return self._ok(
+                argv,
+                "java.lang.SecurityException: requires android.car.permission.CAR_IDENTIFICATION\n",
+            )
+        if self.sdk <= 30:
+            return self._ok(
+                argv,
+                f"CarPropertyValue{{mPropertyId=0x{prop:x}, mAreaId=0, mStatus=0, "
+                f"mTimestamp=6547054598, mValue={value}}}\n",
+            )
+        if prop == 0x11100100:
+            arrays = (
+                f"floatValues: [], int32Values: [], int64Values: [], bytes: [], string: {value}"
+            )
+        elif prop == 0x11600207:
+            arrays = (
+                f"floatValues: [{value}], int32Values: [], int64Values: [], bytes: [], string: "
+            )
+        elif prop == 0x11200402:
+            flag = int(value == "true")
+            arrays = f"floatValues: [], int32Values: [{flag}], int64Values: [], bytes: [], string: "
+        else:
+            arrays = (
+                f"floatValues: [], int32Values: [{value}], int64Values: [], bytes: [], string: "
+            )
+        return self._ok(
+            argv, f"Property:0x{prop:x}, status: 0, timestamp: 6547054598, zone: 0x0, {arrays}\n"
+        )
+
+    # --- dumpsys -------------------------------------------------------------------------
 
     def _dumpsys(self, argv: tuple[str, ...]) -> CommandResult:
-        package = argv[2]
-        users = self.packages.get(package)
-        if users is None:
-            return self._ok(argv, "Dexopt state:\n  Unable to find package: " + package + "\n")
-        lines = ["Packages:", f"  Package [{package}] (4f2a1c0):", "    userId=10123"]
-        for user, state in sorted(users.items()):
+        service = argv[1]
+        if service == "package":
+            return self._dumpsys_package(argv, argv[2])
+        if service == "display":
+            return self._ok(argv, self._dumpsys_display())
+        if service == "power":
+            return self._ok(
+                argv,
+                "POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mDirty=0x0\n"
+                f"  mWakefulness={self.wakefulness}\n  mWakefulnessChanging=false\n",
+            )
+        if service == "car_service":
+            name = argv[3] if len(argv) > 3 else ""
+            return self._ok(argv, self._car_dump(name))
+        if service == "audio":
+            lines = ["Audio Focus stack entries (last is top of stack):"]
+            lines += [
+                f"  source:android.os.BinderProxy@1 -- pack: {p} -- client: x -- gain: GAIN "
+                "-- flags:  -- loss: none -- uid: 10050"
+                for p in self.focus_owners
+            ]
+            lines += ["", "RecordActivityMonitor dump time: 10:00:00.000"]
+            lines += [
+                f"  session:12 -- source:VOICE_RECOGNITION -- uid:10060 -- pack:{p}"
+                for p in self.recording
+            ]
+            return self._ok(argv, "\n".join(lines) + "\n")
+        if service == "activity":
+            lines = []
+            for display, components in sorted(self.activities.items()):
+                lines.append(f"Display #{display} (activities from top to bottom):")
+                lines += [
+                    f"  * ActivityRecord{{1a2b u{self.current_user} {comp} t12}}"
+                    for comp in components
+                ]
+            return self._ok(argv, "\n".join(lines) + "\n")
+        return self._ok(argv, f"Can't find service: {service}\n")
+
+    def _dumpsys_package(self, argv: tuple[str, ...], name: str) -> CommandResult:
+        if name == "com.android.shell":
+            lines = [
+                "Packages:",
+                "  Package [com.android.shell] (1f2e3d):",
+                "    userId=2000",
+                "    install permissions:",
+            ]
+            lines += [f"      {perm}: granted=true" for perm in sorted(self.shell_permissions)]
+            return self._ok(argv, "\n".join(lines) + "\n")
+        item = self.packages.get(name)
+        if item is None:
+            return self._ok(argv, "Dexopt state:\n  Unable to find package: " + name + "\n")
+        lines = [
+            "Packages:",
+            f"  Package [{name}] (4f2a1c0):",
+            f"    userId={item.uid}",
+            f"    versionCode={item.version_code} minSdk=28 targetSdk={self.sdk}",
+            "    install permissions:",
+            "      android.permission.INTERNET: granted=true",
+        ]
+        for user, state in item.items():
             lines.append(
                 f"    User {user}: ceDataInode=4242 installed={str(state.installed).lower()} "
                 f"hidden={str(state.hidden).lower()} suspended=false distractionFlags=0 "
-                "stopped=false notLaunched=false enabled=0 instant=false virtual=false"
+                f"stopped={str(state.stopped).lower()} notLaunched=false enabled={state.enabled} "
+                "instant=false virtual=false"
             )
+            if state.granted:
+                lines.append("      runtime permissions:")
+                lines += [
+                    f"        {perm}: granted={str(value).lower()}, flags=[ USER_SET ]"
+                    for perm, value in sorted(state.granted.items())
+                ]
         return self._ok(argv, "\n".join(lines) + "\n")
+
+    def _dumpsys_display(self) -> str:
+        lines = [
+            "DISPLAY MANAGER (dumpsys display)",
+            "",
+            f"Logical Displays: size={len(self.displays)}",
+        ]
+        for display in self.displays:
+            flags = "".join(f", {flag}" for flag in display.flags)
+            owner = f", owner {display.owner} (uid 1000)" if display.owner else ""
+            density = f"density {display.density} ({display.dpi} x {display.dpi}) dpi"
+            if self.sdk <= 30:
+                info = (
+                    f'DisplayInfo{{"{display.name}, displayId {display.display_id}", uniqueId '
+                    f'"local:{display.display_id}", app {display.width} x {display.height}, real '
+                    f"{display.width} x {display.height}, "
+                    f"largest app {display.width} x {display.height}, "
+                    f"mode {display.display_id + 1}, {density}, layerStack {display.display_id}, "
+                    f"type {display.kind}, "
+                    f"address {{port={display.display_id}, model=0x0}}, state ON"
+                    f"{owner}{flags}, removeMode 0}}"
+                )
+            else:
+                info = (
+                    f'DisplayInfo{{"{display.name}", displayId {display.display_id}, '
+                    f"displayGroupId 0{flags}, real {display.width} x {display.height}, "
+                    f"largest app {display.width} x {display.height}, rotation 0, state ON, "
+                    f"committedState ON, type {display.kind}, "
+                    f'uniqueId "local:{display.display_id}", '
+                    f"app {display.width} x {display.height}, "
+                    f"{density}, layerStack {display.display_id}{owner}, removeMode 0}}"
+                )
+            lines += [
+                f"  Display {display.display_id}:",
+                f"    mDisplayId={display.display_id}",
+                f"    mBaseDisplayInfo={info}",
+            ]
+        return "\n".join(lines) + "\n"
+
+    def _car_dump(self, name: str) -> str:
+        if name == "CarPowerManagementService":
+            return (
+                "*PowerManagementService*\n"
+                f"mCurrentState:CpmsState canPostpone=false, carPowerStateListenerState=6, "
+                f"mCanSleep=false, {self.cpms_state}\n"
+                "mShutdownStartTime: 0\n"
+            )
+        if name == "CarOccupantZoneService":
+            displays = "".join(
+                f"{{displayId={display} displayType={kind}}}"
+                for display, kind in sorted(self.zones.items())
+            )
+            return (
+                "*OccupantZoneService*\n**mOccupantsConfig**\n"
+                " zoneId=0 info:OccupantZoneInfo{zoneId=0 type=0 seat=1}\n"
+                "**mActiveOccupantConfigs**\n"
+                f" zoneId=0 config:{{userId={self.current_user} displays:{displays} "
+                "audioZoneId=0}\n"
+            )
+        if name == "InstrumentClusterService":
+            return "**InstrumentClusterService**\nrenderer service: null\n"
+        return f"*{name}*\n"
+
+
+_WRITE_PM = frozenset(
+    {
+        "hide",
+        "unhide",
+        "enable",
+        "disable-user",
+        "default-state",
+        "grant",
+        "revoke",
+        "install",
+        "install-create",
+        "install-write",
+        "install-commit",
+        "install-abandon",
+        "install-existing",
+        "uninstall",
+    }
+)
+
+
+def _is_write(command: tuple[str, ...]) -> bool:
+    head = command[0]
+    if head == "pm":
+        return command[1] in _WRITE_PM
+    if head == "settings":
+        return "put" in command or "delete" in command
+    if head in {"svc", "mkdir", "rm", "push", "reboot"}:
+        return True
+    if head == "appops":
+        return command[1] == "set"
+    if head == "am":
+        return command[1] in {"start", "force-stop"}
+    if head == "cmd" and len(command) > 3 and command[1] == "deviceidle":
+        return True
+    return head == "cmd" and command[1] == "notification"
