@@ -268,6 +268,14 @@ class VehicleRegistry:
             updated = self._require_vehicle(conn, vehicle_key)
         return updated
 
+    def bind_device_serial(self, vehicle_key: str, serial: str) -> Vehicle:
+        """Первая привязка головного устройства к машине. Уже привязанное не меняется."""
+        with self._tx() as conn:
+            vehicle = self._require_vehicle(conn, vehicle_key)
+            self._bind_serial(conn, vehicle, serial)
+            updated = self._require_vehicle(conn, vehicle_key)
+        return updated
+
     def rebind_device_serial(self, vehicle_key: str, new_serial: str, reason: str) -> Vehicle:
         """Замена головного устройства по гарантии: серийный номер меняется с записью причины."""
         with self._tx() as conn:

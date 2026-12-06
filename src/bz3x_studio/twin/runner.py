@@ -111,10 +111,14 @@ class AdbRunner:
             if head in FORBIDDEN_SHELL_HEADS:
                 raise TwinCommandError(f"команда {head} запрещена для канала программы")
 
-    def run(self, args: Sequence[str], *, timeout: float = 60, check: bool = True) -> str:
+    def execute(self, args: Sequence[str], *, timeout: float = 60) -> CommandResult:
+        """Команда adb с кодом возврата и stderr. Запреты канала проверяются всегда."""
         self._guard(args)
         argv = [str(self._adb), "-P", str(self._port), "-s", self._serial, *args]
-        result = self._execute(argv, timeout)
+        return self._execute(argv, timeout)
+
+    def run(self, args: Sequence[str], *, timeout: float = 60, check: bool = True) -> str:
+        result = self.execute(args, timeout=timeout)
         if check and result.returncode != 0:
             output = (result.stderr or result.stdout).strip()
             raise TwinCommandError(f"{' '.join(args)}: код {result.returncode}: {output}")

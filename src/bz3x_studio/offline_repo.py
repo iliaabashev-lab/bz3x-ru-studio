@@ -136,6 +136,15 @@ class VerificationReport:
         return not (self.missing or self.mismatched or self.unexpected)
 
 
+# Служебные файлы, которые ОС кладёт сама: Finder (.DS_Store), macOS на флешках
+# exFAT/FAT (._имя), Проводник (Thumbs.db, desktop.ini). Архивами они не являются.
+_OS_LITTER = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
+
+
+def is_os_litter(name: str) -> bool:
+    return name in _OS_LITTER or name.startswith("._")
+
+
 def verify_repository(
     repo_root: Path, manifest: OfflineManifest, *, only_kinds: set[AssetKind] | None = None
 ) -> VerificationReport:
@@ -165,6 +174,8 @@ def verify_repository(
             if not file_path.is_file():
                 continue
             relative = file_path.relative_to(repo_root).as_posix()
+            if is_os_litter(file_path.name):
+                continue
             if relative != MANIFEST_NAME and relative not in listed:
                 unexpected.append(relative)
     return VerificationReport(

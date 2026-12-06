@@ -49,7 +49,9 @@ jobs:
           df -h /
           echo "BZ3X_TWIN_HOME=$RUNNER_TEMP/bz3x-twin" >> "$GITHUB_ENV"
           echo "BZ3X_STUDIO_HOME=$RUNNER_TEMP/bz3x-data" >> "$GITHUB_ENV"
-          echo "ADB_PORT=$(sed -n 's/^adb_server_port = //p' src/bz3x_studio/twin/profiles/$PROFILE.toml)" >> "$GITHUB_ENV"
+          toml="src/bz3x_studio/twin/profiles/$PROFILE.toml"
+          echo "ADB_PORT=$(sed -n 's/^adb_server_port = //p' "$toml")" >> "$GITHUB_ENV"
+          echo "SERIAL=emulator-$(sed -n 's/^console_port = //p' "$toml")" >> "$GITHUB_ENV"
 
       - uses: astral-sh/setup-uv@v7
         with:
@@ -83,6 +85,18 @@ jobs:
           uv run --no-sync bz3x-studio twin parity --profile "$PROFILE"
           --json "$BZ3X_STUDIO_HOME/logs/parity-$PROFILE.json"
 
+      - name: Кнопка 2 без машины (эмулятор не принимается за машину)
+        run: |
+          uv run --no-sync bz3x-studio registry add-vehicle --vin LTWNA0009S0000001 --model "Twin AAOS" --year 2025
+          if uv run --no-sync bz3x-studio car check --adb-port "$ADB_PORT" --wait 15; then
+            echo "Ожидалась ошибка «Машина не видна»"; exit 1
+          fi
+
+      - name: Кнопка 2 на двойнике (Фаза 0, только чтение)
+        run: >
+          uv run --no-sync bz3x-studio car check --allow-emulator --serial "$SERIAL"
+          --adb-port "$ADB_PORT" --wait 120
+
       - name: Журнал Android (logcat)
         if: always()
         run: |
@@ -102,5 +116,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: parity-${{ matrix.profile }}
-          path: ${{ runner.temp }}/bz3x-data/logs/
+          path: |
+            ${{ runner.temp }}/bz3x-data/logs/
+            ${{ runner.temp }}/bz3x-data/vehicles/
           if-no-files-found: warn

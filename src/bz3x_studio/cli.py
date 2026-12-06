@@ -11,9 +11,23 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 
 from bz3x_studio import __version__
+from bz3x_studio.car.connect import CAR_ADB_PORT, CarConnectError, CarLink
+from bz3x_studio.car.survey import (
+    ProbeOutput,
+    SurveyFacts,
+    Verdict,
+    analyze,
+    render_report,
+    run_probes,
+    save_raw,
+    verdicts,
+    vin_verdict,
+    write_survey,
+)
 from bz3x_studio.contracts.schema_export import export_schemas, stale_schemas
 from bz3x_studio.contracts.vehicle_profile import VehicleProfile
 from bz3x_studio.identity import (
@@ -32,7 +46,14 @@ from bz3x_studio.offline_repo import (
     verify_repository,
 )
 from bz3x_studio.paths import DataLayout, UnsafePathError
-from bz3x_studio.registry import RegistryError, VehicleRegistry
+from bz3x_studio.registry import (
+    FirmwareDowngradeDetected,
+    RegistryError,
+    Vehicle,
+    VehicleIdentityMismatch,
+    VehicleRegistry,
+)
+from bz3x_studio.setup_bundle import run_setup
 from bz3x_studio.twin import blackhole
 from bz3x_studio.twin.catalog import host_platform, image_abi_for_host, load_catalog
 from bz3x_studio.twin.faults import (
@@ -47,7 +68,13 @@ from bz3x_studio.twin.host import run_doctor
 from bz3x_studio.twin.parity import evaluate
 from bz3x_studio.twin.profile import TwinProfile, load_twin_profile
 from bz3x_studio.twin.render import adb_binary, emulator_argv, twin_environment, write_avd
-from bz3x_studio.twin.runner import AdbRunner, TwinCommandError, collect_parity_facts, provision
+from bz3x_studio.twin.runner import (
+    AdbRunner,
+    TwinCommandError,
+    collect_parity_facts,
+    provision,
+    remote_command,
+)
 from bz3x_studio.twin.sdk import SdkInstallError, install_package
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
@@ -368,6 +395,161 @@ def _apply_fault(
     return 0
 
 
+# --- кнопка 1: подготовка ноутбука ------------------------------------------------
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    layout = _layout()
+    twin = None if args.twin == "auto" else args.twin == "yes"
+    steps = run_setup(
+        Path(args.bundle).resolve(),
+        layout=layout,
+        twin_home=_twin_home(layout),
+        manifest_path=Path(args.manifest),
+        twin=twin,
+        notify=_print,
+    )
+    _print()
+    width = max(len(step.level) for step in steps)
+    for step in steps:
+        _print(f"{step.level:<{width}}  {step.text}")
+    _print()
+    if any(step.level == "ОШИБКА" for step in steps):
+        _print("Подготовка НЕ закончена: исправьте пункт «ОШИБКА» и нажмите кнопку 1 ещё раз.")
+        return 1
+    _print("ГОТОВО. Ноутбук подготовлен. У машины нажмите кнопку 2.")
+    return 0
+
+
+# --- кнопка 2: машина, Фаза 0 (только чтение) --------------------------------------
+
+
+def _pick_vehicle(registry: VehicleRegistry, vin: str | None) -> Vehicle:
+    if vin:
+        vehicle = registry.get_vehicle(vehicle_key_for_vin(normalize_vin(vin)))
+        if vehicle is None:
+            raise CliError(f"VIN {vin} нет в реестре. Добавьте машину: registry add-vehicle.")
+        return vehicle
+    vehicles = registry.list_vehicles()
+    if not vehicles:
+        raise CliError("Реестр пуст. Нажмите кнопку 1: она принимает реестр из папки переноса.")
+    if len(vehicles) == 1:
+        return vehicles[0]
+    if not sys.stdin.isatty():
+        raise CliError("В реестре несколько машин: укажите --vin.")
+    for number, vehicle in enumerate(vehicles, start=1):
+        _print(f"  {number}. {vehicle.model_name} {vehicle.model_year or ''}  VIN {vehicle.vin}")
+    answer = input("Номер машины: ").strip()
+    if not answer.isdigit() or not 1 <= int(answer) <= len(vehicles):
+        raise CliError(f"Нужен номер от 1 до {len(vehicles)}.")
+    return vehicles[int(answer) - 1]
+
+
+def _probe(runner: AdbRunner, command: tuple[str, ...]) -> ProbeOutput:
+    text = remote_command(command)
+    try:
+        result = runner.execute(["shell", text], timeout=90)
+    except subprocess.TimeoutExpired:
+        return ProbeOutput(command[0], text, -1, "", "нет ответа за 90 с")
+    return ProbeOutput(command[0], text, result.returncode, result.stdout, result.stderr)
+
+
+def _record_in_registry(vehicle: Vehicle, facts: SurveyFacts, *, emulator: bool) -> list[Verdict]:
+    if emulator:
+        return [Verdict("OK", "Это двойник: в реестр клиента ничего не записано.")]
+    items: list[Verdict] = []
+    with _open_registry() as registry:
+        if facts.serialno:
+            try:
+                registry.bind_device_serial(vehicle.vehicle_key, facts.serialno)
+            except VehicleIdentityMismatch as exc:
+                return [Verdict("СТОП", str(exc))]
+            items.append(Verdict("OK", "Головное устройство записано за этой машиной."))
+        else:
+            items.append(Verdict("ВНИМАНИЕ", "Серийный номер головного устройства не прочитан."))
+        if facts.build is not None:
+            try:
+                registry.record_build(vehicle.vehicle_key, facts.build)
+            except FirmwareDowngradeDetected as exc:
+                items.append(Verdict("СТОП", str(exc)))
+            else:
+                items.append(Verdict("OK", "Версия ПО записана в реестр."))
+    return items
+
+
+def _open_file(path: Path) -> None:
+    """Открывает отчёт в программе по умолчанию; не получилось, значит путь уже напечатан."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(path)  # type: ignore[attr-defined,unused-ignore]  # noqa: S606
+        else:
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            subprocess.Popen([opener, str(path)])  # noqa: S603
+    except OSError:
+        return
+
+
+def cmd_car(args: argparse.Namespace) -> int:
+    layout = _layout()
+    adb = adb_binary(_twin_home(layout) / "sdk")
+    if not adb.is_file():
+        raise CliError("Нет adb. Сначала нажмите кнопку 1 (подготовка ноутбука).")
+    with _open_registry() as registry:
+        vehicle = _pick_vehicle(registry, args.vin)
+    _print(
+        f"Машина по документам: {vehicle.model_name} {vehicle.model_year or ''}, VIN {vehicle.vin}"
+    )
+    link = CarLink(adb, port=args.adb_port, notify=_print)
+    link.start()
+    try:
+        serial = args.serial
+        if args.address:
+            serial = link.connect(args.address)
+        _print("Ищу машину ...")
+        serial = link.wait_for_car(
+            serial=serial, allow_emulator=args.allow_emulator, timeout_s=args.wait
+        )
+        runner = AdbRunner(adb, server_port=args.adb_port, serial=serial, harness=False)
+        _print(f"Машина на связи ({serial}). Читаю данные, в машине ничего не меняется ...")
+        outputs = run_probes(lambda command: _probe(runner, command))
+    finally:
+        link.stop()
+    if not outputs["getprop"].ok:
+        raise CarConnectError(
+            "Связь с машиной пропала во время чтения: "
+            + (outputs["getprop"].stderr.strip() or "нет ответа")
+            + ". Проверьте кабель и нажмите кнопку 2 ещё раз."
+        )
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%SZ")
+    directory = layout.vehicle_dir(vehicle.vehicle_key) / "phase0" / stamp
+    save_raw(outputs, directory)
+    facts = analyze(outputs)
+    emulator = serial.startswith("emulator-")
+    vin_item = vin_verdict(facts.vhal_vin, vehicle.vin, emulator=emulator)
+    registry_items = (
+        [] if vin_item.level == "СТОП" else _record_in_registry(vehicle, facts, emulator=emulator)
+    )
+    items = verdicts(facts, vin_item=vin_item, registry_items=registry_items)
+    model = f"{vehicle.model_name} {vehicle.model_year or ''}".strip()
+    report_text = render_report(
+        model=model,
+        registry_vin=vehicle.vin,
+        serial=serial,
+        items=items,
+        directory=directory,
+        stamp=stamp,
+    )
+    report = write_survey(
+        directory, facts=facts, items=items, report_text=report_text, registry_vin=vehicle.vin
+    )
+    _print()
+    _print(report_text)
+    _print(f"Отчёт сохранён: {report}")
+    if args.open:
+        _open_file(report)
+    return 2 if any(item.level == "СТОП" for item in items) else 0
+
+
 # --- разбор аргументов ---------------------------------------------------------
 
 
@@ -418,6 +600,31 @@ def build_parser() -> argparse.ArgumentParser:
         item.add_argument("--manifest", default=str(_project_path("offline_repo", "manifest.json")))
         item.add_argument("--repo")
     offline.set_defaults(handler=cmd_offline)
+
+    setup = sub.add_parser("setup", help="кнопка 1: подготовить ноутбук из папки переноса")
+    setup.add_argument("--bundle", required=True, help="папка переноса (где offline_repo)")
+    setup.add_argument(
+        "--twin",
+        choices=["auto", "yes", "no"],
+        default="auto",
+        help="ставить двойника: auto решает по памяти и месту",
+    )
+    setup.add_argument("--manifest", default=str(_project_path("offline_repo", "manifest.json")))
+    setup.set_defaults(handler=cmd_setup)
+
+    car = sub.add_parser("car", help="машина: Фаза 0, только чтение")
+    car_sub = car.add_subparsers(dest="action", required=True)
+    check = car_sub.add_parser("check", help="кнопка 2: проверить машину и сохранить отчёт")
+    check.add_argument("--vin", help="если в реестре несколько машин")
+    check.add_argument("--address", help="IP машины для отладки по Wi-Fi, например 192.168.1.50")
+    check.add_argument("--serial", help="serial устройства adb, если подключено несколько")
+    check.add_argument("--adb-port", type=int, default=CAR_ADB_PORT)
+    check.add_argument("--wait", type=float, default=180, help="сколько секунд ждать машину")
+    check.add_argument(
+        "--allow-emulator", action="store_true", help="проверка на двойнике вместо машины"
+    )
+    check.add_argument("--open", action="store_true", help="открыть отчёт после проверки")
+    car.set_defaults(handler=cmd_car)
 
     twin = sub.add_parser("twin", help="цифровой двойник AAOS")
     twin_sub = twin.add_subparsers(dest="action", required=True)
@@ -474,6 +681,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         InvalidVinError,
         SdkInstallError,
         TwinCommandError,
+        CarConnectError,
         LookupError,
         FileNotFoundError,
         ValueError,
