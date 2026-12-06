@@ -13,9 +13,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bz3x_studio.contracts.vehicle_profile import LAPTOP_MIN_FREE_BYTES
+from bz3x_studio.identity import mask_vin
 from bz3x_studio.offline_repo import load_manifest, verify_repository
 from bz3x_studio.paths import DataLayout
-from bz3x_studio.registry import VehicleRegistry
+from bz3x_studio.registry import RegistryError, VehicleRegistry
 from bz3x_studio.twin.catalog import host_platform, image_abi_for_host, load_catalog
 from bz3x_studio.twin.host import HOST_RESERVE_BYTES, run_doctor, total_memory_bytes
 from bz3x_studio.twin.profile import load_twin_profile
@@ -29,7 +30,7 @@ TWIN_DISK_BYTES = 14 * 1024**3
 
 @dataclass(frozen=True, slots=True)
 class SetupStep:
-    level: str  # OK, ПРОПУЩЕНО, ОШИБКА
+    level: str  # OK, ВНИМАНИЕ, ПРОПУЩЕНО, ОШИБКА
     text: str
 
 
@@ -63,6 +64,41 @@ def twin_fits(twin_home: Path) -> tuple[bool, str]:
     if free < need_disk:
         return False, f"свободно {_gib(free)}, а двойнику нужно {_gib(need_disk)}"
     return True, ""
+
+
+def _take_registry(layout: DataLayout, source: Path | None) -> list[SetupStep]:
+    """Первый раз реестр копируется целиком, потом из выгрузки дописываются новые машины."""
+    if not layout.registry_db.exists():
+        if source is None:
+            return [SetupStep("ПРОПУЩЕНО", "В папке нет выгрузки реестра registry-*.sqlite3.")]
+        with VehicleRegistry.import_copy(source, layout.registry_db) as registry:
+            count = len(registry.list_vehicles())
+        return [SetupStep("OK", f"Реестр принят из {source.name}, автомобилей: {count}.")]
+    with VehicleRegistry.open(layout.registry_db) as registry:
+        merged = registry.merge_from(source) if source is not None else None
+        count = len(registry.list_vehicles())
+    if merged is None or source is None:
+        return [SetupStep("OK", f"Реестр уже на ноутбуке, автомобилей: {count}.")]
+    news = []
+    if merged.added:
+        news.append(f"новых машин {len(merged.added)}")
+    if merged.filled:
+        news.append(f"дополнены данные у {len(merged.filled)}")
+    if news:
+        text = f"Реестр на ноутбуке дополнен из {source.name}: {', '.join(news)}; всего {count}."
+    else:
+        text = f"Реестр уже на ноутбуке, новых машин в {source.name} нет; всего {count}."
+    steps = [SetupStep("OK", text)]
+    if merged.conflicts:
+        masks = ", ".join(mask_vin(vin) for vin in merged.conflicts)
+        steps.append(
+            SetupStep(
+                "ВНИМАНИЕ",
+                f"У машин {masks} данные в выгрузке и на ноутбуке расходятся. "
+                "Оставлены данные ноутбука, разработчик сверит.",
+            )
+        )
+    return steps
 
 
 def run_setup(
@@ -105,16 +141,10 @@ def run_setup(
     steps.append(SetupStep("OK", f"Архивы целы: {report.checked} файлов совпали с манифестом."))
 
     source = bundle_registry(bundle)
-    if layout.registry_db.exists():
-        with VehicleRegistry.open(layout.registry_db) as registry:
-            count = len(registry.list_vehicles())
-        steps.append(SetupStep("OK", f"Реестр уже на ноутбуке, автомобилей: {count}."))
-    elif source is None:
-        steps.append(SetupStep("ПРОПУЩЕНО", "В папке нет выгрузки реестра registry-*.sqlite3."))
-    else:
-        with VehicleRegistry.import_copy(source, layout.registry_db) as registry:
-            count = len(registry.list_vehicles())
-        steps.append(SetupStep("OK", f"Реестр принят из {source.name}, автомобилей: {count}."))
+    try:
+        steps.extend(_take_registry(layout, source))
+    except RegistryError as exc:
+        steps.append(SetupStep("ОШИБКА", f"Реестр машин не принят: {exc}"))
 
     host = host_platform()
     catalog = load_catalog()

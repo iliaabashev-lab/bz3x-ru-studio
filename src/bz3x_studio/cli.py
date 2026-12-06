@@ -164,6 +164,17 @@ def cmd_registry(args: argparse.Namespace) -> int:
         with VehicleRegistry.import_copy(Path(args.file), target) as registry:
             _print(f"Реестр принят: {target}, автомобилей {len(registry.list_vehicles())}.")
         return 0
+    if args.action == "merge":
+        with _open_registry() as registry:
+            merged = registry.merge_from(Path(args.file))
+            total = len(registry.list_vehicles())
+        _print(
+            f"Новых машин: {len(merged.added)}, дополнены данные: {len(merged.filled)}, "
+            f"записей прошивок: {merged.builds_added}. Всего машин: {total}."
+        )
+        for vin in merged.conflicts:
+            _print(f"Расходятся данные машины {mask_vin(vin)}: оставлены данные этого ноутбука.")
+        return 0
     with _open_registry() as registry:
         if args.action == "add-vehicle":
             vehicle = registry.register_vehicle(
@@ -209,7 +220,10 @@ def cmd_registry(args: argparse.Namespace) -> int:
             return 0
         if args.action == "export":
             path = registry.export_copy(Path(args.file))
-            _print(f"Реестр выгружен в {path}. На другом ноутбуке: registry import {path.name}")
+            _print(
+                f"Реестр выгружен в {path}. На другом ноутбуке его примет кнопка 1 "
+                f"(или registry import {path.name} в первый раз, registry merge {path.name} потом)."
+            )
             return 0
     raise CliError(f"неизвестное действие {args.action}")
 
@@ -612,6 +626,8 @@ def build_parser() -> argparse.ArgumentParser:
     history.add_argument("vehicle_key")
     for name in ("export", "import"):
         reg_sub.add_parser(name).add_argument("file")
+    merge = reg_sub.add_parser("merge", help="дописать новые машины из выгрузки другого ноутбука")
+    merge.add_argument("file")
     registry.set_defaults(handler=cmd_registry)
 
     offline = sub.add_parser("offline", help="оффлайн-репозиторий")

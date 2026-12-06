@@ -13,6 +13,7 @@ from bz3x_studio.registry import (
     BackupVehicleMismatch,
     FactoryOriginalExists,
     FirmwareDowngradeDetected,
+    MergeReport,
     RegistryError,
     VehicleIdentityMismatch,
     VehicleRegistry,
@@ -247,3 +248,63 @@ def test_transfer_copy_leaves_no_sqlite_side_files(tmp_path: Path) -> None:
     with VehicleRegistry.import_copy(exported, target) as imported:
         assert len(imported.list_vehicles()) == 1
     assert [path.name for path in exported.parent.iterdir()] == [exported.name]
+
+
+def test_merge_adds_new_cars_and_keeps_laptop_history(tmp_path: Path) -> None:
+    """Повторный перенос: новая машина с ПК дописывается, история ноутбука не теряется."""
+    pc = tmp_path / "pc" / "registry.sqlite3"
+    with VehicleRegistry.open(pc) as registry:
+        registry.register_vehicle(VIN_A, model_name="Toyota bZ3X")
+        first = registry.export_copy(tmp_path / "usb" / "registry-1.sqlite3")
+    laptop = tmp_path / "laptop" / "registry.sqlite3"
+    VehicleRegistry.import_copy(first, laptop).close()
+    key_a = vehicle_key_for_vin(VIN_A)
+    with VehicleRegistry.open(laptop) as registry:
+        registry.bind_device_serial(key_a, "HU-A")
+        registry.record_build(key_a, _newer_profile().build)
+
+    with VehicleRegistry.open(pc) as registry:
+        registry.update_vehicle_details(key_a, owner_name="Иванов И. И.", color="белый")
+        registry.register_vehicle(VIN_B, model_name="Toyota bZ3X", model_year=2025)
+        registry.record_build(vehicle_key_for_vin(VIN_B), make_profile().build)
+        second = registry.export_copy(tmp_path / "usb" / "registry-2.sqlite3")
+
+    with VehicleRegistry.open(laptop) as registry:
+        report = registry.merge_from(second)
+        assert report.added == (VIN_B,)
+        assert report.filled == (VIN_A,)
+        assert report.conflicts == ()
+        assert report.builds_added == 1
+        car_a = registry.get_vehicle(key_a)
+        assert car_a is not None
+        assert car_a.device_serial == "HU-A"
+        assert car_a.owner_name == "Иванов И. И."
+        assert len(registry.list_vehicles()) == 2
+        again = registry.merge_from(second)
+        assert again == MergeReport((), (), (), 0)
+    assert [path.name for path in second.parent.iterdir()] == ["registry-1.sqlite3", second.name]
+
+
+def test_merge_reports_conflicts_and_keeps_laptop_data(tmp_path: Path) -> None:
+    pc = tmp_path / "pc" / "registry.sqlite3"
+    with VehicleRegistry.open(pc) as registry:
+        registry.register_vehicle(VIN_A, model_name="Toyota bZ3X", owner_name="Петров")
+        export = registry.export_copy(tmp_path / "usb" / "registry.sqlite3")
+    with VehicleRegistry.open(tmp_path / "laptop" / "registry.sqlite3") as registry:
+        registry.register_vehicle(VIN_A, model_name="Toyota bZ3X", owner_name="Сидоров")
+        report = registry.merge_from(export)
+        assert report.conflicts == (VIN_A,)
+        assert report.filled == ()
+        car = registry.get_vehicle(vehicle_key_for_vin(VIN_A))
+        assert car is not None
+        assert car.owner_name == "Сидоров"
+
+
+def test_merge_rejects_damaged_file(tmp_path: Path) -> None:
+    junk = tmp_path / "registry-broken.sqlite3"
+    junk.write_bytes(b"not a database" * 100)
+    with (
+        VehicleRegistry.open(tmp_path / "laptop" / "registry.sqlite3") as registry,
+        pytest.raises(RegistryError, match="не читается"),
+    ):
+        registry.merge_from(junk)

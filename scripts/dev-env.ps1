@@ -29,7 +29,7 @@ try {
         # Кнопке 1 инструменты разработчика (pytest, mypy, ruff) не нужны. Кэш uv и
         # окружение бывают на разных дисках: копирование вместо жёстких ссылок.
         $env:UV_LINK_MODE = "copy"
-        uv sync --locked --no-dev -q
+        uv sync --locked --no-dev
     } else {
         uv sync --locked
     }

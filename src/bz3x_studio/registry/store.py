@@ -118,8 +118,37 @@ class Backup:
     created_at: str
 
 
+@dataclass(frozen=True, slots=True)
+class MergeReport:
+    """Итог слияния выгрузки с реестром этого ноутбука: списки VIN."""
+
+    added: tuple[str, ...]
+    filled: tuple[str, ...]
+    conflicts: tuple[str, ...]
+    builds_added: int
+
+
 def _now() -> str:
     return utc_now().isoformat(timespec="milliseconds")
+
+
+def _open_snapshot(source: Path) -> sqlite3.Connection:
+    """Выгрузка реестра только на чтение, после проверки целостности."""
+    if not source.is_file():
+        raise RegistryError(f"Файл {source} не найден.")
+    # Путь в URI экранируется: на флешке он может содержать пробелы, # или %.
+    # immutable=1: только чтение без блокировок и без служебных -wal/-shm рядом с файлом.
+    quoted = urllib.parse.quote(source.resolve().as_posix(), safe="/:")
+    connection = sqlite3.connect(f"file:{quoted}?mode=ro&immutable=1", uri=True)
+    try:
+        check = connection.execute("PRAGMA integrity_check").fetchone()[0]
+    except sqlite3.DatabaseError as exc:
+        connection.close()
+        raise RegistryError(f"Файл {source.name} не читается как реестр: {exc}") from exc
+    if check != "ok":
+        connection.close()
+        raise RegistryError(f"Файл реестра повреждён: {check}")
+    return connection
 
 
 class VehicleRegistry:
@@ -495,17 +524,8 @@ class VehicleRegistry:
                 f"Реестр {destination} уже существует. Импорт поверх запрещён, чтобы не потерять "
                 "историю визитов."
             )
-        if not source.is_file():
-            raise RegistryError(f"Файл {source} не найден.")
-        # Путь в URI экранируется: на флешке он может содержать пробелы, # или %.
-        # immutable=1: только чтение без блокировок и без служебных -wal/-shm рядом с файлом.
-        quoted = urllib.parse.quote(source.resolve().as_posix(), safe="/:")
-        uri = f"file:{quoted}?mode=ro&immutable=1"
-        source_conn = sqlite3.connect(uri, uri=True)
+        source_conn = _open_snapshot(source)
         try:
-            check = source_conn.execute("PRAGMA integrity_check").fetchone()[0]
-            if check != "ok":
-                raise RegistryError(f"Файл реестра повреждён: {check}")
             destination.parent.mkdir(parents=True, exist_ok=True)
             target = sqlite3.connect(destination)
             try:
@@ -515,6 +535,116 @@ class VehicleRegistry:
         finally:
             source_conn.close()
         return cls.open(destination)
+
+    def merge_from(self, source: Path) -> MergeReport:
+        """Дописывает из выгрузки другого компьютера то, чего на этом ноутбуке нет.
+
+        Новые машины добавляются, у известных заполняются пустые поля, история прошивок
+        дописывается. Здешние данные не перезаписываются: если поле заполнено по-разному,
+        VIN попадает в conflicts. Визиты и бэкапы не переносятся: их архивы лежат на том
+        компьютере, где они сделаны. Повторное слияние той же выгрузки ничего не меняет.
+        """
+        snapshot = _open_snapshot(source)
+        try:
+            snapshot.row_factory = sqlite3.Row
+            version = int(snapshot.execute("PRAGMA user_version").fetchone()[0])
+            if version != self.schema_version():
+                raise RegistryError(
+                    f"Выгрузка {source.name} сделана другой версией программы (схема {version}, "
+                    f"здесь {self.schema_version()}). Обновите программу на обоих компьютерах."
+                )
+            incoming = [
+                Vehicle(**dict(row))
+                for row in snapshot.execute("SELECT * FROM vehicles ORDER BY created_at")
+            ]
+            builds = [
+                FirmwareBuild(**dict(row))
+                for row in snapshot.execute("SELECT * FROM firmware_builds ORDER BY build_row_id")
+            ]
+        finally:
+            snapshot.close()
+
+        added: list[str] = []
+        filled: list[str] = []
+        conflicts: list[str] = []
+        builds_added = 0
+        with self._tx() as conn:
+            for theirs in incoming:
+                ours = self._vehicle_row(conn, theirs.vehicle_key)
+                if ours is None:
+                    serial = theirs.device_serial
+                    if serial is not None and self._serial_taken(conn, serial, theirs.vehicle_key):
+                        serial = None
+                        conflicts.append(theirs.vin)
+                    conn.execute(
+                        "INSERT INTO vehicles (vehicle_key, vin, device_serial, model_name,"
+                        " model_year, color, owner_name, created_at, updated_at)"
+                        " VALUES (?,?,?,?,?,?,?,?,?)",
+                        (
+                            theirs.vehicle_key,
+                            theirs.vin,
+                            serial,
+                            theirs.model_name,
+                            theirs.model_year,
+                            theirs.color,
+                            theirs.owner_name,
+                            theirs.created_at,
+                            theirs.updated_at,
+                        ),
+                    )
+                    added.append(theirs.vin)
+                    continue
+                fill: dict[str, str | int] = {}
+                differs = False
+                for name in ("model_name", "model_year", "color", "owner_name", "device_serial"):
+                    value, current = getattr(theirs, name), getattr(ours, name)
+                    if value is None or value == current:
+                        continue
+                    if current is None:
+                        fill[name] = value
+                    else:
+                        differs = True
+                new_serial = fill.get("device_serial")
+                if isinstance(new_serial, str) and self._serial_taken(
+                    conn, new_serial, ours.vehicle_key
+                ):
+                    del fill["device_serial"]
+                    differs = True
+                if fill:
+                    conn.execute(
+                        "UPDATE vehicles SET model_year = COALESCE(model_year, ?),"
+                        " color = COALESCE(color, ?), owner_name = COALESCE(owner_name, ?),"
+                        " device_serial = COALESCE(device_serial, ?), updated_at = ?"
+                        " WHERE vehicle_key = ?",
+                        (
+                            fill.get("model_year"),
+                            fill.get("color"),
+                            fill.get("owner_name"),
+                            fill.get("device_serial"),
+                            _now(),
+                            ours.vehicle_key,
+                        ),
+                    )
+                    filled.append(ours.vin)
+                if differs:
+                    conflicts.append(ours.vin)
+            for build in builds:
+                cursor = conn.execute(
+                    "INSERT OR IGNORE INTO firmware_builds (vehicle_key, fingerprint,"
+                    " build_date_utc, display_id, oem_branch, sdk_int, first_seen_at)"
+                    " VALUES (?,?,?,?,?,?,?)",
+                    (
+                        build.vehicle_key,
+                        build.fingerprint,
+                        build.build_date_utc,
+                        build.display_id,
+                        build.oem_branch,
+                        build.sdk_int,
+                        build.first_seen_at,
+                    ),
+                )
+                builds_added += cursor.rowcount
+        return MergeReport(tuple(added), tuple(filled), tuple(conflicts), builds_added)
 
     # --- внутреннее ----------------------------------------------------------------
 
@@ -578,12 +708,16 @@ class VehicleRegistry:
         return vehicle
 
     @staticmethod
-    def _assert_serial_free(conn: sqlite3.Connection, serial: str, vehicle_key: str) -> None:
+    def _serial_taken(conn: sqlite3.Connection, serial: str, vehicle_key: str) -> bool:
         row = conn.execute(
-            "SELECT vehicle_key FROM vehicles WHERE device_serial = ? AND vehicle_key <> ?",
+            "SELECT 1 FROM vehicles WHERE device_serial = ? AND vehicle_key <> ?",
             (serial, vehicle_key),
         ).fetchone()
-        if row is not None:
+        return row is not None
+
+    @classmethod
+    def _assert_serial_free(cls, conn: sqlite3.Connection, serial: str, vehicle_key: str) -> None:
+        if cls._serial_taken(conn, serial, vehicle_key):
             raise VehicleIdentityMismatch(
                 "Головное устройство уже записано за другим автомобилем. Проверьте VIN."
             )

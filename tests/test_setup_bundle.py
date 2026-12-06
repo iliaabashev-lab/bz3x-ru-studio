@@ -7,6 +7,7 @@ import pytest
 from bz3x_studio import setup_bundle
 from bz3x_studio.cli import ENV_TWIN_HOME, main
 from bz3x_studio.contracts.common import utc_now
+from bz3x_studio.identity import mask_vin, vehicle_key_for_vin
 from bz3x_studio.offline_repo import (
     AssetKind,
     OfflineManifest,
@@ -17,7 +18,7 @@ from bz3x_studio.paths import ENV_DATA_ROOT, DataLayout
 from bz3x_studio.registry import VehicleRegistry
 from bz3x_studio.twin.host import DoctorCheck
 from bz3x_studio.twin.sdk import SdkInstallError
-from tests.conftest import VIN_A
+from tests.conftest import VIN_A, VIN_B
 
 
 @pytest.fixture
@@ -108,6 +109,44 @@ def test_newest_registry_export_wins(bundle: tuple[Path, Path], tmp_path: Path) 
     _registry_copy(root, tmp_path, "20261201-1000")
     newest = _registry_copy(root, tmp_path, "20261205-0900")
     assert setup_bundle.bundle_registry(root) == newest
+
+
+def test_second_transfer_adds_new_car(
+    bundle: tuple[Path, Path], data_home: Path, installed: Installed, tmp_path: Path
+) -> None:
+    """Папку перенесли ещё раз с новой машиной: она дописывается, данные ноутбука целы."""
+    root, manifest = bundle
+    pc = tmp_path / "pc.sqlite3"
+    with VehicleRegistry.open(pc) as registry:
+        registry.register_vehicle(VIN_A, model_name="Toyota bZ3X", owner_name="Владелец А")
+        registry.export_copy(root / "registry-20261201-1000.sqlite3")
+    _run(root, manifest, data_home, twin=False)
+    with VehicleRegistry.open(pc) as registry:
+        registry.register_vehicle(VIN_B, model_name="Toyota bZ3X")
+        registry.export_copy(root / "registry-20261205-0900.sqlite3")
+    with VehicleRegistry.open(DataLayout(root=data_home).registry_db) as laptop:
+        laptop.update_vehicle_details(vehicle_key_for_vin(VIN_A), owner_name="Владелец Б")
+
+    steps = _run(root, manifest, data_home, twin=False)
+    assert _levels(steps) == ["OK", "OK", "ВНИМАНИЕ", "OK", "ПРОПУЩЕНО"]
+    assert "новых машин 1; всего 2" in steps[1].text
+    assert mask_vin(VIN_A) in steps[2].text
+    assert VIN_A not in steps[2].text
+    with VehicleRegistry.open(DataLayout(root=data_home).registry_db) as laptop:
+        car = laptop.get_vehicle(vehicle_key_for_vin(VIN_A))
+        assert car is not None
+        assert car.owner_name == "Владелец Б"
+
+
+def test_damaged_registry_export_does_not_stop_adb(
+    bundle: tuple[Path, Path], data_home: Path, installed: Installed
+) -> None:
+    root, manifest = bundle
+    (root / "registry-20261201-1000.sqlite3").write_bytes(b"not a database" * 100)
+    steps = _run(root, manifest, data_home, twin=False)
+    assert _levels(steps) == ["OK", "ОШИБКА", "OK", "ПРОПУЩЕНО"]
+    assert "не читается" in steps[1].text
+    assert installed.paths == ["platform-tools"]
 
 
 def test_os_litter_is_ignored(
