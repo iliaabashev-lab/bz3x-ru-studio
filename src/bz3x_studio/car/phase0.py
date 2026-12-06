@@ -83,6 +83,8 @@ VHAL_PROBES: dict[str, StandardProperty] = {
 DRIVER_PROBES: dict[str, tuple[str, ...]] = {
     "packages_driver": ("pm", "list", "packages", "--show-versioncode", "--user", "{driver}"),
     "packages_driver_disabled": ("pm", "list", "packages", "-d", "--user", "{driver}"),
+    # С -u видны и скрытые (pm hide) пакеты: без него скрытый пакет похож на удалённый.
+    "packages_driver_all": ("pm", "list", "packages", "-u", "--user", "{driver}"),
     "packages_driver_installer": ("pm", "list", "packages", "-i", "--user", "{driver}"),
     "settings_driver_system": ("settings", "--user", "{driver}", "list", "system"),
     "settings_driver_secure": ("settings", "--user", "{driver}", "list", "secure"),

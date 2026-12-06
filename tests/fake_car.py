@@ -26,6 +26,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bz3x_studio.apps.apk import ApkError, read_apk_data
 from bz3x_studio.twin.runner import CommandResult
 from tests.conftest import FINGERPRINT, NOW
 
@@ -102,6 +103,18 @@ def fake_apk(
 
 
 def _apk_meta(data: bytes) -> dict[str, object] | None:
+    """Данные пакета: из заполнителя fake_apk или из настоящего APK (ZIP с манифестом AXML)."""
+    if data.startswith(b"PK"):
+        try:
+            info = read_apk_data(data)
+        except ApkError:
+            return None
+        return {
+            "package": info.package,
+            "version_code": info.version_code,
+            "split": info.split,
+            "permissions": list(info.permissions),
+        }
     if not data.startswith(b"FAKEAPK\n"):
         return None
     line = data.split(b"\n", 2)[1]
@@ -237,6 +250,9 @@ class FakeCar:
     link_lost: bool = False
     # Имена локальных файлов, которые портятся при передаче.
     corrupt_push: set[str] = field(default_factory=set)
+    # Пускает ли система shell запускать экраны на закрытом дисплее (FLAG_PRIVATE).
+    private_display_launch: bool = False
+    boots: int = 0
     next_session: int = 1000
     clock: int = int(NOW.timestamp())
 
@@ -369,6 +385,27 @@ class FakeCar:
         """Старое имя для тестов модуля 1: пакет у пользователей, по умолчанию виден."""
         self.add_package(package, *users, hidden=hidden)
 
+    def reboot(self) -> CommandResult:
+        """Обычная перезагрузка: экраны закрыты, процессы с новыми pid, настройки на месте."""
+        argv = ("reboot",)
+        lost = self._link(argv)
+        if lost is not None:
+            return lost
+        self.log.append(argv)
+        self.boots += 1
+        self.activities.clear()
+        self.processes = {name: pid + 10_000 for name, pid in self.processes.items()}
+        self.wakefulness = "Awake"
+        return self._ok(argv)
+
+    def wait_for_device(self, timeout_s: float) -> CommandResult:
+        argv = ("wait-for-device",)
+        lost = self._link(argv)
+        if lost is not None:
+            return lost
+        self.log.append(argv)
+        return self._ok(argv)
+
     def restart(self, process: str) -> None:
         self.processes[process] = self.processes.get(process, 5000) + 1000
 
@@ -488,6 +525,8 @@ class FakeCar:
             "ro.build.date.utc": "1735689600",
             "ro.debuggable": "0",
             "ro.build.ab_update": "false",
+            "ro.product.cpu.abilist": "arm64-v8a,armeabi-v7a,armeabi",
+            "sys.boot_completed": "1",
         }
         props.update(self.props)
         return props
@@ -831,6 +870,15 @@ class FakeCar:
                 )
             if display not in {item.display_id for item in self.displays}:
                 return self._ok(argv, f"Error: Display {display} does not exist\n")
+            target = next(item for item in self.displays if item.display_id == display)
+            if "FLAG_PRIVATE" in target.flags and not self.private_display_launch:
+                return self._err(
+                    argv,
+                    "Exception occurred while executing 'start':\n"
+                    "java.lang.SecurityException: Permission Denial: starting Intent "
+                    f"{{ cmp={component} }} from null (pid=4242, uid=2000) "
+                    f"not allowed on display {display}",
+                )
             state.stopped = False
             self.activities.setdefault(display, []).append(component)
             return self._ok(

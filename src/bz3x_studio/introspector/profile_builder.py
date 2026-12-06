@@ -338,8 +338,14 @@ def _packages(
                     category="media", hide_policy="hideable_confirmed", hide_confirmation=ATT_HIDE
                 )
         records.append(record)
+    hidden_or_kept = {
+        m.group(1) for m in _PACKAGE_LINE.finditer(out(probes, "packages_driver_all"))
+    }
     for name in sorted(wanted - seen):
-        notes.append(f"{name} из списка скрытия у водителя не установлен.")
+        if name in hidden_or_kept:
+            notes.append(f"{name} из списка скрытия у водителя уже скрыт: скрывать нечего.")
+        else:
+            notes.append(f"{name} из списка скрытия у водителя не установлен.")
     if not records:
         raise ProfileBuildError("Список приложений водителя не прочитан (pm list packages --user).")
     return records, notes

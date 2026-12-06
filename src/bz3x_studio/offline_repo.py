@@ -22,6 +22,8 @@ from bz3x_studio.contracts.common import Contract, Identifier, RelPath, Sha256He
 
 MANIFEST_NAME = "manifest.json"
 CHUNK_SIZE = 1024 * 1024
+# Папку apps/ сверяет свой каталог (apps/catalog.json): оператор добавляет APK на месте.
+CATALOG_PREFIX = "apps/"
 
 
 class AssetKind(StrEnum):
@@ -174,7 +176,7 @@ def verify_repository(
             if not file_path.is_file():
                 continue
             relative = file_path.relative_to(repo_root).as_posix()
-            if is_os_litter(file_path.name):
+            if is_os_litter(file_path.name) or relative.startswith(CATALOG_PREFIX):
                 continue
             if relative != MANIFEST_NAME and relative not in listed:
                 unexpected.append(relative)

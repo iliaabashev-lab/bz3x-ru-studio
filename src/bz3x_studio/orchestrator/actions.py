@@ -647,8 +647,9 @@ def describe_action(action: Action) -> str:
         case AppOpSet():
             return f"{action.package}: {action.op} = {action.mode}"
         case DeviceIdleWhitelist():
-            verb = "добавить в" if action.present else "убрать из"
-            return f"{verb} белого списка энергосбережения {action.package}"
+            if action.present:
+                return f"добавить {action.package} в белый список энергосбережения"
+            return f"убрать {action.package} из белого списка энергосбережения"
         case NotificationListenerSet():
             verb = "разрешить" if action.allowed else "запретить"
             return f"{verb} доступ к уведомлениям {action.component}"
