@@ -19,7 +19,29 @@ object Router {
         "выключать" to "выключи", "включать" to "включи", "отключать" to "отключи", "открывать" to "открой",
         "закрывать" to "закрой", "делать" to "сделай", "ставить" to "поставь", "опускать" to "опусти",
         "поднимать" to "подними", "зажигать" to "зажги", "запускать" to "запусти", "переключать" to "переключи",
+        "складывать" to "сложи", "раскладывать" to "разложи", "блокировать" to "заблокируй", "разблокировать" to "разблокируй",
+        "запирать" to "запри", "отпирать" to "отопри", "убирать" to "убери", "показывать" to "покажи", "прибавлять" to "прибавь",
+        "убавлять" to "убавь", "менять" to "поменяй", "включить" to "включи", "выключить" to "выключи", "открыть" to "открой",
+        "закрыть" to "закрой", "сложить" to "сложи", "разложить" to "разложи", "поставить" to "поставь", "сделать" to "сделай",
+        "опустить" to "опусти", "поднять" to "подними", "запустить" to "запусти", "переключить" to "переключи", "отключить" to "отключи",
     )
+
+    // Слова, которые не меняют смысл выученной команды: «включи мне массаж» = «включи массаж».
+    private val filler = setOf("мне", "нам", "ка", "давай", "той", "пожалуйста", "быстро", "сейчас")
+
+    /** Фраза выученной команды: строчными, без знаков, как её сверяет облако (phrase в воркере). */
+    fun phrase(x: String) = x.lowercase().replace('ё', 'е').replace(Regex("[^a-zа-я0-9 ]"), " ")
+        .replace(Regex("\\s+"), " ").trim().take(60)
+
+    // Сравнение по началам слов: «сложи зеркала» = «сложить зеркало».
+    private fun stems(p: String) = phrase(p).split(' ').filter { it.isNotEmpty() && it !in filler }
+        .map { w -> (imperative.firstOrNull { it.first == w }?.second ?: w).take(5) }
+
+    private fun custom(t: String): String? {
+        val list = CarUi.self?.custom() ?: return null
+        val key = stems(t)
+        return if (key.isEmpty()) null else list.firstOrNull { stems(it) == key }
+    }
 
     private fun has(t: String, vararg re: String) = re.any { Regex(it).containsMatchIn(t) }
 
@@ -32,7 +54,9 @@ object Router {
         Regex("^(?:научись|выучи|научу тебя|учись)\\s+(.+)$").find(t)?.let { m ->
             // По словам целиком: в Java-регулярках  не видит границ кириллических слов.
             val c = m.groupValues[1].split(' ').joinToString(" ") { w -> imperative.firstOrNull { it.first == w }?.second ?: w }
-            val found = one(c)?.firstOrNull()
+            // Фраза, которой нет среди известных функций, учится как своя команда водителя: «научись складывать зеркала».
+            val found = one(c)?.firstOrNull()?.takeIf { it.type != "custom" }
+                ?: phrase(c).takeIf { it.length >= 3 }?.let { return Hit.Teach(Action("custom", it)) }
                 ?: return Hit.Say("Не понял, что выучить. Скажите, например: научись включать обогрев руля.")
             // «Научись включать подогрев» без числа учится как «включить», чтобы выключение выучилось вместе с ним.
             val state = onOff(c)
@@ -100,6 +124,18 @@ object Router {
             return listOf(Action("climate", "temp", n, zone))
         }
         if (has(t, "кондиционер|кондей|кондер")) return listOf(Action("climate", "ac", onOff(t) ?: 1.0))
+        if (has(t, "(обогрев|подогрев) задн\\S* стекл")) return listOf(Action("climate", "rear_defrost", onOff(t) ?: 1.0))
+        if (has(t, "синхрониз")) return listOf(Action("climate", "sync", onOff(t) ?: 1.0))
+        if (has(t, "(дуй|обдув|дует|воздух) (в|на) (ноги|лицо|лобовое|стекло)")) {
+            val feet = has(t, "ноги")
+            val face = has(t, "лицо")
+            val d = when { feet && face -> "face_feet"; feet -> "feet"; face -> "face"; else -> "windshield" }
+            return listOf(Action("climate", "direction", text = d))
+        }
+        if (has(t, "вентиляц\\S* (сиден|кресл)|(сиден|кресл)\\S* вентиляц|охлажден\\S* (сиден|кресл)")) {
+            val target = if (has(t, "пассажир")) "passenger" else "driver"
+            return listOf(Action("seat_vent", target, if (onOff(t) == 0.0) 0.0 else n ?: 1.0))
+        }
         if (has(t, "обдув|обогрев (лобового|стекла|стекол)|запотел")) return listOf(Action("climate", "defrost", onOff(t) ?: 1.0))
         if (has(t, "рециркуляц")) return listOf(Action("climate", "recirc", onOff(t) ?: 1.0))
         if (has(t, "очист(к|и) воздуха|ионизац")) return listOf(Action("climate", "purify", onOff(t) ?: 1.0))
@@ -143,7 +179,23 @@ object Router {
         if (has(t, "багажник|пятую дверь|крышку багажника")) return onOff(t)?.let { listOf(Action("tailgate", if (it > 0) "open" else "close")) }
         if (has(t, "разложи сиден|сиденья в кровать|кровать")) return listOf(Action("seat", "flat", 1.0))
         Regex("(?:посадк[аеу]|положение сиденья|память сиденья)\\s*(\\d|один|два|три)").find(t)?.let { return listOf(Action("seat", "memory", num(it.groupValues[1]) ?: 1.0)) }
+        // Зеркала, замки, шторка крыши, лючок зарядки
+        if (has(t, "зеркал")) return when {
+            has(t, "обогрев|подогрев|погрей") -> listOf(Action("mirrors", "heat", onOff(t) ?: 1.0))
+            has(t, "разлож|раскр|отогн") -> listOf(Action("mirrors", "unfold"))
+            has(t, "слож|сверн|прижм") -> listOf(Action("mirrors", "fold"))
+            else -> null
+        }
+        if (has(t, "^(разблокируй|отопри|открой) (машину|двери)$|^разблокируй$")) return listOf(Action("lock", "unlock"))
+        if (has(t, "^(заблокируй|запри|закрой) (машину|двери)$|^заблокируй$|на замок")) return listOf(Action("lock", "lock"))
+        if (has(t, "шторк")) return when {
+            has(t, "закр|задвин|опусти") -> listOf(Action("sunshade", "close"))
+            has(t, "откр|отодвин|убери|подними") -> listOf(Action("sunshade", "open"))
+            else -> null
+        }
+        if (has(t, "лючок|лючк")) return when { has(t, "закр") -> listOf(Action("charge_port", "close")); has(t, "откр") -> listOf(Action("charge_port", "open")); else -> null }
         // Свет и режимы
+        if (has(t, "автоудержан|auto ?hold|автохолд")) return listOf(Action("drive", "hold", onOff(t) ?: 1.0))
         if (has(t, "подсветк")) {
             val color = Regex("(красн|син|зел[её]н|ж[её]лт|бел|фиолетов|оранжев|голуб|розов)\\S*").find(t)?.value
             return listOf(if (color != null) Action("lights", "color", 1.0, color) else Action("lights", "ambient", onOff(t) ?: 1.0))
@@ -177,6 +229,8 @@ object Router {
             val city = Regex("\\bв\\s+([а-я-]{3,})").find(t)?.groupValues?.get(1)?.takeIf { !has(it, "^(городе|выходные)") } ?: ""
             return listOf(Action("weather", value = days, text = city))
         }
+        // Команды, которым водитель научил Тою сам.
+        custom(t)?.let { return listOf(Action("custom", it)) }
         return null
     }
 

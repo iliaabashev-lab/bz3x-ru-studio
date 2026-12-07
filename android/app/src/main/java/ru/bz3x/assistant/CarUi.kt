@@ -77,6 +77,12 @@ class CarUi : AccessibilityService() {
 
     fun has(type: String, target: String, value: Double?, text: String) = keyFor(map(), type, target, value, text) != null
 
+    /** Фразы команд, которым водитель научил Тою сам («сложи зеркала»): ключи custom.<фраза>. */
+    fun custom(): List<String> {
+        val acts = map().optJSONObject("actions") ?: return emptyList()
+        return acts.keys().asSequence().filter { it.startsWith("custom.") }.map { it.removePrefix("custom.") }.toList()
+    }
+
     private fun keyFor(m: JSONObject, type: String, target: String, value: Double?, text: String): String? {
         val acts = m.optJSONObject("actions") ?: return null
         // Без числа или с уровнем («подогрев на 2») подходит и привязка «включить», если точной нет.

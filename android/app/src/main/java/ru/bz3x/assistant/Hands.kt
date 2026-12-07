@@ -23,8 +23,8 @@ class Hands(private val ctx: Context, private val car: CarApi, private val brain
 
     /** Типы, которые Той умеет: уходят в облако как список функций машины. */
     val features = listOf(
-        "climate", "seat_heat", "seat", "window", "tailgate", "lights", "drive", "camera", "charger",
-        "media", "volume", "navigate", "app", "call", "car_status", "weather", "places", "screen", "connect", "web",
+        "climate", "seat_heat", "seat_vent", "seat", "window", "tailgate", "mirrors", "lock", "sunshade", "charge_port",
+        "lights", "drive", "camera", "charger", "custom", "media", "volume", "navigate", "app", "call", "car_status", "weather", "places", "screen", "connect", "web",
     )
 
     fun run(a: Action, question: String): Outcome = try {
@@ -33,7 +33,11 @@ class Hands(private val ctx: Context, private val car: CarApi, private val brain
             "seat_heat" -> seatHeat(a)
             "window" -> window(a)
             "tailgate", "seat" -> parkedOnly(a)
-            "lights", "drive", "camera", "charger" -> viaScreen(a, done(a))
+            "lights", "drive", "camera", "charger", "seat_vent", "sunshade", "custom" -> viaScreen(a, done(a))
+            // Сложить зеркала, отпереть двери и открыть лючок можно только на стоянке.
+            "mirrors" -> if (a.target == "fold") parkedOnly(a) else viaScreen(a, done(a))
+            "lock" -> if (a.target == "unlock") parkedOnly(a) else viaScreen(a, done(a))
+            "charge_port" -> parkedOnly(a)
             "media" -> media(a)
             "volume" -> volume(a)
             "navigate" -> navigate(a)
@@ -106,6 +110,9 @@ class Hands(private val ctx: Context, private val car: CarApi, private val brain
                 "recirc" -> if (on) "Рециркуляция включена." else "Рециркуляция выключена."
                 "purify" -> if (on) "Очистка воздуха включена." else "Очистка воздуха выключена."
                 "auto" -> "Климат в автоматическом режиме."
+                "sync" -> if (on) "Одна температура для всех." else "Температура по зонам."
+                "rear_defrost" -> if (on) "Обогрев заднего стекла включён." else "Обогрев заднего стекла выключен."
+                "direction" -> "Воздух " + when (a.text) { "feet" -> "в ноги."; "face" -> "в лицо."; "windshield" -> "на лобовое стекло."; else -> "в лицо и в ноги." }
                 "fan" -> "Вентилятор на ${v?.toInt()}."
                 "fan_up" -> "Вентилятор сильнее."
                 "fan_down" -> "Вентилятор слабее."
@@ -117,11 +124,23 @@ class Hands(private val ctx: Context, private val car: CarApi, private val brain
                 val who = when (a.target) { "wheel" -> "руля"; "passenger" -> "сиденья пассажира"; else -> "сиденья" }
                 if (v == 0.0) "Подогрев $who выключен." else "Подогрев $who на ${v?.toInt() ?: 2}."
             }
+            "seat_vent" -> {
+                val who = if (a.target == "passenger") "сиденья пассажира" else "сиденья"
+                if (v == 0.0) "Вентиляция $who выключена." else if (v == null || v == 1.0) "Вентиляция $who включена." else "Вентиляция $who на ${v.toInt()}."
+            }
+            "mirrors" -> when (a.target) { "fold" -> "Складываю зеркала."; "unfold" -> "Раскладываю зеркала."; else -> if (on) "Обогрев зеркал включён." else "Обогрев зеркал выключен." }
+            "lock" -> if (a.target == "unlock") "Отпираю двери." else "Запираю двери."
+            "sunshade" -> if (a.target == "open") "Открываю шторку." else "Закрываю шторку."
+            "charge_port" -> if (a.target == "open") "Открываю лючок зарядки." else "Закрываю лючок зарядки."
             "window" -> if (v == 0.0) "Закрываю." else if ((v ?: 100.0) >= 100) "Открываю." else "Приоткрываю."
             "tailgate" -> if (a.target == "open") "Открываю багажник." else "Закрываю багажник."
             "seat" -> if (a.target == "flat") "Раскладываю сиденья." else "Посадка ${v?.toInt() ?: 1}."
             "lights" -> if (a.target == "color") "Подсветка ${a.text}." else if (on) "Подсветка включена." else "Подсветка выключена."
-            "drive" -> when (a.target) { "sport" -> "Спортивный режим."; "eco" -> "Экономичный режим."; "normal" -> "Обычный режим."; else -> "Рекуперация изменена." }
+            "drive" -> when (a.target) {
+                "sport" -> "Спортивный режим."; "eco" -> "Экономичный режим."; "normal" -> "Обычный режим."
+                "hold" -> if (on) "Автоудержание включено." else "Автоудержание выключено."
+                else -> "Рекуперация изменена."
+            }
             "camera" -> if (on) "Камеры на экране." else "Камеры выключены."
             "charger" -> if (on) "Беспроводная зарядка включена." else "Беспроводная зарядка выключена."
             else -> "Готово."

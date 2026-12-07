@@ -167,6 +167,8 @@ class Brain(private val ctx: Context) {
             .put("date", SimpleDateFormat("d MMMM yyyy, HH:mm", Locale("ru")).format(Date()))
             .put("telemetry", tel)
             .put("features", JSONArray(features))
+            // Выученные водителем команды: облако выбирает из них, если фраза сказана своими словами.
+            .put("taught", JSONArray(CarUi.self?.custom() ?: emptyList<String>()))
         if (System.currentTimeMillis() - recentAt < 120_000 && recentPlace.isNotBlank()) {
             ctx.put("recent", JSONObject().put("place", recentPlace).put("city", tel.optString("city")))
         }
