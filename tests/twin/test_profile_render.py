@@ -30,15 +30,22 @@ def _profile_dict(**changes: Any) -> dict[str, Any]:
 
 
 def test_builtin_profiles() -> None:
-    assert builtin_profile_names() == ["parity-user", "parity-vhal"]
+    assert builtin_profile_names() == ["parity-a11", "parity-user", "parity-vhal"]
     user = load_twin_profile("parity-user")
     vhal = load_twin_profile("parity-vhal")
+    a11 = load_twin_profile("parity-a11")
     assert user.parity_mode is ParityMode.USER_BUILD
     assert not user.vhal_injection
     assert vhal.parity_mode is ParityMode.GUARDED_USERDEBUG
     assert vhal.vhal_injection
     assert user.serial != vhal.serial
     assert {user.adb_server_port, vhal.adb_server_port} == {5038}
+    # Та же версия Android, что в машине: API 30, user-сборка, образ закреплён в каталоге SDK.
+    assert a11.parity_mode is ParityMode.USER_BUILD
+    image = load_catalog().system_image(a11.image, "x86_64")
+    assert image.api_level == 30
+    assert len(a11.displays) == 1
+    assert a11.serial not in {user.serial, vhal.serial}
 
 
 def test_unknown_profile() -> None:

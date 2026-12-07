@@ -8,11 +8,22 @@ on:
       - 'android/**'
       - '.github/workflows/toy-android.yml'
   workflow_dispatch:
+  # Двойник (twin-visit.yml) собирает себе ту же программу с библиотекой под x86_64.
+  workflow_call:
+    inputs:
+      abis:
+        type: string
+        default: arm64-v8a
+      artifact:
+        type: string
+        default: toy-apk
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      TOY_ABIS: ${{ inputs.abis || 'arm64-v8a' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -52,7 +63,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: toy-apk
+          name: ${{ inputs.artifact || 'toy-apk' }}
           path: |
             android/app/build/outputs/apk/release/ru.bz3x.assistant.apk
             android/app/build/outputs/apk/release/ru.bz3x.assistant.apk.sha256

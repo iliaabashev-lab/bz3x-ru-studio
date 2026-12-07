@@ -16,7 +16,9 @@ android {
         targetSdk = 30
         versionCode = (System.getenv("TOY_VERSION_CODE") ?: "1").toInt()
         versionName = "1.0." + (System.getenv("TOY_VERSION_CODE") ?: "0")
-        ndk { abiFilters += "arm64-v8a" }
+        // Машине нужен только arm64-v8a. Облачный двойник на x86_64 собирает себе APK
+        // с TOY_ABIS=arm64-v8a,x86_64: код тот же, добавляется библиотека под его процессор.
+        ndk { abiFilters += (System.getenv("TOY_ABIS") ?: "arm64-v8a").split(",") }
     }
 
     // Ключ подписи создаётся в сборке GitHub Actions и в репозиторий не попадает.

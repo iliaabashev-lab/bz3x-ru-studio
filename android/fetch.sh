@@ -10,13 +10,15 @@ TMP=$(mktemp -d)
 
 get() { curl -fsSL --retry 4 --retry-delay 5 -o "$2" "$1"; sha256sum "$2"; }
 
-# Библиотека: только arm64-v8a, процессор магнитолы SA8155P.
+# Библиотека: arm64-v8a, процессор магнитолы SA8155P. Двойник в облаке добавляет x86_64 (TOY_ABIS).
 get "$REL/v$SHERPA/sherpa-onnx-v$SHERPA-android.tar.bz2" "$TMP/lib.tar.bz2"
 mkdir -p "$TMP/lib" && tar xjf "$TMP/lib.tar.bz2" -C "$TMP/lib"
-SO=$(find "$TMP/lib" -type d -name arm64-v8a | head -1)
-[ -n "$SO" ] || { echo "в архиве нет arm64-v8a" >&2; exit 1; }
-mkdir -p "$APP/jniLibs/arm64-v8a" && cp "$SO"/*.so "$APP/jniLibs/arm64-v8a/"
-ls -la "$APP/jniLibs/arm64-v8a"
+for ABI in $(echo "${TOY_ABIS:-arm64-v8a}" | tr ',' ' '); do
+  SO=$(find "$TMP/lib" -type d -name "$ABI" | head -1)
+  [ -n "$SO" ] || { echo "в архиве нет $ABI" >&2; exit 1; }
+  mkdir -p "$APP/jniLibs/$ABI" && cp "$SO"/*.so "$APP/jniLibs/$ABI/"
+  ls -la "$APP/jniLibs/$ABI"
+done
 
 M="$APP/assets/models"
 mkdir -p "$M/kws" "$M/asr" "$M/tts"

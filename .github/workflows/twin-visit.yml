@@ -1,0 +1,213 @@
+name: twin-visit
+
+# Полный визит на двойнике той же версии Android, что в машине (AAOS 11, API 30, user-сборка):
+# кнопка 2, кнопка 3 с настоящим приложением Тои, проверка того, что записалось и работает,
+# повторное нажатие кнопки 3, снова кнопка 2 и откат всех прогонов с проверкой, что всё вернулось.
+# Ключ облака здесь случайный пробный: настоящий ключ в облако не попадает.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    uses: ./.github/workflows/toy-android.yml
+    with:
+      abis: arm64-v8a,x86_64
+      artifact: toy-apk-twin
+
+  visit:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      PROFILE: parity-a11
+      VIN: LTWNA0009S0000001
+      PKG: ru.bz3x.assistant
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Машина GitHub и KVM
+        run: |
+          echo "процессоров: $(nproc)"; free -m; df -h /
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Место и папки
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+          toml="src/bz3x_studio/twin/profiles/$PROFILE.toml"
+          port=$(sed -n 's/^adb_server_port = //p' "$toml")
+          {
+            echo "BZ3X_TWIN_HOME=$RUNNER_TEMP/bz3x-twin"
+            echo "BZ3X_STUDIO_HOME=$RUNNER_TEMP/bz3x-data"
+            echo "BZ3X_BUNDLE=$RUNNER_TEMP/bundle"
+            echo "ADB_PORT=$port"
+            echo "SERIAL=emulator-$(sed -n 's/^console_port = //p' "$toml")"
+            echo "ADB=$RUNNER_TEMP/bz3x-twin/sdk/platform-tools/adb"
+            echo "OUT=$RUNNER_TEMP/bz3x-data/logs"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/bz3x-data/logs" "$RUNNER_TEMP/bundle/config" "$RUNNER_TEMP/bundle/offline_repo"
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.21"
+
+      - run: uv sync --locked
+
+      - name: Кэш закреплённых архивов SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/bz3x-twin/cache
+          key: sdk-${{ runner.os }}-parity-a11-${{ hashFiles('src/bz3x_studio/twin/sdk_catalog.json') }}
+
+      - name: SDK
+        run: uv run --no-sync bz3x-studio twin sdk-install --profile "$PROFILE"
+
+      - name: Запуск двойника
+        run: >
+          uv run --no-sync bz3x-studio twin up --profile "$PROFILE"
+          --headless --gpu swiftshader_indirect --ram-mb 4096 --boot-timeout 1800
+
+      - name: Профиль водителя
+        run: uv run --no-sync bz3x-studio twin provision --profile "$PROFILE"
+
+      - name: Проверка Production-Parity
+        continue-on-error: true
+        run: uv run --no-sync bz3x-studio twin parity --profile "$PROFILE" --json "$OUT/parity.json"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: toy-apk-twin
+          path: ${{ runner.temp }}/apk
+
+      - name: Папка переноса двойника (каталог, пробный ключ, ответы оператора)
+        run: |
+          openssl rand -hex 32 > "$BZ3X_BUNDLE/config/toy-token.txt"
+          uv run --no-sync bz3x-studio apps add "$RUNNER_TEMP/apk/$PKG.apk" --assistant
+          uv run --no-sync bz3x-studio apps list
+          uv run --no-sync bz3x-studio registry add-vehicle --vin "$VIN" --model "Twin AAOS 11" --year 2025
+          cat > "$RUNNER_TEMP/answers.json" <<'EOF'
+          {"operator": "ci", "ready": true, "voltage_12v": 13.8, "seat_memory_ok": true,
+           "face_id_ok": true, "keys_ok": true, "ota_auto_update_off": true, "no_pending_update": true}
+          EOF
+          D() { timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell "$@" | tr -d '\r'; }
+          U=$(D am get-current-user)
+          echo "DRIVER=$U" >> "$GITHUB_ENV"
+          echo "водитель: $U"
+          D getprop ro.build.fingerprint
+          D getprop ro.product.cpu.abilist
+          D settings --user "$U" get system system_locales | tee "$OUT/locales-before.txt"
+          D settings --user "$U" get secure enabled_accessibility_services | tee "$OUT/a11y-before.txt"
+          D am get-config | tee "$OUT/config-before.txt"
+
+      - name: Кнопка 2 (Фаза 0, только чтение)
+        run: >
+          uv run --no-sync bz3x-studio car check --allow-emulator --serial "$SERIAL"
+          --adb-port "$ADB_PORT" --wait 120 --answers "$RUNNER_TEMP/answers.json"
+
+      - name: Кнопка 3 (модули 1–4, перезагрузка, проверка)
+        run: |
+          set +e
+          uv run --no-sync bz3x-studio run --allow-emulator --serial "$SERIAL" --adb-port "$ADB_PORT" \
+            --wait 300 --answers "$RUNNER_TEMP/answers.json" --yes --operator ci 2>&1 | tee "$OUT/run-1.txt"
+          code=${PIPESTATUS[0]}
+          echo "код выхода кнопки 3: $code"
+          [ "$code" -le 1 ] || exit 1
+
+      - name: Что записалось и работает ли Той
+        run: |
+          D() { timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell "$@" | tr -d '\r'; }
+          fail=0
+          check() { if eval "$2"; then echo "ДА  $1"; else echo "НЕТ $1"; fail=1; fi; }
+          U="$DRIVER"
+          D am get-config | tee "$OUT/config-after.txt"
+          check "язык экрана русский (am get-config)" 'grep -q "ru-rRU" "$OUT/config-after.txt"'
+          check "Той установлен у водителя" 'D pm list packages --user "$U" "$PKG" | grep -qx "package:$PKG"'
+          check "служба кнопок CarUi включена" 'D settings --user "$U" get secure enabled_accessibility_services | grep -q "$PKG/"'
+          check "чужие службы спецвозможностей сохранены" \
+            'b=$(cat "$OUT/a11y-before.txt"); [ "$b" = "null" ] || [ -z "$b" ] || D settings --user "$U" get secure enabled_accessibility_services | grep -qF "$b"'
+          check "служба CarUi подключена системой" 'D dumpsys accessibility | grep "$PKG" >/dev/null'
+          want=$(printf %s "$(cat "$BZ3X_BUNDLE/config/toy-token.txt")" | sha256sum | cut -d" " -f1)
+          got=$(D cat "/storage/emulated/$U/Android/data/$PKG/files/token.sha256" 2>&1 || true)
+          echo "метка ключа на устройстве: ${got:0:16}…"
+          check "ключ облака доставлен (метка SHA-256 совпала)" '[ "$got" = "$want" ]'
+          check "процесс Тои работает" 'D pidof "$PKG" | grep -q "[0-9]"'
+          echo "ждём 90 с: не падает ли Той после запуска"
+          sleep 90
+          check "процесс Тои работает через 90 с" 'D pidof "$PKG" | grep -q "[0-9]"'
+          timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" logcat -d -b crash > "$OUT/crash-after-run.txt" 2>&1 || true
+          check "падений Тои нет (буфер crash)" '! grep -q "$PKG" "$OUT/crash-after-run.txt"'
+          D dumpsys activity services "$PKG" > "$OUT/toy-services.txt" || true
+          check "служба голоса запущена" 'grep -q "VoiceService" "$OUT/toy-services.txt"'
+          timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p > "$OUT/screen-after-run.png" || true
+          exit $fail
+
+      - name: Кнопка 3 повторно (ничего не пишет, перезагрузка не нужна)
+        run: |
+          set +e
+          uv run --no-sync bz3x-studio run --allow-emulator --serial "$SERIAL" --adb-port "$ADB_PORT" \
+            --wait 120 --answers "$RUNNER_TEMP/answers.json" --yes --operator ci 2>&1 | tee "$OUT/run-2.txt"
+          code=${PIPESTATUS[0]}
+          echo "код выхода: $code"
+          [ "$code" -le 1 ] || exit 1
+          grep -q "не нужна" "$OUT/run-2.txt" || { echo "повторное нажатие что-то записало"; exit 1; }
+
+      - name: Кнопка 2 повторно (забирает журнал Тои)
+        run: |
+          uv run --no-sync bz3x-studio car check --allow-emulator --serial "$SERIAL" \
+            --adb-port "$ADB_PORT" --wait 120 --answers "$RUNNER_TEMP/answers.json" | tee "$OUT/check-2.txt"
+          log=$(find "$BZ3X_STUDIO_HOME/vehicles" -path "*toy/toy.log" | sort | tail -1)
+          [ -n "$log" ] || { echo "журнал Тои не забран"; exit 1; }
+          echo "журнал Тои: $log"; tail -40 "$log"
+
+      - name: Откат всех прогонов
+        run: |
+          uv run --no-sync bz3x-studio loc status | tee "$OUT/status.txt"
+          ids=$(sed -n 's/^Прогон \([^ ]*\) .*/\1/p' "$OUT/status.txt" | tac)
+          [ -n "$ids" ] || { echo "прогонов нет"; exit 1; }
+          for id in $ids; do
+            echo "== откат $id"
+            uv run --no-sync bz3x-studio loc rollback --run "$id" --yes --allow-emulator \
+              --serial "$SERIAL" --adb-port "$ADB_PORT" --wait 120
+          done
+          uv run --no-sync bz3x-studio loc status | tee "$OUT/status-after.txt"
+
+      - name: Всё ли вернулось
+        run: |
+          D() { timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell "$@" | tr -d '\r'; }
+          fail=0
+          check() { if eval "$2"; then echo "ДА  $1"; else echo "НЕТ $1"; fail=1; fi; }
+          U="$DRIVER"
+          check "Тои у водителя нет" '! D pm list packages --user "$U" "$PKG" | grep -qx "package:$PKG"'
+          check "языки как до визита" '[ "$(D settings --user "$U" get system system_locales)" = "$(cat "$OUT/locales-before.txt")" ]'
+          check "спецвозможности как до визита" '[ "$(D settings --user "$U" get secure enabled_accessibility_services)" = "$(cat "$OUT/a11y-before.txt")" ]'
+          timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" logcat -d -b crash > "$OUT/crash-final.txt" 2>&1 || true
+          exit $fail
+
+      - name: Снимок экрана и журнал Android
+        if: always()
+        run: |
+          if [ -x "$ADB" ]; then
+            timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p > "$OUT/screen-final.png" || true
+            timeout 120 "$ADB" -P "$ADB_PORT" -s "$SERIAL" logcat -d > "$OUT/logcat.txt" 2>&1 || true
+          fi
+
+      - name: Остановка
+        if: always()
+        run: uv run --no-sync bz3x-studio twin down --profile "$PROFILE" || true
+
+      - name: Отчёты и журналы
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: twin-visit
+          path: |
+            ${{ runner.temp }}/bz3x-data/logs/
+            ${{ runner.temp }}/bz3x-data/vehicles/
+          if-no-files-found: warn

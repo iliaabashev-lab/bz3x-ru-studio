@@ -25,6 +25,7 @@ SELinux enforcing, водитель в отдельном профиле с id �
 |---|---|---|---|
 | `parity-user` | `system-images;android-34-ext9;android-automotive-playstore` r5 | user | всё, что зависит от прав: установка, оверлеи, настройки, откат |
 | `parity-vhal` | `system-images;android-34-ext9;android-automotive` r6 | userdebug | сценарии с движением: скорость и селектор подаются через `cmd car_service inject-vhal-event` |
+| `parity-a11` | `system-images;android-30;android-automotive-playstore` r2 | user | та же версия Android, что в машине (11, API 30): полный визит кнопками 2 и 3 с приложением Тои и откатом (`twin-visit.yml`) |
 
 Команда `inject-vhal-event` в AOSP закрыта на user-сборках (CarShellCommand,
 «requires non-user build»), поэтому второй профиль собран на userdebug. Канал
@@ -101,6 +102,15 @@ bz3x-studio twin parity --profile parity-user --json parity-user.json
 `~/.android/adbkey`, а эмулятор вшивает `adbkey.pub` в user-образ при старте.
 Если ключа ещё нет, user-сборка до перезапуска отвечает `unauthorized`: так
 завис один из прогонов в облаке.
+
+## Полный визит на Android 11
+
+`twin-visit.yml` (запуск вручную) собирает приложение Тои с библиотекой под x86_64 (код тот же,
+что у APK для машины), поднимает `parity-a11` и проходит визит как оператор: кнопка 2, кнопка 3
+с перезагрузкой и проверкой, проверка языка, установки, службы кнопок, доставки ключа облака
+(ключ случайный, пробный) и того, что Той не падает 90 секунд; повторная кнопка 3 (ничего не
+пишет), кнопка 2 (забирает журнал Тои), откат всех прогонов и сверка, что языки, спецвозможности
+и список приложений вернулись как были. Отчёты, снимок экрана и logcat лежат в артефакте.
 
 ## Экраны, датчики, микрофон
 
