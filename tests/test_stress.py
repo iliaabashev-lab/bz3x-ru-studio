@@ -261,7 +261,8 @@ def test_declined_reboot_then_second_press_reboots(
     report = finish(bundle, tmp_path, car, profile)
     assert car.boots == 1
     assert "Перезагрузка: выполнена" in report
-    assert set(car.writes()) <= SESSION_WRITES | {("reboot",)}
+    # Перед перезагрузкой appops сохраняются на диск: состояние машины это не меняет.
+    assert set(car.writes()) <= SESSION_WRITES | {("reboot",), ("appops", "write-settings")}
 
 
 @pytest.mark.parametrize("profile", PROFILES)

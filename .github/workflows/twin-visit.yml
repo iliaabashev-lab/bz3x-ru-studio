@@ -122,7 +122,8 @@ jobs:
             --wait 300 --answers "$RUNNER_TEMP/answers.json" --yes --operator ci 2>&1 | tee "$OUT/run-1.txt"
           code=${PIPESTATUS[0]}
           echo "код выхода кнопки 3: $code"
-          [ "$code" -le 1 ] || exit 1
+          # 0: всё записано и пережило перезагрузку. 1 (записано не всё) тоже провал визита.
+          [ "$code" -eq 0 ] || exit 1
 
       - name: Что записалось и работает ли Той
         run: |

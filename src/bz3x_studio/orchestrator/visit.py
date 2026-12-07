@@ -63,6 +63,10 @@ BOOT_TIMEOUT_S = 300.0
 STABLE_POLLS = 3
 USER_TIMEOUT_S = 180.0
 WAIT_DEVICE_TIMEOUT_S = 300.0
+# adb reboot идёт мимо штатного выключения Android, и system_server не дописывает на диск то,
+# что откладывает: разрешения до 2 с, белый список энергосбережения 5 с, состояние пакетов
+# 10 с. Двойник AAOS 11, 08.12.2026: разрешения, выданные за секунду до перезагрузки, пропали.
+FLUSH_BEFORE_REBOOT_S = 15.0
 
 _APPLIED = frozenset({StepState.VERIFIED, StepState.SKIPPED})
 _ROLLBACK = frozenset({StepState.FAILED, StepState.COMPENSATING, StepState.COMPENSATED})
@@ -232,6 +236,14 @@ def wait_until_booted(
     notify: Callable[[str], None],
 ) -> str | None:
     """Перезагрузка магнитолы и ожидание водителя на экране; None, если всё поднялось."""
+    notify(f"Жду {FLUSH_BEFORE_REBOOT_S:.0f} с: Android сохраняет записанное на диск ...")
+    try:
+        run_checked(shell, "appops", "write-settings")
+    except DeviceLost:
+        raise
+    except ActionError:
+        pass  # appops уже сохранены после каждого шага, это вторая страховка
+    sleep(FLUSH_BEFORE_REBOOT_S)
     notify("Перезагружаю магнитолу (обычная перезагрузка Android) ...")
     device.reboot()
     waited = device.wait_for_device(WAIT_DEVICE_TIMEOUT_S)

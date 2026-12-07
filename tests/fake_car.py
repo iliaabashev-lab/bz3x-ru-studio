@@ -264,6 +264,12 @@ class FakeCar:
     # Пускает ли система shell запускать экраны на закрытом дисплее (FLAG_PRIVATE).
     private_display_launch: bool = False
     boots: int = 0
+    # Время машины в секундах: идёт, только когда программа ждёт (SLEEP). Android пишет
+    # разрешения и белый список энергосбережения на диск с задержкой, а adb reboot теряет
+    # то, что записано меньше чем за flush_delay_s до перезагрузки (двойник AAOS 11).
+    elapsed: float = 0.0
+    flush_delay_s: float = 10.0
+    unflushed: list[tuple[float, Callable[[], None]]] = field(default_factory=list)
     # Языки в работающей конфигурации (am get-config). None: сразу из настроек.
     # Строка: как на настоящей магнитоле, новые языки видны только после перезагрузки.
     config_locale: str | None = None
@@ -418,12 +424,29 @@ class FakeCar:
             else:
                 state.appops[op] = before
         self.appops_unsaved.clear()
+        for written, undo in reversed(self.unflushed):
+            if self.elapsed - written < self.flush_delay_s:
+                undo()
+        self.unflushed.clear()
         if self.config_locale is not None:
             self.config_locale = self.locale() or "en-US"
         self.activities.clear()
         self.processes = {name: pid + 10_000 for name, pid in self.processes.items()}
         self.wakefulness = "Awake"
         return self._ok(argv)
+
+    def sleep(self, seconds: float) -> None:
+        """Программа ждёт: у машины идёт время, отложенные записи ложатся на диск."""
+        self.elapsed += seconds
+
+    def _restore_deviceidle(self, package: str, kinds: set[str]) -> None:
+        if kinds:
+            self.deviceidle[package] = set(kinds)
+        else:
+            self.deviceidle.pop(package, None)
+
+    def _remember(self, undo: Callable[[], None]) -> None:
+        self.unflushed.append((self.elapsed, undo))
 
     def wait_for_device(self, timeout_s: float) -> CommandResult:
         argv = ("wait-for-device",)
@@ -785,7 +808,16 @@ class FakeCar:
                 "Exception occurred while executing 'grant':\njava.lang.SecurityException: "
                 f"Package {package} has not requested permission {permission}",
             )
+        before = state.granted.get(permission)
         state.granted[permission] = grant
+
+        def undo() -> None:
+            if before is None:
+                state.granted.pop(permission, None)
+            else:
+                state.granted[permission] = before
+
+        self._remember(undo)
         return self._ok(argv)
 
     def _install(
@@ -1010,7 +1042,9 @@ class FakeCar:
                 return self._ok(argv, "\n".join(lines) + "\n")
             change = rest[1]
             package = change[1:]
+            before_kinds = set(self.deviceidle.get(package, set()))
             kinds = self.deviceidle.setdefault(package, set())
+            self._remember(lambda: self._restore_deviceidle(package, before_kinds))
             if change.startswith("+"):
                 kinds.add("user")
                 return self._ok(argv, f"Added: {package}\n")

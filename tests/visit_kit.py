@@ -62,6 +62,8 @@ def attach(monkeypatch: pytest.MonkeyPatch, car: FakeCar) -> None:
         yield car, "CAR1"
 
     monkeypatch.setattr(cli, "_car_session", session)
+    # Ожидания программы двигают время машины: отложенные записи Android ложатся на диск.
+    monkeypatch.setattr(cli, "SLEEP", car.sleep)
 
 
 def answers(tmp_path: Path, **changes: object) -> str:
