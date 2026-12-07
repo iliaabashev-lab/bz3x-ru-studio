@@ -208,8 +208,15 @@ def provision(runner: AdbRunner, profile: TwinProfile, state_file: Path) -> int:
     if profile.remove_gms_for_driver:
         installed = parse_packages(runner.shell("pm", "list", "packages", "--user", str(driver_id)))
         for package in profile.gms_packages:
-            if package in installed:
-                runner.shell("pm", "uninstall", "-k", "--user", str(driver_id), package)
+            if package not in installed:
+                continue
+            # AAOS 11 запрещает удалять GMS у нового пользователя (DELETE_FAILED_USER_RESTRICTED):
+            # тогда пакет выключается, а если и это нельзя, остаётся, и это покажет проверка Parity.
+            out = runner.shell(
+                "pm", "uninstall", "-k", "--user", str(driver_id), package, check=False
+            )
+            if "Success" not in out:
+                runner.shell("pm", "disable-user", "--user", str(driver_id), package, check=False)
     runner.emu("geo", "fix", str(profile.gps_fix_lon), str(profile.gps_fix_lat))
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text(json.dumps({"driver_user_id": driver_id}) + "\n", encoding="utf-8")
