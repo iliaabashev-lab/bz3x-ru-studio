@@ -137,10 +137,17 @@ jobs:
           check "чужие службы спецвозможностей сохранены" \
             'b=$(cat "$OUT/a11y-before.txt"); [ "$b" = "null" ] || [ -z "$b" ] || D settings --user "$U" get secure enabled_accessibility_services | grep -qF "$b"'
           check "служба CarUi подключена системой" 'D dumpsys accessibility | grep "$PKG" >/dev/null'
-          want=$(printf %s "$(cat "$BZ3X_BUNDLE/config/toy-token.txt")" | sha256sum | cut -d" " -f1)
-          got=$(D cat "/storage/emulated/$U/Android/data/$PKG/files/token.sha256" 2>&1 || true)
-          echo "метка ключа на устройстве: ${got:0:16}…"
-          check "ключ облака доставлен (метка SHA-256 совпала)" '[ "$got" = "$want" ]'
+          # Папку приложения второго пользователя Android 11 не даёт читать adb, поэтому
+          # Той проверяется по своему экрану состояния после перезагрузки (uiautomator).
+          comp=$(D cmd package resolve-activity --brief --user "$U" "$PKG" | tail -1)
+          echo "экран Тои: $comp"
+          D am start -W --user "$U" -n "$comp" > /dev/null || true
+          sleep 6
+          D uiautomator dump /data/local/tmp/toy-ui.xml > /dev/null || true
+          D cat /data/local/tmp/toy-ui.xml > "$OUT/toy-ui.xml" || true
+          for item in "ключ облака" "кнопка поверх экрана" "микрофон" "кнопки машины (спецвозможности)"; do
+            check "Той сам видит: $item" "grep -qF '✓ $item' \"\$OUT/toy-ui.xml\""
+          done
           check "процесс Тои работает" 'D pidof "$PKG" | grep -q "[0-9]"'
           echo "ждём 90 с: не падает ли Той после запуска"
           sleep 90
@@ -166,7 +173,7 @@ jobs:
         run: |
           uv run --no-sync bz3x-studio car check --allow-emulator --serial "$SERIAL" \
             --adb-port "$ADB_PORT" --wait 120 --answers "$RUNNER_TEMP/answers.json" | tee "$OUT/check-2.txt"
-          log=$(find "$BZ3X_STUDIO_HOME/vehicles" -path "*toy/toy.log" | sort | tail -1)
+          log=$(find "$BZ3X_STUDIO_HOME/vehicles" -path "*/toy/*" -type f | sort | tail -1)
           [ -n "$log" ] || { echo "журнал Тои не забран"; exit 1; }
           echo "журнал Тои: $log"; tail -40 "$log"
 

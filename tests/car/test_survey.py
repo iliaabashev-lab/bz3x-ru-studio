@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -191,3 +192,13 @@ def test_report_files(tmp_path: Path) -> None:
     assert mask_vin(VIN_A) in report_text
     assert payload["vhal_vin_read"] is True
     assert (directory / "raw" / "getprop.txt").read_text(encoding="utf-8").startswith("$ getprop")
+
+
+def test_report_shows_gtmc_firmware_version() -> None:
+    """Отчёт кнопки 2 показывает прошивку GTMC: видно, стоит ли уже русская 16.08_R."""
+    facts = analyze(_outputs())
+    props = {**facts.props, "ro.vendor.gtmc.version": "GTMC_AY5T_AVNT_S273_260828_16.08_R"}
+    items = verdicts(
+        dataclasses.replace(facts, props=props), vin_item=Verdict("OK", "VIN"), registry_items=[]
+    )
+    assert Verdict("OK", "Прошивка магнитолы: GTMC_AY5T_AVNT_S273_260828_16.08_R.") in items

@@ -12,7 +12,6 @@ from bz3x_studio.registry import (
     BackupBuildMismatch,
     BackupVehicleMismatch,
     FactoryOriginalExists,
-    FirmwareDowngradeDetected,
     MergeReport,
     RegistryError,
     VehicleIdentityMismatch,
@@ -173,14 +172,17 @@ def test_history_keeps_every_visit(registry: VehicleRegistry, profile: VehiclePr
     assert registry.build(history[1].build_row_id).fingerprint == FINGERPRINT_NEWER
 
 
-def test_firmware_downgrade_blocks_visit(registry: VehicleRegistry) -> None:
+def test_reflash_to_older_build_is_recorded_not_blocked(registry: VehicleRegistry) -> None:
+    """Перепрошивка на более старую сборку (русская 16.08_R) не останавливает работу с машиной."""
     key = _register_a(registry)
     newer = _newer_profile()
     visit = registry.start_visit(newer, operator="Оператор 1")
     registry.finish_visit(visit.visit_id, status="aborted", pdi_status="not_started")
-    with pytest.raises(FirmwareDowngradeDetected, match="старше"):
-        registry.start_visit(make_profile(), operator="Оператор 1")
-    assert registry.history(key)[-1].visit_id == visit.visit_id
+    older = make_profile()
+    assert registry.newer_build(key, older.build) == FINGERPRINT_NEWER
+    assert registry.newer_build(key, newer.build) is None
+    second = registry.start_visit(older, operator="Оператор 1")
+    assert registry.history(key)[-1].visit_id == second.visit_id
 
 
 def test_factory_original_written_once(registry: VehicleRegistry, profile: VehicleProfile) -> None:

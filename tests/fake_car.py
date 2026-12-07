@@ -207,6 +207,8 @@ class FakeCar:
     props: dict[str, str] = field(default_factory=dict)
     settings: dict[tuple[str, int | None, str], str] = field(default_factory=dict)
     packages: dict[str, FakePackage] = field(default_factory=dict)
+    # Режимы appops, ещё не записанные на диск: (состояние пакета, op, прежний режим).
+    appops_unsaved: list[tuple[PackageState, str, str | None]] = field(default_factory=list)
     displays: list[FakeDisplay] = field(default_factory=_default_displays)
     # Дисплей -> тип по CarOccupantZoneManager (1 MAIN, 2 INSTRUMENT_CLUSTER).
     zones: dict[int, int] = field(default_factory=lambda: {0: 1, 2: 2})
@@ -402,6 +404,12 @@ class FakeCar:
             return lost
         self.log.append(argv)
         self.boots += 1
+        for state, op, before in reversed(self.appops_unsaved):
+            if before is None:
+                state.appops.pop(op, None)
+            else:
+                state.appops[op] = before
+        self.appops_unsaved.clear()
         if self.config_locale is not None:
             self.config_locale = self.locale() or "en-US"
         self.activities.clear()
@@ -926,11 +934,16 @@ class FakeCar:
 
     def _appops(self, argv: tuple[str, ...]) -> CommandResult:
         verb = argv[1]
+        if verb == "write-settings":
+            self.appops_unsaved.clear()
+            return self._ok(argv)
         user, rest = self._user_arg(list(argv[2:]), self.current_user)
         state = self._state(rest[0], user)
         if state is None:
             return self._err(argv, f"Error: Unknown package: {rest[0]}")
         if verb == "set":
+            # Как AppOpsService: режим ложится на диск с задержкой, до этого его теряет adb reboot.
+            self.appops_unsaved.append((state, rest[1], state.appops.get(rest[1])))
             state.appops[rest[1]] = rest[2]
             return self._ok(argv)
         if verb == "get":
@@ -1218,7 +1231,7 @@ def _is_write(command: tuple[str, ...]) -> bool:
     if head in {"svc", "mkdir", "rm", "push", "reboot"}:
         return True
     if head == "appops":
-        return command[1] == "set"
+        return command[1] in {"set", "write-settings"}
     if head == "am":
         return command[1] in {"start", "force-stop"}
     if head == "cmd" and len(command) > 3 and command[1] == "deviceidle":

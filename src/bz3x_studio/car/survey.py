@@ -252,6 +252,10 @@ def verdicts(
         )
     else:
         result.append(Verdict("ВНИМАНИЕ", f"ПО не разобрано: {facts.build_error}"))
+    # Версия прошивки GTMC (как в manifest.txt флешки): видно, стоит ли уже русская 16.08_R.
+    gtmc = sorted({v for v in facts.props.values() if re.fullmatch(r"GTMC_[A-Za-z0-9_.]+", v)})
+    if gtmc:
+        result.append(Verdict("OK", "Прошивка магнитолы: " + ", ".join(gtmc[:3]) + "."))
     result.extend(registry_items)
     selinux_ok = facts.selinux == "Enforcing"
     result.append(Verdict("OK" if selinux_ok else "ВНИМАНИЕ", f"Защита SELinux: {facts.selinux}."))

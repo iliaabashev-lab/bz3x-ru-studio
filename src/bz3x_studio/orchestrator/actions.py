@@ -486,6 +486,7 @@ def apply_action(ctx: ActionContext, action: Action) -> None:
                 action.mode,
                 write=True,
             )
+            _persist_appops(shell)
         case DeviceIdleWhitelist():
             sign = "+" if action.present else "-"
             run_checked(shell, "cmd", "deviceidle", "whitelist", sign + action.package, write=True)
@@ -517,6 +518,22 @@ def apply_action(ctx: ActionContext, action: Action) -> None:
             )
         case _:
             raise unsupported(action)
+
+
+def _persist_appops(shell: DeviceShell) -> None:
+    """Сохранить режимы appops на диск сразу.
+
+    Android пишет appops на диск с задержкой до 30 минут: adb reboot и пропавшее питание
+    такие изменения теряют (двойник AAOS 11, 08.12.2026: после перезагрузки режимы стали
+    default). Если прошивка не знает write-settings, режим всё равно сверяется после
+    перезагрузки и попадает в отчёт.
+    """
+    try:
+        run_checked(shell, "appops", "write-settings")
+    except DeviceLost:
+        raise
+    except ActionError:
+        return
 
 
 CONFIG_POLLS = 10

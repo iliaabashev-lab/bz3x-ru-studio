@@ -101,7 +101,6 @@ from bz3x_studio.orchestrator.visit import heartbeat_from
 from bz3x_studio.orchestrator.watchdog import Watchdog, launcher_package
 from bz3x_studio.paths import DataLayout, UnsafePathError
 from bz3x_studio.registry import (
-    FirmwareDowngradeDetected,
     RegistryError,
     Vehicle,
     VehicleIdentityMismatch,
@@ -558,12 +557,18 @@ def _record_in_registry(vehicle: Vehicle, facts: SurveyFacts, *, emulator: bool)
         else:
             items.append(Verdict("ВНИМАНИЕ", "Серийный номер головного устройства не прочитан."))
         if facts.build is not None:
-            try:
-                registry.record_build(vehicle.vehicle_key, facts.build)
-            except FirmwareDowngradeDetected as exc:
-                items.append(Verdict("СТОП", str(exc)))
-            else:
+            newer = registry.newer_build(vehicle.vehicle_key, facts.build)
+            registry.record_build(vehicle.vehicle_key, facts.build)
+            if newer is None:
                 items.append(Verdict("OK", "Версия ПО записана в реестр."))
+            else:
+                items.append(
+                    Verdict(
+                        "ВНИМАНИЕ",
+                        f"ПО старше, чем на прошлом визите ({newer}): машину перепрошили. "
+                        "Паспорт снят заново по новой прошивке, работа продолжается.",
+                    )
+                )
     return items
 
 
@@ -718,6 +723,15 @@ def _pull_toy(device: Device, directory: Path) -> str | None:
         if result.returncode == 0:
             got.append(name)
     if not got:
+        # Android 11 не даёт adb читать папку приложения второго пользователя: тогда
+        # берутся строки Тои из журнала Android (только чтение, ключ облака туда не пишется).
+        try:
+            lines = run_checked(device, "logcat", "-d", "-s", "Toy")
+        except ActionError:
+            lines = ""
+        if lines.strip():
+            (target / "logcat-Toy.txt").write_text(lines, encoding="utf-8")
+            return "журнал Android (logcat, папка приложения закрыта)"
         with contextlib.suppress(OSError):
             target.rmdir()
         return None
@@ -1071,6 +1085,57 @@ def cmd_loc(args: argparse.Namespace) -> int:
     return _loc_continue(args, rollback=args.action == "rollback")
 
 
+_AFTER_USB = """
+Флешка готова. Дальше:
+  1. Извлеките флешку в Windows через «Безопасное извлечение устройства».
+  2. Машина в режиме READY или на зарядке: прошивка идёт долго, питание не должно пропасть.
+  3. Вставьте флешку в USB машины. Обновление начинает сама машина (флаг svautoupdate.flag).
+  4. Не выключайте машину и не вынимайте флешку, пока машина не сообщит, что обновление
+     закончено, и не перезагрузится.
+  5. Выньте флешку, затем кнопка 2 (проверка) и кнопка 3 (запись).
+"""
+
+
+def cmd_firmware(args: argparse.Namespace) -> int:
+    """Кнопка 0: проверить прошивку и записать флешку для штатного обновления машины."""
+    from bz3x_studio.firmware import FirmwareError, drive_root, load_package, prepare_usb, verify
+
+    bundle = find_bundle()
+    source = Path(args.source) if args.source else bundle.root / "firmware"
+    try:
+        if args.action == "check":
+            package, flag = load_package(source)
+            for block in package.blocks:
+                _print(f"{package.model}: {block.ecu} → {block.target_version} ({block.file})")
+            problems = verify(package, _print)
+            for problem in problems:
+                _print(f"ОШИБКА  {problem}")
+            if not problems:
+                _print(f"Прошивка цела: суммы совпали, флаг {flag.name} на месте.")
+            return 2 if problems else 0
+        drive = args.drive or ""
+        if not drive and args.ask_drive and sys.stdin.isatty():
+            _print("Вставьте пустую флешку exFAT на 8 ГБ или больше.")
+            hint = (
+                "Буква флешки (например E): "
+                if sys.platform == "win32"
+                else ("Путь к флешке (например /Volumes/USB): ")
+            )
+            drive = input(hint).strip()
+        if not drive:
+            raise CliError("Не указана флешка: --drive E:")
+        system = os.environ.get("SYSTEMDRIVE", "C:") + "\\" if sys.platform == "win32" else "/"
+        forbidden = (Path(system), Path(bundle.root.anchor))
+        package, written = prepare_usb(
+            source, drive_root(drive), forbidden=forbidden, notify=_print
+        )
+    except FirmwareError as exc:
+        raise CliError(str(exc)) from exc
+    _print(f"Записано и сверено файлов: {len(written)} ({package.model}/ и svautoupdate.flag).")
+    _print(_AFTER_USB)
+    return 0
+
+
 def cmd_runtime(args: argparse.Namespace) -> int:
     """Печать папки переноса: код и Python с библиотеками сверяются с манифестами."""
     bundle = find_bundle()
@@ -1192,6 +1257,15 @@ def build_parser() -> argparse.ArgumentParser:
     for item in (check, backup):
         item.add_argument("--operator", default="оператор", help="имя оператора для реестра")
     car.set_defaults(handler=cmd_car)
+
+    firmware = sub.add_parser(
+        "firmware", help="кнопка 0: флешка с прошивкой для штатного обновления машины"
+    )
+    firmware.add_argument("action", choices=["check", "usb"])
+    firmware.add_argument("--source", help="архив или папка прошивки (по умолчанию firmware)")
+    firmware.add_argument("--drive", help="флешка: буква диска или точка монтирования")
+    firmware.add_argument("--ask-drive", action="store_true", help="спросить букву флешки")
+    firmware.set_defaults(handler=cmd_firmware)
 
     runtime = sub.add_parser("runtime", help="папка переноса: проверка или печать")
     runtime.add_argument("action", choices=["verify", "seal"])

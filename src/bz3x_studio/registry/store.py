@@ -353,6 +353,18 @@ class VehicleRegistry:
 
     # --- прошивки и визиты -------------------------------------------------------
 
+    def newer_build(self, vehicle_key: str, build: BuildInfo) -> str | None:
+        """Отпечаток более новой сборки с прошлых визитов, если в машине сейчас сборка старше."""
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT fingerprint, build_date_utc FROM firmware_builds WHERE vehicle_key = ?"
+                " ORDER BY build_date_utc DESC LIMIT 1",
+                (vehicle_key,),
+            ).fetchone()
+        if row is None or build.build_date_utc >= row["build_date_utc"]:
+            return None
+        return str(row["fingerprint"])
+
     def record_build(self, vehicle_key: str, build: BuildInfo) -> FirmwareBuild:
         with self._tx() as conn:
             result = self._record_build(conn, vehicle_key, build)
@@ -658,16 +670,8 @@ class VehicleRegistry:
         ).fetchone()
         if row is not None:
             return FirmwareBuild(**dict(row))
-        newest = conn.execute(
-            "SELECT fingerprint, build_date_utc FROM firmware_builds WHERE vehicle_key = ?"
-            " ORDER BY build_date_utc DESC LIMIT 1",
-            (vehicle_key,),
-        ).fetchone()
-        if newest is not None and build.build_date_utc < newest["build_date_utc"]:
-            raise FirmwareDowngradeDetected(
-                f"В машине сборка старше прошлого визита ({newest['fingerprint']}). "
-                "Понижение версии запрещено: работа остановлена."
-            )
+        # Сборка старше прошлого визита — это перепрошивка (например, на русскую 16.08_R),
+        # а не повод отказать машине: сборка записывается, отчёт кнопки 2 предупреждает.
         cursor = conn.execute(
             "INSERT INTO firmware_builds (vehicle_key, fingerprint, build_date_utc, display_id,"
             " oem_branch, sdk_int, first_seen_at) VALUES (?,?,?,?,?,?,?)",
