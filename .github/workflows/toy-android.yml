@@ -1,0 +1,60 @@
+name: toy-android
+
+# Сборка приложения ассистента ru.bz3x.assistant. На основном ПК Gradle не запускается (8 ГБ памяти),
+# поэтому APK собирается здесь и скачивается из артефакта сборки.
+on:
+  push:
+    paths:
+      - 'android/**'
+      - '.github/workflows/toy-android.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Библиотека sherpa-onnx и модели
+        run: bash android/fetch.sh
+
+      - name: Сборка APK
+        working-directory: android
+        run: |
+          # Ключ подписи живёт только в этой сборке: в репозиторий и секреты он не попадает.
+          P=$(openssl rand -hex 16)
+          keytool -genkeypair -keystore "$RUNNER_TEMP/toy.jks" -alias toy -keyalg RSA -keysize 2048 \
+            -validity 10000 -storepass "$P" -keypass "$P" -dname "CN=Toy, O=bz3x"
+          export TOY_KEYSTORE="$RUNNER_TEMP/toy.jks" TOY_KEYSTORE_PASS="$P" TOY_VERSION_CODE="${{ github.run_number }}"
+          gradle --no-daemon --stacktrace assembleRelease
+
+      - name: Проверка APK
+        working-directory: android/app/build/outputs/apk/release
+        run: |
+          ls -la
+          APK=$(ls *.apk | head -1)
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK" | head -5
+          "$BT/aapt2" dump badging "$APK" | grep -E "package:|sdkVersion|targetSdkVersion|native-code|uses-library"
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -E "foregroundServiceType|NavListener|ClusterActivity|BOOT_COMPLETED" | head
+          mv "$APK" ru.bz3x.assistant.apk
+          sha256sum ru.bz3x.assistant.apk | tee ru.bz3x.assistant.apk.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: toy-apk
+          path: |
+            android/app/build/outputs/apk/release/ru.bz3x.assistant.apk
+            android/app/build/outputs/apk/release/ru.bz3x.assistant.apk.sha256
+          retention-days: 30
+          compression-level: 0

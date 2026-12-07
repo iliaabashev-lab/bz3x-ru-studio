@@ -29,3 +29,12 @@ support-bundle-*.zip
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Сборка Android: модели и библиотеки скачивает fetch.sh в CI
+android/.gradle/
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/models/
+android/app/src/main/assets/espeak-ng-data/
+android/local.properties
+*.jks

@@ -1,0 +1,168 @@
+package ru.bz3x.assistant
+
+/**
+ * Офлайн-роутер команд (ТЗ, раздел 6, уровень 1): короткие понятные команды выполняются без сети.
+ * Фраза «сделай потише и поехали домой» делится на части; если хоть одна часть непонятна, вся фраза уходит в облако.
+ */
+object Router {
+    sealed class Hit {
+        class Do(val actions: List<Action>) : Hit()
+        class Say(val text: String) : Hit()
+        class Profile(val field: String, val value: String) : Hit()
+        object Cancel : Hit()
+    }
+
+    private fun has(t: String, vararg re: String) = re.any { Regex(it).containsMatchIn(t) }
+
+    fun parse(raw: String): Hit? {
+        val t = raw.lowercase().replace('ё', 'е').replace(Regex("(пожалуйста|плиз|будь добр),?"), " ")
+            .replace(Regex("\\s+"), " ").trim().trimEnd('.', '!', '?')
+        if (t.isEmpty()) return null
+        if (Regex("^(отмена|отмени|стоп|хватит|замолчи|не надо|ничего|молчи)$").matches(t)) return Hit.Cancel
+        say(t)?.let { return Hit.Say(it) }
+        profile(t)?.let { return it }
+        if (t.split(' ').size > 14) return null
+        val parts = t.split(Regex("\\s+(?:и|а потом|потом|затем)\\s+|,\\s*")).map { it.trim() }.filter { it.isNotEmpty() }
+        val acts = mutableListOf<Action>()
+        for (p in parts) acts += one(p) ?: return null
+        return if (acts.isEmpty()) null else Hit.Do(acts.take(4))
+    }
+
+    private fun say(t: String): String? {
+        if (has(t, "^(который час|сколько времени|сколько сейчас времени)")) {
+            val c = java.util.Calendar.getInstance()
+            val h = c.get(java.util.Calendar.HOUR_OF_DAY)
+            val m = c.get(java.util.Calendar.MINUTE)
+            return "$h " + Words.plural(h.toLong(), "час", "часа", "часов") + " $m " + Words.plural(m.toLong(), "минута", "минуты", "минут") + "."
+        }
+        if (has(t, "^(какое сегодня число|какое число|какой сегодня день|какая сегодня дата)")) {
+            return "Сегодня " + java.text.SimpleDateFormat("EEEE, d MMMM", java.util.Locale("ru")).format(java.util.Date()) + "."
+        }
+        if (has(t, "^что ты (обо мне )?помнишь")) {
+            val f = Prefs.facts()
+            val home = if (Prefs.home.isNotBlank()) "Дом: ${Prefs.home}. " else ""
+            val work = if (Prefs.work.isNotBlank()) "Работа: ${Prefs.work}. " else ""
+            return (home + work + f.joinToString(". ")).ifBlank { "Пока ничего не запомнил." }
+        }
+        if (has(t, "^забудь вс[её]")) {
+            Prefs.forgetFacts()
+            return "Забыл всё, кроме адресов дома и работы."
+        }
+        return null
+    }
+
+    private fun profile(t: String): Hit? {
+        Regex("^(?:запомни,?\\s*)?(?:мой )?(дом|адрес дома|домашний адрес)\\s*(?:—|-|:|это|находится)?\\s+(.{4,})$").find(t)?.let { return Hit.Profile("home", it.groupValues[2]) }
+        Regex("^(?:запомни,?\\s*)?(?:моя )?(работа|адрес работы)\\s*(?:—|-|:|это|находится)?\\s+(.{4,})$").find(t)?.let { return Hit.Profile("work", it.groupValues[2]) }
+        Regex("^(?:навигатор по умолчанию|всегда (?:веди|езжай) через)\\s+(.+)$").find(t)?.let {
+            val n = if (has(it.groupValues[1], "2\\s?гис|два гис|дубль")) "2gis" else "yandex"
+            return Hit.Profile("navigator", n)
+        }
+        Regex("^запомни,?\\s*(?:что\\s+)?(.{3,})$").find(t)?.let { return Hit.Profile("fact", it.groupValues[1]) }
+        return null
+    }
+
+    private fun num(t: String) = Words.number(t)
+    private fun onOff(t: String): Double? = when {
+        has(t, "выключ|отключ|убери|выруби|погаси|закрой|останови") -> 0.0
+        has(t, "включ|запусти|вруби|открой|зажги|поставь|сделай") -> 1.0
+        else -> null
+    }
+
+    private fun one(t: String): List<Action>? {
+        val n = num(t)
+        Regex("^(?:позвони|набери|звони|вызови)\\s+(.+)$").find(t)?.let { return listOf(Action("call", text = it.groupValues[1])) }
+        // Климат
+        if (has(t, "теплее|потеплее|погорячее|прибавь тепл")) return listOf(Action("climate", "warmer", n ?: 1.0))
+        if (has(t, "холоднее|похолоднее|прохладнее|попрохладнее|убавь тепл")) return listOf(Action("climate", "cooler", n ?: 1.0))
+        if (has(t, "градус") && n != null && !has(t, "улиц|снаружи|за бортом|сколько|какая|какой")) {
+            val zone = if (has(t, "пассажир")) "passenger" else if (has(t, "водител|мне")) "driver" else ""
+            return listOf(Action("climate", "temp", n, zone))
+        }
+        if (has(t, "кондиционер|кондей|кондер")) return listOf(Action("climate", "ac", onOff(t) ?: 1.0))
+        if (has(t, "обдув|обогрев (лобового|стекла|стекол)|запотел")) return listOf(Action("climate", "defrost", onOff(t) ?: 1.0))
+        if (has(t, "рециркуляц")) return listOf(Action("climate", "recirc", onOff(t) ?: 1.0))
+        if (has(t, "очист(к|и) воздуха|ионизац")) return listOf(Action("climate", "purify", onOff(t) ?: 1.0))
+        if (has(t, "вентилятор|обдув сильнее|обдув слабее")) {
+            return when {
+                n != null -> listOf(Action("climate", "fan", n))
+                has(t, "сильнее|больше|быстрее|прибавь") -> listOf(Action("climate", "fan_up"))
+                has(t, "слабее|меньше|тише|убавь") -> listOf(Action("climate", "fan_down"))
+                else -> null
+            }
+        }
+        if (has(t, "климат")) return when { has(t, "авто") -> listOf(Action("climate", "auto", 1.0)); onOff(t) == 0.0 -> listOf(Action("climate", "off")); onOff(t) == 1.0 -> listOf(Action("climate", "on")); else -> null }
+        // Подогрев
+        if (has(t, "подогрев|греть сидень|грей сидень")) {
+            val target = when { has(t, "рул") -> "wheel"; has(t, "пассажир") -> "passenger"; else -> "driver" }
+            val v = if (onOff(t) == 0.0) 0.0 else n
+            return listOf(Action("seat_heat", target, v))
+        }
+        // Громкость
+        if (has(t, "^громче|сделай громче|погромче|прибавь (звук|громкость)")) return listOf(Action("volume", "up"))
+        if (has(t, "^тише|сделай тише|потише|убавь (звук|громкость)")) return listOf(Action("volume", "down"))
+        if (has(t, "выключи звук|без звука|убери звук")) return listOf(Action("volume", "mute"))
+        if (has(t, "громкость") && n != null) return listOf(Action("volume", "set", n))
+        // Медиа
+        if (has(t, "^(пауза|поставь на паузу|останови музыку|стоп музыка)")) return listOf(Action("media", "pause"))
+        if (has(t, "следующ|дальше|переключи (трек|песню)|другую песню")) return listOf(Action("media", "next"))
+        if (has(t, "предыдущ|прошл(ую|ый) (песню|трек)")) return listOf(Action("media", "prev"))
+        if (has(t, "^(продолжи|играй|включи музыку|продолжай)")) return listOf(Action("media", "play"))
+        if (has(t, "^включи радио")) return listOf(Action("media", "source", text = "радио"))
+        // Навигация
+        if (has(t, "^(поехали |едем |вези |веди |маршрут )?(домой)$|^(поехали|едем|маршрут) домой")) return listOf(Action("navigate", nav(t), text = "дом"))
+        if (has(t, "на работу")) return listOf(Action("navigate", nav(t), text = "работа"))
+        Regex("^(?:поехали|едем|вези|веди|построй маршрут|маршрут|проложи маршрут)\\s+(?:до|в|на|к)\\s+(.+?)(?:\\s+через\\s+.+)?$").find(t)?.let { return listOf(Action("navigate", nav(t), text = it.groupValues[1])) }
+        Regex("^(?:где )?(?:ближайш(?:ая|ий|ее|ую))\\s+(.+)$").find(t)?.let { return listOf(Action("places", text = it.groupValues[1])) }
+        // Окна, багажник, сиденья
+        if (has(t, "окн|стекл") && !has(t, "обдув|обогрев")) {
+            val target = when { has(t, "водител|мо[её]") -> "driver"; has(t, "пассажир") -> "passenger"; has(t, "задн.* лев") -> "rear_left"; has(t, "задн.* прав") -> "rear_right"; has(t, "задн") -> "rear"; else -> "all" }
+            val v = when { has(t, "приоткр|чуть|немного|щел") -> n ?: 20.0; has(t, "закрой|подними") -> 0.0; has(t, "открой|опусти") -> n ?: 100.0; else -> return null }
+            return listOf(Action("window", target, v))
+        }
+        if (has(t, "багажник|пятую дверь|крышку багажника")) return onOff(t)?.let { listOf(Action("tailgate", if (it > 0) "open" else "close")) }
+        if (has(t, "разложи сиден|сиденья в кровать|кровать")) return listOf(Action("seat", "flat", 1.0))
+        Regex("(?:посадк[аеу]|положение сиденья|память сиденья)\\s*(\\d|один|два|три)").find(t)?.let { return listOf(Action("seat", "memory", num(it.groupValues[1]) ?: 1.0)) }
+        // Свет и режимы
+        if (has(t, "подсветк")) {
+            val color = Regex("(красн|син|зел[её]н|ж[её]лт|бел|фиолетов|оранжев|голуб|розов)\\S*").find(t)?.value
+            return listOf(if (color != null) Action("lights", "color", 1.0, color) else Action("lights", "ambient", onOff(t) ?: 1.0))
+        }
+        if (has(t, "спорт")) return listOf(Action("drive", "sport", onOff(t) ?: 1.0))
+        if (has(t, "эко(номичн)?\\b|экономный режим")) return listOf(Action("drive", "eco", 1.0))
+        if (has(t, "нормальный режим|комфорт")) return listOf(Action("drive", "normal", 1.0))
+        if (has(t, "рекуперац")) return listOf(Action("drive", "regen", when { has(t, "сильн|максим|больше") -> 2.0; has(t, "слаб|меньше|минимум") -> 0.0; else -> 1.0 }))
+        if (has(t, "камер|круговой обзор|360")) return listOf(Action("camera", "360", onOff(t) ?: 1.0))
+        if (has(t, "беспроводн|зарядк[уа] (для )?телефона|зарядку телефона")) return listOf(Action("charger", "phone", onOff(t) ?: 1.0))
+        // Экран и связь
+        if (has(t, "экран|яркост")) return when {
+            has(t, "ярче|светлее|прибавь") -> listOf(Action("screen", "brighter"))
+            has(t, "темнее|тусклее|убавь") -> listOf(Action("screen", "darker"))
+            n != null -> listOf(Action("screen", "set", n))
+            has(t, "выключи|погаси") -> listOf(Action("screen", "off"))
+            else -> null
+        }
+        if (has(t, "блютуз|bluetooth|блютус")) return listOf(Action("connect", "bluetooth", onOff(t) ?: 1.0))
+        if (has(t, "вай.?фай|wi.?fi|вайфай")) return listOf(Action("connect", "wifi", onOff(t) ?: 1.0))
+        if (has(t, "точк[уа] доступа|раздай интернет|раздачу")) return listOf(Action("connect", "hotspot", onOff(t) ?: 1.0))
+        // Приложения
+        Regex("^(?:открой|запусти|включи приложение)\\s+(.+)$").find(t)?.let { return listOf(Action("app", text = it.groupValues[1])) }
+        // Статус машины
+        if (has(t, "сколько (заряда|процентов)|какой заряд|заряд батаре")) return listOf(Action("car_status", text = "заряд"))
+        if (has(t, "запас хода|на сколько (хватит|километров)|сколько проед")) return listOf(Action("car_status", text = "запас хода"))
+        if (has(t, "давлени.* шин|шины")) return listOf(Action("car_status", text = "давление в шинах"))
+        // Погода
+        if (has(t, "^(какая )?погода")) {
+            val days = when { has(t, "послезавтра") -> 2.0; has(t, "завтра") -> 1.0; else -> 0.0 }
+            val city = Regex("\\bв\\s+([а-я-]{3,})").find(t)?.groupValues?.get(1)?.takeIf { !has(it, "^(городе|выходные)") } ?: ""
+            return listOf(Action("weather", value = days, text = city))
+        }
+        return null
+    }
+
+    private fun nav(t: String) = when {
+        has(t, "2\\s?гис|два гис|дубль гис|2gis") -> "2gis"
+        has(t, "яндекс") -> "yandex"
+        else -> ""
+    }
+}
