@@ -19,7 +19,7 @@ from bz3x_studio.modules.apps import plan_apps, read_apps_state
 from bz3x_studio.modules.cluster import plan_cluster, read_cluster_state
 from bz3x_studio.modules.packages import GIB, space_problem
 from bz3x_studio.modules.voice import plan_voice, read_voice_state
-from bz3x_studio.orchestrator.actions import ActionContext
+from bz3x_studio.orchestrator.actions import ActionContext, SecretResolver
 from bz3x_studio.orchestrator.executor import Executor, RunResult
 from bz3x_studio.orchestrator.journal import WalJournal
 from bz3x_studio.orchestrator.plan import build_manifest
@@ -65,13 +65,26 @@ def profile_of(car: FakeCar) -> VehicleProfile:
 
 
 def run(
-    car: FakeCar, plan: ModulePlan, profile: VehicleProfile, repo: Path, tmp: Path
+    car: FakeCar,
+    plan: ModulePlan,
+    profile: VehicleProfile,
+    repo: Path,
+    tmp: Path,
+    *,
+    secrets: SecretResolver | None = None,
+    rollback: bool = False,
 ) -> RunResult:
     catalog = load_catalog(repo)
     manifest = build_manifest(profile, plan.steps, FACTORY)
     ctx = ActionContext(car, assets=asset_resolver(repo, catalog))
+    if secrets is not None:
+        ctx = ActionContext(car, assets=asset_resolver(repo, catalog), secrets=secrets)
     journal = WalJournal(tmp / f"{manifest.manifest_id}.jsonl", manifest)
-    return Executor(manifest, journal, ctx, notify=lambda _text: None).apply()
+    executor = Executor(manifest, journal, ctx, notify=lambda _text: None)
+    result = executor.apply()
+    if rollback:
+        executor.rollback()
+    return result
 
 
 def kinds(plan: ModulePlan) -> list[str]:
@@ -178,9 +191,13 @@ def test_voice_installs_grants_background_and_launches(tmp_path: Path) -> None:
         "appop_set",
         "appop_set",
         "appop_set",
+        "appop_set",
         "deviceidle_whitelist",
+        "setting_put",
+        "setting_put",
         "app_launch",
     ]
+    assert any("config/toy-token.txt" in note for note in plan.notes)
     assert any("com.gac.voiceassistant" in note for note in plan.notes)
     assert any("программа её не меняет" in note for note in plan.notes)
     assert run(car, plan, profile, repo, tmp_path).outcome == "applied"
@@ -188,9 +205,90 @@ def test_voice_installs_grants_background_and_launches(tmp_path: Path) -> None:
     assert state.granted[MIC]
     assert state.appops["RUN_ANY_IN_BACKGROUND"] == "allow"
     assert state.stopped is False
+    assert state.appops["WRITE_SETTINGS"] == "allow"
     assert "user" in car.deviceidle[ASSISTANT]
+    assert car.settings[("secure", DRIVER, A11Y)] == CARUI
+    assert car.settings[("secure", DRIVER, "accessibility_enabled")] == "1"
     again = plan_voice(profile, read_voice_state(car, profile, app), app, sdk=30, can_hash=True)
     assert again.steps == ()
+
+
+A11Y = "enabled_accessibility_services"
+CARUI = f"{ASSISTANT}/{ASSISTANT}.CarUi"
+TOKEN = "toy-test-token-0123456789abcdef"
+
+
+def test_voice_keeps_other_services_delivers_token_and_rolls_back(tmp_path: Path) -> None:
+    car = FakeCar.android11()
+    car.settings[("secure", DRIVER, A11Y)] = "com.gac.reader/.Reader"
+    car.settings[("secure", DRIVER, "accessibility_enabled")] = "1"
+    repo, catalog = repo_with(tmp_path, (assistant_apk(), True))
+    profile = profile_of(car)
+    app = catalog.assistant
+    digest = sha256_hex(TOKEN.encode())
+    state = read_voice_state(car, profile, app)
+    plan = plan_voice(profile, state, app, sdk=30, can_hash=True, token_sha256=digest)
+    assert kinds(plan)[-3:] == ["setting_put", "app_launch", "app_configure"]
+    manifest = build_manifest(profile, plan.steps, FACTORY)
+    assert TOKEN not in manifest.model_dump_json(), "в плане только имя и SHA-256 ключа"
+
+    result = run(car, plan, profile, repo, tmp_path, secrets={"toy_token": TOKEN}.get)
+    assert result.outcome == "applied"
+    assert car.settings[("secure", DRIVER, A11Y)] == "com.gac.reader/.Reader:" + CARUI
+    marker = f"/storage/emulated/{DRIVER}/Android/data/{ASSISTANT}/files/token.sha256"
+    assert car.files[marker].decode().strip() == digest
+    for journal in tmp_path.glob("*.jsonl"):
+        assert TOKEN not in journal.read_text(encoding="utf-8")
+    again = plan_voice(
+        profile,
+        read_voice_state(car, profile, app),
+        app,
+        sdk=30,
+        can_hash=True,
+        token_sha256=digest,
+    )
+    assert again.steps == (), "ключ принят и службы включены: повторный визит ничего не делает"
+
+    other = FakeCar.android11()
+    other.settings[("secure", DRIVER, A11Y)] = "com.gac.reader/.Reader"
+    plan = plan_voice(
+        profile_of(other),
+        read_voice_state(other, profile_of(other), app),
+        app,
+        sdk=30,
+        can_hash=True,
+        token_sha256=digest,
+    )
+    run(
+        other,
+        plan,
+        profile_of(other),
+        repo,
+        tmp_path,
+        secrets={"toy_token": TOKEN}.get,
+        rollback=True,
+    )
+    assert other.settings[("secure", DRIVER, A11Y)] == "com.gac.reader/.Reader"
+    assert ("secure", DRIVER, "accessibility_enabled") not in other.settings
+
+
+def test_voice_token_changed_after_plan_rolls_back_without_leak(tmp_path: Path) -> None:
+    car = FakeCar.android11()
+    repo, catalog = repo_with(tmp_path, (assistant_apk(), True))
+    profile = profile_of(car)
+    app = catalog.assistant
+    plan = plan_voice(
+        profile,
+        read_voice_state(car, profile, app),
+        app,
+        sdk=30,
+        can_hash=True,
+        token_sha256=sha256_hex(TOKEN.encode()),
+    )
+    changed = run(car, plan, profile, repo, tmp_path, secrets={"toy_token": TOKEN + "x"}.get)
+    assert changed.outcome != "applied", "ключ изменился после плана: шаг не выполняется"
+    assert "изменился" in (changed.reason or "")
+    assert TOKEN not in (changed.reason or "")
 
 
 def test_voice_grant_refusal_is_skipped_and_other_version_refused(tmp_path: Path) -> None:

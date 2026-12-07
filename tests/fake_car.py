@@ -517,6 +517,7 @@ class FakeCar:
             "svc": self._svc,
             "mkdir": lambda a: self._ok(a),
             "rm": self._rm,
+            "cat": self._cat,
         }
         handler = handlers.get(head)
         if handler is None:
@@ -593,6 +594,12 @@ class FakeCar:
     def _apk_path(package: FakePackage, index: int) -> str:
         name = "base.apk" if index == 0 else f"split_{index}.apk"
         return f"/data/app/~~x/{package.name}-y/{name}"
+
+    def _cat(self, argv: tuple[str, ...]) -> CommandResult:
+        data = self.files.get(argv[1])
+        if data is None:
+            return self._err(argv, f"cat: {argv[1]}: No such file or directory", 1)
+        return self._ok(argv, data.decode())
 
     def _pidof(self, argv: tuple[str, ...]) -> CommandResult:
         pid = self.processes.get(argv[1])
@@ -900,6 +907,11 @@ class FakeCar:
                 )
             state.stopped = False
             self.activities.setdefault(display, []).append(component)
+            if "--es" in rest and rest[rest.index("--es") + 1] == "token":
+                # Приложение ассистента пишет SHA-256 полученного ключа в свою папку.
+                token = rest[rest.index("--es") + 2].encode()
+                marker = f"/storage/emulated/{user}/Android/data/{package}/files/token.sha256"
+                self.files[marker] = (sha256(token) + "\n").encode()
             return self._ok(
                 argv,
                 f"Starting: Intent {{ cmp={component} }}\nStatus: ok\nActivity: {component}\n"

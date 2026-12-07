@@ -141,3 +141,45 @@ def test_car_commands_need_bundle_adb(home: Path, capsys: pytest.CaptureFixture[
     assert main(["registry", "add-vehicle", "--vin", VIN_A, "--model", "Toyota bZ3X"]) == 0
     assert main(["car", "check", "--no-questions"]) == 2
     assert "Нет adb в папке переноса" in capsys.readouterr().out
+
+
+def test_pull_toy_copies_only_what_exists_and_skips_without_assistant(tmp_path: Path) -> None:
+    from collections.abc import Sequence
+
+    from bz3x_studio.car.device import AdbCar
+    from bz3x_studio.cli import _pull_toy
+    from bz3x_studio.twin.runner import AdbRunner, CommandResult
+
+    calls: list[list[str]] = []
+
+    def adb(argv: Sequence[str], timeout: float) -> CommandResult:
+        calls.append(list(argv))
+        if argv[-2:] == ["shell", "am get-current-user"]:
+            return CommandResult(tuple(argv), 0, "10\n", "")
+        if "pull" in argv and argv[-2].endswith("/toy.log"):
+            (Path(argv[-1]) / "toy.log").write_text("ok\n", encoding="utf-8")
+            return CommandResult(tuple(argv), 0, "1 file pulled\n", "")
+        return CommandResult(tuple(argv), 1, "", "remote object does not exist")
+
+    car = AdbCar(AdbRunner(Path("adb"), server_port=5039, serial="CAR", executor=adb))
+    assert _pull_toy(car, tmp_path) == "toy.log"
+    assert (tmp_path / "toy" / "toy.log").is_file()
+    assert any(
+        argv[-2] == "/storage/emulated/10/Android/data/ru.bz3x.assistant/files/ui"
+        for argv in calls
+        if "pull" in argv
+    )
+    assert not any("push" in argv or "install" in " ".join(argv) for argv in calls)
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    nothing = AdbCar(
+        AdbRunner(
+            Path("adb"),
+            server_port=5039,
+            serial="CAR",
+            executor=lambda argv, timeout: CommandResult(tuple(argv), 1, "", "нет"),
+        )
+    )
+    assert _pull_toy(nothing, empty) is None
+    assert not (empty / "toy").exists()

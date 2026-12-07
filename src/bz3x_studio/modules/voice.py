@@ -6,6 +6,14 @@
 (appops и белый список deviceidle) и один раз запускает приложение, чтобы оно
 вышло из состояния «остановлено» и получало событие загрузки.
 
+Кнопки экранов машины Той нажимает через свою службу спецвозможностей CarUi: модуль
+дописывает её в secure-настройку enabled_accessibility_services водителя, не трогая чужие
+службы, и включает accessibility_enabled. Откат возвращает прежние значения.
+
+Ключ облака (config/toy-token.txt) передаётся приложению командой am start. В план и журнал
+отката попадают только имя ключа и его SHA-256; приложение пишет SHA-256 полученного ключа в
+свою папку, поэтому повторный визит шаг не повторяет.
+
 Перед записью читаются аудиофокус и активные записи с микрофона: если штатный
 движок держит микрофон, это попадает в отчёт.
 """
@@ -13,10 +21,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Final
 
 from bz3x_studio.apps.catalog import CatalogApp
 from bz3x_studio.car.parsers import AudioFacts, parse_audio, parse_role_holders
-from bz3x_studio.contracts.rollback_manifest import AppForceStop, AppLaunch
+from bz3x_studio.contracts.rollback_manifest import (
+    AppConfigure,
+    AppForceStop,
+    AppLaunch,
+    SettingPut,
+    SettingRestore,
+    expand_component,
+)
 from bz3x_studio.contracts.vehicle_profile import VehicleProfile
 from bz3x_studio.modules import MODULE_TITLES, ModulePlan
 from bz3x_studio.modules.packages import (
@@ -32,13 +48,32 @@ from bz3x_studio.modules.packages import (
     space_problem,
     with_canary,
 )
-from bz3x_studio.orchestrator.actions import DeviceShell, parse_deviceidle
+from bz3x_studio.orchestrator.actions import (
+    ActionError,
+    DeviceLost,
+    DeviceShell,
+    parse_deviceidle,
+    read_config_marker,
+    read_setting,
+)
 from bz3x_studio.orchestrator.plan import PlannedStep
 
 MODULE = "voice"
 TITLE = MODULE_TITLES[MODULE]
 ASSISTANT_ROLE = "android.app.role.ASSISTANT"
-VOICE_OPS = ("SYSTEM_ALERT_WINDOW", *BACKGROUND_OPS)
+VOICE_OPS = ("SYSTEM_ALERT_WINDOW", "WRITE_SETTINGS", *BACKGROUND_OPS)
+CAR_UI = ".CarUi"
+A11Y_SERVICES = "enabled_accessibility_services"
+A11Y_ENABLED = "accessibility_enabled"
+TOKEN_SECRET: Final = "toy_token"  # noqa: S105 - имя секрета, не значение
+
+
+@dataclass(frozen=True, slots=True)
+class SecureSetting:
+    """Значение secure-настройки водителя; readable=False: машина не дала его прочитать."""
+
+    readable: bool
+    value: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +83,18 @@ class VoiceState:
     audio: AudioFacts
     role_holders: tuple[str, ...]
     free_bytes: int | None
+    a11y_services: SecureSetting = SecureSetting(readable=False)
+    a11y_enabled: SecureSetting = SecureSetting(readable=False)
+    token_marker: str | None = None
+
+
+def _secure(shell: DeviceShell, key: str, user_id: int) -> SecureSetting:
+    try:
+        return SecureSetting(True, read_setting(shell, "secure", key, user_id))
+    except DeviceLost:
+        raise
+    except ActionError:
+        return SecureSetting(readable=False)
 
 
 def read_voice_state(
@@ -66,7 +113,62 @@ def read_voice_state(
         audio=parse_audio(read_quiet(shell, "dumpsys", "audio")),
         role_holders=parse_role_holders(roles),
         free_bytes=read_free_bytes(shell),
+        a11y_services=_secure(shell, A11Y_SERVICES, driver),
+        a11y_enabled=_secure(shell, A11Y_ENABLED, driver),
+        token_marker=(
+            read_config_marker(shell, app.package, driver)
+            if app is not None and assistant is not None and assistant.for_driver
+            else None
+        ),
     )
+
+
+def accessibility_steps(
+    package: str, state: VoiceState, *, driver: int
+) -> tuple[list[PlannedStep], list[str]]:
+    """Служба CarUi в списке спецвозможностей водителя и общий выключатель спецвозможностей."""
+    service = expand_component(f"{package}/{CAR_UI}")
+    if not state.a11y_services.readable or not state.a11y_enabled.readable:
+        return [], [
+            "Настройки спецвозможностей не читаются: службу «Той, кнопки машины» водитель "
+            "включит сам в Настройки → Спецвозможности."
+        ]
+    current = state.a11y_services.value
+    names = [item for item in (current or "").split(":") if item]
+    steps: list[PlannedStep] = []
+    if service not in {expand_component(item) for item in names if "/" in item}:
+        steps.append(
+            PlannedStep(
+                step_id="voice-carui",
+                module=MODULE,
+                action=SettingPut(
+                    namespace="secure",
+                    key=A11Y_SERVICES,
+                    user_id=driver,
+                    value=":".join([*names, service]),
+                ),
+                compensation=SettingRestore(
+                    namespace="secure", key=A11Y_SERVICES, user_id=driver, previous_value=current
+                ),
+                optional=True,
+            )
+        )
+    if state.a11y_enabled.value != "1":
+        steps.append(
+            PlannedStep(
+                step_id="voice-a11y-on",
+                module=MODULE,
+                action=SettingPut(namespace="secure", key=A11Y_ENABLED, user_id=driver, value="1"),
+                compensation=SettingRestore(
+                    namespace="secure",
+                    key=A11Y_ENABLED,
+                    user_id=driver,
+                    previous_value=state.a11y_enabled.value,
+                ),
+                optional=True,
+            )
+        )
+    return steps, []
 
 
 def audio_notes(state: VoiceState, package: str | None) -> list[str]:
@@ -99,7 +201,9 @@ def plan_voice(
     sdk: int,
     can_hash: bool,
     planned: frozenset[str] = frozenset(),
+    token_sha256: str | None = None,
 ) -> ModulePlan:
+    """token_sha256: SHA-256 ключа облака из папки переноса или None, если ключа там нет."""
     notes = audio_notes(state, app.package if app is not None else None)
     if app is None:
         return ModulePlan(
@@ -137,6 +241,9 @@ def plan_voice(
     )
     if app.background:
         steps += deviceidle_step(app.package, state.whitelist, module=MODULE, prefix="voice")
+    a11y, a11y_notes = accessibility_steps(app.package, state, driver=driver)
+    steps += a11y
+    notes += a11y_notes
     if app.launch is not None and current.stopped is not False:
         steps.append(
             PlannedStep(
@@ -145,6 +252,25 @@ def plan_voice(
                 action=AppLaunch(component=app.launch, user_id=driver),
                 compensation=AppForceStop(package=app.package, user_id=driver),
             )
+        )
+    if app.launch is not None and token_sha256 is not None and state.token_marker != token_sha256:
+        steps.append(
+            PlannedStep(
+                step_id="voice-token",
+                module=MODULE,
+                action=AppConfigure(
+                    component=app.launch,
+                    user_id=driver,
+                    secret=TOKEN_SECRET,
+                    secret_sha256=token_sha256,
+                ),
+                compensation=AppForceStop(package=app.package, user_id=driver),
+            )
+        )
+    elif token_sha256 is None:
+        notes.append(
+            "Ключа облака нет в config/toy-token.txt: Той будет отвечать только на команды "
+            "машины без облака, пока ключ не передан."
         )
     if not steps:
         notes.append("Ассистент уже установлен и настроен.")

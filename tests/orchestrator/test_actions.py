@@ -13,6 +13,7 @@ from bz3x_studio.car.device import AdbCar, DebugLog, mask_vins
 from bz3x_studio.contracts.common import sha256_hex
 from bz3x_studio.contracts.rollback_manifest import (
     Action,
+    AppConfigure,
     AppForceStop,
     AppLaunch,
     AppOpSet,
@@ -31,6 +32,7 @@ from bz3x_studio.orchestrator.actions import (
     DeviceLost,
     PermissionDenied,
     apply_action,
+    config_marker,
     verify_action,
 )
 from bz3x_studio.twin.runner import AdbRunner, CommandResult
@@ -230,3 +232,48 @@ def test_vin_masking_keeps_hashes() -> None:
     assert mask_vins(f"{VIN_A} {digest} 12345678901234567") == (
         f"LZZ{'*' * 10}{VIN_A[-4:]} {digest} 12345678901234567"
     )
+
+
+# --- ключ облака ассистента ---------------------------------------------------------------
+
+SECRET = "toy-test-token-fedcba9876543210"
+
+
+def configure(secret_sha256: str) -> AppConfigure:
+    return AppConfigure(
+        component=f"{APP}/.MainActivity",
+        user_id=10,
+        secret="toy_token",
+        secret_sha256=secret_sha256,
+    )
+
+
+def test_configure_error_and_debug_log_hide_token(tmp_path: Path) -> None:
+    car = FakeCar.android11()
+    car.fail["am start"] = "Error: Activity not started, unable to resolve Intent"
+    ctx = ActionContext(car, secrets={"toy_token": SECRET}.get)
+    with pytest.raises(ActionError) as caught:
+        apply_action(ctx, configure(sha256_hex(SECRET.encode())))
+    assert SECRET not in str(caught.value)
+    assert "***" in str(caught.value)
+    log = DebugLog(tmp_path / "debug.jsonl")
+    log.write("adb", command=f"am start -n {APP}/.MainActivity --es token {SECRET}")
+    log.close()
+    assert SECRET not in (tmp_path / "debug.jsonl").read_text(encoding="utf-8")
+
+
+def test_configure_without_secret_in_bundle_is_refused() -> None:
+    car = FakeCar.android11()
+    with pytest.raises(CorruptTransfer):
+        apply_action(ActionContext(car), configure("0" * 64))
+    assert not any(command[0] == "am" for command in car.log), "без ключа машина не трогается"
+
+
+def test_configure_verify_reads_marker() -> None:
+    car = FakeCar.android11()
+    action = configure(sha256_hex(SECRET.encode()))
+    assert verify_action(ActionContext(car), action) is None, "отметки нет: проверка не мешает"
+    car.files[config_marker(APP, 10)] = b"%s\n" % (b"1" * 64)
+    assert verify_action(ActionContext(car), action) is not None
+    car.files[config_marker(APP, 10)] = (sha256_hex(SECRET.encode()) + "\n").encode()
+    assert verify_action(ActionContext(car), action) is None

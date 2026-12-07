@@ -19,8 +19,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from bz3x_studio import __version__
-from bz3x_studio.apps.catalog import asset_resolver
+from bz3x_studio.apps.catalog import ASSISTANT_PACKAGE, asset_resolver
 from bz3x_studio.apps.catalog import load_catalog as load_app_catalog
+from bz3x_studio.apps.secrets import secret_resolver
 from bz3x_studio.backup.factory import BackupError, ensure_snapshot
 from bz3x_studio.bundle import (
     find_bundle,
@@ -691,6 +692,38 @@ def _passport(
     return items
 
 
+# Что забирается у ассистента: журнал, выученные кнопки, записи режима обучения (снимки экранов).
+TOY_FILES = (("toy.log", 60.0), ("carui.json", 60.0), ("ui", 900.0))
+
+
+def _pull_toy(device: Device, directory: Path) -> str | None:
+    """Файлы Тои с машины в папку toy рядом с отчётом. None: Тои нет или папка не читается."""
+    if not isinstance(device, AdbCar):
+        return None
+    try:
+        user = run_checked(device, "am", "get-current-user").strip()
+    except ActionError:
+        return None
+    if not user.isdigit():
+        return None
+    base = f"/storage/emulated/{user}/Android/data/{ASSISTANT_PACKAGE}/files"
+    target = directory / "toy"
+    target.mkdir(exist_ok=True)
+    got: list[str] = []
+    for name, timeout_s in TOY_FILES:
+        try:
+            result = device.pull(f"{base}/{name}", target, timeout_s)
+        except subprocess.TimeoutExpired:
+            continue
+        if result.returncode == 0:
+            got.append(name)
+    if not got:
+        with contextlib.suppress(OSError):
+            target.rmdir()
+        return None
+    return ", ".join(got)
+
+
 def _car_check(args: argparse.Namespace) -> int:
     layout = _layout()
     with _open_registry() as registry:
@@ -707,6 +740,7 @@ def _car_check(args: argparse.Namespace) -> int:
         with _car_session(args, log) as (device, serial):
             _print(f"Машина на связи ({serial}). Читаю данные, в машине ничего не меняется ...")
             probes = run_phase0(device)
+            toy = _pull_toy(device, directory) if probes["getprop"].ok else None
     finally:
         log.close()
     if not probes["getprop"].ok:
@@ -725,6 +759,8 @@ def _car_check(args: argparse.Namespace) -> int:
     )
     items = verdicts(facts, vin_item=vin_item, registry_items=registry_items)
     items += [Verdict(level, text) for level, text in capability_lines(caps)]
+    if toy is not None:
+        items.append(Verdict("OK", f"Ассистент Той: забраны {toy} (папка toy рядом с отчётом)."))
     if vin_item.level != "СТОП":
         items += _passport(args, probes, caps, vehicle, directory, emulator=emulator)
     model = f"{vehicle.model_name} {vehicle.model_year or ''}".strip()
@@ -993,6 +1029,7 @@ def _loc_continue(args: argparse.Namespace, *, rollback: bool) -> int:
             shell,
             assets=asset_resolver(repo, load_app_catalog(repo)),
             sessions_file=directory.parents[1] / SESSION_LEDGER,
+            secrets=secret_resolver(),
         )
         if rollback:
             if not manifest.rollback_plan(journal.states):

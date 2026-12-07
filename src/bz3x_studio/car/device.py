@@ -22,6 +22,7 @@ from typing import IO
 
 from bz3x_studio.contracts.common import utc_now
 from bz3x_studio.identity import mask_vin
+from bz3x_studio.redact import redact
 from bz3x_studio.twin.runner import AdbRunner, CommandResult, remote_command
 
 DEFAULT_TIMEOUT_S = 60.0
@@ -48,7 +49,7 @@ class DebugLog:
     def write(self, kind: str, **fields: object) -> None:
         record: dict[str, object] = {"at": self._clock().isoformat(), "kind": kind}
         for key, value in fields.items():
-            record[key] = mask_vins(value) if isinstance(value, str) else value
+            record[key] = redact(mask_vins(value)) if isinstance(value, str) else value
         self._file.write(json.dumps(record, ensure_ascii=False) + "\n")
         self._file.flush()
 
@@ -108,6 +109,10 @@ class AdbCar:
 
     def push(self, local: Path, remote: str, timeout_s: float) -> CommandResult:
         return self._execute(["push", str(local), remote], timeout_s, f"push {local.name} {remote}")
+
+    def pull(self, remote: str, local: Path, timeout_s: float = DEFAULT_TIMEOUT_S) -> CommandResult:
+        """Копия файла или папки с машины на ноутбук: машина при этом не меняется."""
+        return self._execute(["pull", remote, str(local)], timeout_s, f"pull {remote}")
 
     def reboot(self, timeout_s: float = REBOOT_TIMEOUT_S) -> CommandResult:
         """Обычная перезагрузка Android (не в загрузчик и не в recovery)."""

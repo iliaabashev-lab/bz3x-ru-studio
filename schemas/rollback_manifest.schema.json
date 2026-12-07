@@ -1,5 +1,47 @@
 {
   "$defs": {
+    "AppConfigure": {
+      "additionalProperties": false,
+      "description": "Ключ облака приложению ассистента.\n\nВ журнал пишутся только имя ключа и его SHA-256: значение исполнитель берёт из папки переноса\nв момент выполнения и в журналах заменяет звёздочками.",
+      "properties": {
+        "component": {
+          "maxLength": 300,
+          "pattern": "^[a-zA-Z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+/\\.?[A-Za-z_][A-Za-z0-9_.$]*$",
+          "title": "Component",
+          "type": "string"
+        },
+        "kind": {
+          "const": "app_configure",
+          "default": "app_configure",
+          "title": "Kind",
+          "type": "string"
+        },
+        "secret": {
+          "const": "toy_token",
+          "title": "Secret",
+          "type": "string"
+        },
+        "secret_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Secret Sha256",
+          "type": "string"
+        },
+        "user_id": {
+          "maximum": 21474,
+          "minimum": 0,
+          "title": "User Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "component",
+        "user_id",
+        "secret",
+        "secret_sha256"
+      ],
+      "title": "AppConfigure",
+      "type": "object"
+    },
     "AppForceStop": {
       "additionalProperties": false,
       "properties": {
@@ -823,6 +865,7 @@
         "action": {
           "discriminator": {
             "mapping": {
+              "app_configure": "#/$defs/AppConfigure",
               "app_force_stop": "#/$defs/AppForceStop",
               "app_launch": "#/$defs/AppLaunch",
               "appop_set": "#/$defs/AppOpSet",
@@ -897,6 +940,9 @@
             },
             {
               "$ref": "#/$defs/AppLaunch"
+            },
+            {
+              "$ref": "#/$defs/AppConfigure"
             },
             {
               "$ref": "#/$defs/AppForceStop"
@@ -918,6 +964,7 @@
         "compensation": {
           "discriminator": {
             "mapping": {
+              "app_configure": "#/$defs/AppConfigure",
               "app_force_stop": "#/$defs/AppForceStop",
               "app_launch": "#/$defs/AppLaunch",
               "appop_set": "#/$defs/AppOpSet",
@@ -992,6 +1039,9 @@
             },
             {
               "$ref": "#/$defs/AppLaunch"
+            },
+            {
+              "$ref": "#/$defs/AppConfigure"
             },
             {
               "$ref": "#/$defs/AppForceStop"

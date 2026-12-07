@@ -281,6 +281,27 @@ class AppLaunch(_UserScoped):
         return ("app_process", self.package, self.user_id)
 
 
+class AppConfigure(_UserScoped):
+    """Ключ облака приложению ассистента.
+
+    В журнал пишутся только имя ключа и его SHA-256: значение исполнитель берёт из папки переноса
+    в момент выполнения и в журналах заменяет звёздочками.
+    """
+
+    kind: Literal["app_configure"] = "app_configure"
+    component: ComponentName
+    user_id: AndroidUserId
+    secret: Literal["toy_token"]
+    secret_sha256: Sha256Hex
+
+    @property
+    def package(self) -> str:
+        return component_package(self.component)
+
+    def target(self) -> tuple[object, ...]:
+        return ("app_process", self.package, self.user_id)
+
+
 class AppForceStop(_UserScoped):
     kind: Literal["app_force_stop"] = "app_force_stop"
     package: PackageName
@@ -327,6 +348,7 @@ Action = Annotated[
     | DeviceIdleWhitelist
     | NotificationListenerSet
     | AppLaunch
+    | AppConfigure
     | AppForceStop
     | FilePush
     | FileRemove,
@@ -347,6 +369,8 @@ COMPENSATIONS: dict[str, frozenset[str]] = {
     "deviceidle_whitelist": frozenset({"deviceidle_whitelist"}),
     "notification_listener": frozenset({"notification_listener"}),
     "app_launch": frozenset({"app_force_stop"}),
+    # Ключ облака остаётся в приложении до удаления пакета; откат останавливает приложение.
+    "app_configure": frozenset({"app_force_stop"}),
     "file_push": frozenset({"file_remove"}),
 }
 

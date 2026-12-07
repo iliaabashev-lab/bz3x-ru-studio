@@ -16,10 +16,12 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
 import subprocess
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +29,7 @@ from typing import Protocol
 
 from bz3x_studio.contracts.rollback_manifest import (
     Action,
+    AppConfigure,
     AppForceStop,
     AppLaunch,
     AppOpSet,
@@ -43,6 +46,7 @@ from bz3x_studio.contracts.rollback_manifest import (
     UninstallPackage,
     expand_component,
 )
+from bz3x_studio.redact import redact, register_secret
 from bz3x_studio.twin.runner import CommandResult
 
 DeviceShell = Callable[[Sequence[str]], CommandResult]
@@ -82,6 +86,7 @@ SUPPORTED_KINDS = frozenset(
         "deviceidle_whitelist",
         "notification_listener",
         "app_launch",
+        "app_configure",
         "app_force_stop",
         "install_package",
         "uninstall_package",
@@ -373,10 +378,16 @@ def remote_sha256(shell: DeviceShell, path: str) -> str | None:
 
 AssetResolver = Callable[[str], Path]
 Heartbeat = Callable[[], None]
+# Имя секрета -> значение из папки переноса или None, если файла нет.
+SecretResolver = Callable[[str], str | None]
 
 
 def _no_assets(sha256: str) -> Path:
     raise ActionError(f"файла с SHA-256 {sha256[:12]}… нет в оффлайн-репозитории")
+
+
+def _no_secrets(name: str) -> str | None:
+    return None
 
 
 def _no_heartbeat() -> None:
@@ -425,6 +436,7 @@ class ActionContext:
     assets: AssetResolver = _no_assets
     heartbeat: Heartbeat = _no_heartbeat
     sessions_file: Path | None = None
+    secrets: SecretResolver = _no_secrets
 
 
 def unsupported(action: Action) -> UnsupportedAction:
@@ -488,6 +500,8 @@ def apply_action(ctx: ActionContext, action: Action) -> None:
                 args += ["--display", str(action.display_id)]
             ctx.heartbeat()
             run_long_checked(ctx.device, [*args, "-n", action.component], LAUNCH_TIMEOUT_S)
+        case AppConfigure():
+            _configure(ctx, action)
         case AppForceStop():
             user = str(action.user_id)
             run_checked(shell, "am", "force-stop", "--user", user, action.package, write=True)
@@ -502,6 +516,50 @@ def apply_action(ctx: ActionContext, action: Action) -> None:
             )
         case _:
             raise unsupported(action)
+
+
+CONFIG_POLLS = 10
+CONFIG_POLL_S = 0.5
+_sleep = time.sleep
+
+
+def config_marker(package: str, user_id: int) -> str:
+    """Файл, в который приложение ассистента пишет SHA-256 полученного ключа облака."""
+    return f"/storage/emulated/{user_id}/Android/data/{package}/files/token.sha256"
+
+
+def read_config_marker(shell: DeviceShell, package: str, user_id: int) -> str | None:
+    """SHA-256 ключа, уже полученного приложением; None, если файла нет или он не читается."""
+    try:
+        value = run_checked(shell, "cat", config_marker(package, user_id)).strip().lower()
+    except DeviceLost:
+        raise
+    except ActionError:
+        return None
+    return value if re.fullmatch(r"[0-9a-f]{64}", value) else None
+
+
+def _configure(ctx: ActionContext, action: AppConfigure) -> None:
+    value = ctx.secrets(action.secret)
+    if value is None:
+        raise CorruptTransfer(f"в папке переноса нет секрета {action.secret}")
+    if hashlib.sha256(value.encode()).hexdigest() != action.secret_sha256:
+        raise CorruptTransfer(f"секрет {action.secret} в папке переноса изменился после плана")
+    register_secret(value)
+    args = ["am", "start", "-W", "--user", str(action.user_id), "-n", action.component]
+    ctx.heartbeat()
+    try:
+        run_long_checked(
+            ctx.device, [*args, "--es", "token", value, "--ez", "quiet", "true"], LAUNCH_TIMEOUT_S
+        )
+    except ActionError as exc:
+        raise type(exc)(redact(str(exc))) from None
+    # Уже открытый экран получает ключ в onNewIntent чуть позже, чем am start -W вернётся.
+    for _ in range(CONFIG_POLLS):
+        marker = read_config_marker(ctx.device, action.package, action.user_id)
+        if marker == action.secret_sha256:
+            return
+        _sleep(CONFIG_POLL_S)
 
 
 def _install(ctx: ActionContext, action: InstallPackage) -> None:
@@ -636,6 +694,12 @@ def verify_action(ctx: ActionContext, action: Action) -> str | None:
                 if action.display_id not in activity_displays(dump, action.component):
                     return f"{action.component} не открылся на дисплее {action.display_id}"
             return None
+        case AppConfigure():
+            # Машина может не дать shell читать папку приложения: тогда проверка не делается.
+            got = read_config_marker(shell, action.package, action.user_id)
+            if got is None or got == action.secret_sha256:
+                return None
+            return f"{action.package}: ключ облака не принят"
         case AppForceStop():
             state = read_package_user_state(shell, action.package, action.user_id)
             if state is None or not state.installed or state.stopped is not False:
@@ -702,6 +766,8 @@ def describe_action(action: Action) -> str:
         case AppLaunch():
             where = f" на дисплее {action.display_id}" if action.display_id is not None else ""
             return f"запустить {action.component}{where}"
+        case AppConfigure():
+            return f"передать ключ облака приложению {action.package}"
         case AppForceStop():
             return f"остановить {action.package}"
         case InstallPackage():

@@ -27,6 +27,7 @@ from bz3x_studio.apps.catalog import (
     load_catalog,
     verify_app_files,
 )
+from bz3x_studio.apps.secrets import secret_resolver, token_sha256
 from bz3x_studio.backup.factory import ensure_snapshot
 from bz3x_studio.bundle import find_bundle
 from bz3x_studio.car.connect import CAR_ADB_PORT, CarConnectError
@@ -196,7 +197,15 @@ def plan_module(
         return plan_cluster(profile, state, assistant, can_hash=can_hash, planned=planned)
     if module == "voice":
         voice = read_voice_state(device, profile, assistant)
-        return plan_voice(profile, voice, assistant, sdk=sdk, can_hash=can_hash, planned=planned)
+        return plan_voice(
+            profile,
+            voice,
+            assistant,
+            sdk=sdk,
+            can_hash=can_hash,
+            planned=planned,
+            token_sha256=token_sha256(),
+        )
     apps = catalog.regular
     found = read_apps_state(device, profile, apps)
     return plan_apps(profile, found, apps, sdk=sdk, can_hash=can_hash, planned=planned)
@@ -408,6 +417,7 @@ def _write(
             assets=asset_resolver(context.repo, context.catalog),
             heartbeat=heartbeat_from(watchdog.guard),
             sessions_file=vehicle_dir / SESSION_LEDGER,
+            secrets=secret_resolver(),
         )
         pending = unfinished_runs(vehicle_dir, visit.visit_id)
         if pending:

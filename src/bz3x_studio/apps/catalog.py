@@ -63,6 +63,10 @@ ASSISTANT_PERMISSIONS = (
 # командой pm grant, и API, после которого оно больше не runtime (None: действует).
 GRANTABLE: dict[str, tuple[int, int | None]] = {
     RECORD_AUDIO: (23, None),
+    "android.permission.READ_CONTACTS": (23, None),
+    "android.permission.CALL_PHONE": (23, None),
+    "android.permission.READ_PHONE_STATE": (23, None),
+    "android.car.permission.CAR_SPEED": (28, None),
     "android.permission.ACCESS_FINE_LOCATION": (23, None),
     "android.permission.ACCESS_COARSE_LOCATION": (23, None),
     "android.permission.READ_EXTERNAL_STORAGE": (23, 32),
