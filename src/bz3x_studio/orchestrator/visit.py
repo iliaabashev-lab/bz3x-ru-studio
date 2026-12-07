@@ -60,6 +60,7 @@ from bz3x_studio.twin.runner import CommandResult
 
 BOOT_POLL_S = 5.0
 BOOT_TIMEOUT_S = 300.0
+STABLE_POLLS = 3
 USER_TIMEOUT_S = 180.0
 WAIT_DEVICE_TIMEOUT_S = 300.0
 
@@ -245,10 +246,13 @@ def wait_until_booted(
     ):
         return f"магнитола не загрузилась за {BOOT_TIMEOUT_S:.0f} с"
     notify("Магнитола загрузилась, жду профиль водителя на экране ...")
+    # Android 11 через секунды после загрузки перезапускает adbd, и связь на миг пропадает:
+    # проверка записанного начинается, только когда водитель на экране STABLE_POLLS опросов подряд.
     if not _poll(
         lambda: run_checked(shell, "am", "get-current-user").strip() == str(driver_user_id),
         USER_TIMEOUT_S,
         sleep,
+        need=STABLE_POLLS,
     ):
         return (
             f"после загрузки на экране не водитель (ждал {USER_TIMEOUT_S:.0f} с): "
@@ -257,14 +261,23 @@ def wait_until_booted(
     return None
 
 
-def _poll(check: Callable[[], bool], timeout_s: float, sleep: Callable[[float], None]) -> bool:
-    for _attempt in range(int(timeout_s // BOOT_POLL_S) + 1):
+def _poll(
+    check: Callable[[], bool],
+    timeout_s: float,
+    sleep: Callable[[float], None],
+    *,
+    need: int = 1,
+) -> bool:
+    """True, когда check() прошёл need опросов подряд; ошибка связи обнуляет счёт."""
+    streak = 0
+    for _attempt in range(int(timeout_s // BOOT_POLL_S) + need):
         try:
             ready = check()
         except ActionError:
             # Во время загрузки adb и службы отвечают ошибкой: это ещё не сбой.
             ready = False
-        if ready:
+        streak = streak + 1 if ready else 0
+        if streak >= need:
             return True
         sleep(BOOT_POLL_S)
     return False

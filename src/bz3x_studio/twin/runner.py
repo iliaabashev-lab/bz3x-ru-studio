@@ -148,6 +148,7 @@ class AdbRunner:
         timeout_s: float = 900,
         poll_s: float = 5,
         *,
+        stable: int = 3,
         alive: Callable[[], bool] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
@@ -155,10 +156,13 @@ class AdbRunner:
         """Ждёт sys.boot_completed=1 короткими опросами.
 
         Без `adb wait-for-device`: он висит до конца тайм-аута, даже если эмулятор
-        уже упал. alive() сообщает, жив ли процесс эмулятора.
+        уже упал. alive() сообщает, жив ли процесс эмулятора. AAOS 11 сразу после
+        загрузки перезапускает adbd (device offline на пару секунд), поэтому загрузка
+        засчитывается после stable ответов «1» подряд.
         """
         deadline = clock() + timeout_s
         last_error = ""
+        streak = 0
         while True:
             if alive is not None and not alive():
                 raise TwinCommandError("эмулятор завершился, не загрузившись")
@@ -168,10 +172,11 @@ class AdbRunner:
                 )
             except subprocess.TimeoutExpired:
                 result = None
-            if result is not None and result.returncode == 0:
-                if result.stdout.strip() == "1":
-                    return
-            elif result is not None:
+            booted = result is not None and result.returncode == 0 and result.stdout.strip() == "1"
+            streak = streak + 1 if booted else 0
+            if streak >= stable:
+                return
+            if result is not None and result.returncode != 0:
                 last_error = (result.stderr or result.stdout).strip()
             if clock() >= deadline:
                 message = f"двойник не загрузился за {timeout_s:.0f} с"

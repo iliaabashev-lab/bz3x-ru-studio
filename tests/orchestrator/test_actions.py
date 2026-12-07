@@ -32,6 +32,7 @@ from bz3x_studio.orchestrator.actions import (
     DeviceLost,
     PermissionDenied,
     apply_action,
+    classify,
     config_marker,
     verify_action,
 )
@@ -105,6 +106,21 @@ def test_push_timeout_is_lost_link(tmp_path: Path) -> None:
     assets, shas = repo(tmp_path, fake_apk(APP, 3))
     with pytest.raises(DeviceLost):
         apply_action(context(car, assets), install_action(shas))
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "error: device offline",
+        "adb: device offline",
+        "adb: device 'R3CN30ABCDE' not found",
+        "adb: no devices/emulators found",
+        "error: closed",
+    ],
+)
+def test_lost_link_in_old_and_new_adb_wording(message: str) -> None:
+    # platform-tools 3x пишут «adb: device offline»: это обрыв (пауза), а не сбой шага.
+    assert isinstance(classify(message), DeviceLost)
 
 
 def test_other_installed_version_is_refused(tmp_path: Path) -> None:

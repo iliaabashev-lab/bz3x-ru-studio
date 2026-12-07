@@ -96,9 +96,10 @@ SUPPORTED_KINDS = frozenset(
 ENABLED_CODES: dict[str, int] = {"default": 0, "enabled": 1, "disabled_user": 3}
 _ENABLED_VERBS = {"default": "default-state", "enabled": "enable", "disabled_user": "disable-user"}
 
-# Так adb сообщает, что устройства больше нет на связи.
+# Так adb сообщает, что устройства больше нет на связи. Старые версии пишут «error: …»,
+# platform-tools 3x пишут «adb: device offline»: обе формы значат обрыв, а не сбой шага.
 _LINK_LOST = re.compile(
-    r"error: (device .*not found|device offline|no devices/emulators found|closed|"
+    r"(?:error|adb): (device .*not found|device offline|no devices/emulators found|closed|"
     r"protocol fault)|connection reset|device still authorizing|device unauthorized",
     re.IGNORECASE,
 )

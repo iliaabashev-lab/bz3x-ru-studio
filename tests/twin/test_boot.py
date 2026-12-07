@@ -42,8 +42,15 @@ def _runner(boot: Boot) -> AdbRunner:
 def test_boot_completes_after_device_appears() -> None:
     boot = Boot(["offline", None, "", "0", "1"])
     _runner(boot).wait_for_boot(timeout_s=60, poll_s=5, sleep=boot.sleep, clock=boot.clock)
+    # «1» должна прийти три опроса подряд: AAOS 11 перезапускает adbd сразу после загрузки.
+    assert boot.polls == 7
+    assert boot.now == pytest.approx(30)
+
+
+def test_adbd_restart_after_boot_resets_the_count() -> None:
+    boot = Boot(["1", "offline", "1", "1", "1"])
+    _runner(boot).wait_for_boot(timeout_s=60, poll_s=5, sleep=boot.sleep, clock=boot.clock)
     assert boot.polls == 5
-    assert boot.now == pytest.approx(20)
 
 
 def test_dead_emulator_fails_fast() -> None:
