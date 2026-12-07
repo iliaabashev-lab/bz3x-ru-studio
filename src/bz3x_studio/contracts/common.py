@@ -67,6 +67,13 @@ PackageName = Annotated[
     str,
     StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$", max_length=255),
 ]
+# Пакет, который pm показывает на машине. Фреймворк Android называется android, без точки
+# (двойник AAOS 11, 07.12.2026: из-за него паспорт не собирался). Пакеты, с которыми программа
+# сама что-то делает (каталог, откат), остаются PackageName: у ставимого приложения есть точка.
+INSTALLED_PACKAGE_PATTERN = r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)*$"
+InstalledPackage = Annotated[
+    str, StringConstraints(pattern=INSTALLED_PACKAGE_PATTERN, max_length=255)
+]
 # UserHandle: uid = userId * 100000 + appId, uid помещается в int32, поэтому userId <= 21474.
 AndroidUserId = Annotated[int, Field(ge=0, le=21474)]
 VehicleKey = Annotated[str, StringConstraints(pattern=r"^v-[0-9a-f]{20}$")]

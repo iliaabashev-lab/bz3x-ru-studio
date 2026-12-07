@@ -109,6 +109,24 @@ def test_android11_passport_is_qnx_cluster_and_operator_vin() -> None:
     assert any("производителя" in note for note in built.notes)
 
 
+@pytest.mark.parametrize("make", PROFILES)
+def test_framework_package_android_is_in_passport(make: Callable[[], FakeCar]) -> None:
+    """Пакет фреймворка называется android, без точки: паспорт его принимает и не скрывает."""
+    framework = passport(make(), hide_list=("android",)).profile.package("android")
+    assert framework is not None
+    assert framework.system
+    assert framework.hide_confirmation is None
+
+
+def test_odd_package_name_is_skipped_not_fatal() -> None:
+    """Строку pm с именем, которое паспорт не примет, сборщик пропускает с пометкой."""
+    car = FakeCar.android11()
+    car.add_package("com.vendor.плеер", 10, 0, system=True)
+    built = passport(car)
+    assert built.profile.package("com.vendor.плеер") is None
+    assert any("необычным именем" in note for note in built.notes)
+
+
 def test_android14_passport_reads_vin_and_android_cluster() -> None:
     car = FakeCar.android14(vin=VIN_A)
     profile = passport(car).profile

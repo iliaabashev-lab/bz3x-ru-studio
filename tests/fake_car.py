@@ -307,6 +307,8 @@ class FakeCar:
             }
         )
         car.settings[("system", 10, LOCALE_KEY)] = "zh-CN"
+        # Фреймворк Android есть в любой машине, и имя у него без точки.
+        car.add_package("android", 10, 0, system=True, version_code=30)
         car.add_package("com.gac.launcher", 10, 0, system=True)
         car.add_package("com.gac.media", 10, 0, system=True, version_code=3)
         car.add_package("com.android.car.media", 10, 0, system=True, version_code=30)
@@ -354,6 +356,7 @@ class FakeCar:
             }
         )
         car.settings[("system", 10, LOCALE_KEY)] = "en-US"
+        car.add_package("android", 10, 0, system=True, version_code=34)
         car.add_package("com.android.car.media", 10, 0, system=True, version_code=34)
         car.add_package("com.example.music", 10, 0, system=True, version_code=7)
         car.add_package("com.google.android.carassistant", 10, 0, system=True)

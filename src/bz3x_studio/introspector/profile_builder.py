@@ -26,6 +26,7 @@ from bz3x_studio.car.parsers import (
 )
 from bz3x_studio.car.phase0 import VHAL_PROBES, Capabilities, Probe, out
 from bz3x_studio.car.survey import build_info_from_props
+from bz3x_studio.contracts.common import INSTALLED_PACKAGE_PATTERN
 from bz3x_studio.contracts.vehicle_profile import (
     BuildInfo,
     CapabilityState,
@@ -66,6 +67,13 @@ _USER_FLAGS = {
 _PACKAGE_LINE = re.compile(r"^package:([A-Za-z][\w.]*)(.*)$", re.MULTILINE)
 _VERSION_FIELD = re.compile(r"versionCode:(\d+)")
 _INSTALLER_FIELD = re.compile(r"installer=([A-Za-z][\w.]*)")
+_INSTALLED_NAME = re.compile(INSTALLED_PACKAGE_PATTERN)
+
+
+def _valid_package(name: str) -> bool:
+    return len(name) <= 255 and _INSTALLED_NAME.fullmatch(name) is not None
+
+
 _SERVICE_LINE = re.compile(r"^\s*\d+\s+([^:\s]+):\s*\[([^\]]*)\]", re.MULTILINE)
 _OEM_SERVICE_MARKERS = ("vendor", "qnx", "vehicle", "cluster", "car", "gac", "gtmc", "hab", "ivi")
 _BRANCH = re.compile(r"\b(S\d{3})\b")
@@ -306,16 +314,21 @@ def _packages(
     installers: dict[str, str] = {}
     for match in _PACKAGE_LINE.finditer(out(probes, "packages_driver_installer")):
         installer = _INSTALLER_FIELD.search(match.group(2))
-        if installer and installer.group(1) != "null":
+        if installer and installer.group(1) != "null" and _valid_package(installer.group(1)):
             installers[match.group(1)] = installer.group(1)
     wanted = set(hide_list)
     records: list[dict[str, Any]] = []
     seen: set[str] = set()
+    odd: list[str] = []
     for match in _PACKAGE_LINE.finditer(driver_text):
         name = match.group(1)
         if name in seen or len(records) >= 4096:
             continue
         seen.add(name)
+        # Строка, которую паспорт не примет, не должна останавливать проверку всей машины.
+        if not _valid_package(name):
+            odd.append(name[:80])
+            continue
         version = _VERSION_FIELD.search(match.group(2))
         record: dict[str, Any] = {
             "name": name,
@@ -328,7 +341,8 @@ def _packages(
             "hide_confirmation": None,
         }
         if name in wanted:
-            if is_protected_package_name(name):
+            # Без точки ставимого приложения не бывает: такое имя тоже не скрывается.
+            if is_protected_package_name(name) or "." not in name:
                 notes.append(
                     f"{name} в списке скрытия, но это пакет производителя или Android: "
                     "не скрывается."
@@ -338,6 +352,11 @@ def _packages(
                     category="media", hide_policy="hideable_confirmed", hide_confirmation=ATT_HIDE
                 )
         records.append(record)
+    if odd:
+        notes.append(
+            f"Пакетов с необычным именем пропущено: {len(odd)} ({', '.join(odd[:5])}). "
+            "Программа их не трогает."
+        )
     hidden_or_kept = {
         m.group(1) for m in _PACKAGE_LINE.finditer(out(probes, "packages_driver_all"))
     }

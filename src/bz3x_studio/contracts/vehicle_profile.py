@@ -23,6 +23,7 @@ from bz3x_studio.contracts.common import (
     DeviceSerial,
     Evidence,
     Identifier,
+    InstalledPackage,
     PackageName,
     Sha256Hex,
     Vin,
@@ -375,12 +376,12 @@ def is_protected_package_name(name: str) -> bool:
 
 
 class PackageRecord(Contract):
-    name: PackageName
+    name: InstalledPackage
     version_code: int = Field(ge=0)
     version_name: str | None = Field(default=None, max_length=128)
     system: bool
     enabled_for_driver: bool
-    installer: PackageName | None = None
+    installer: InstalledPackage | None = None
     category: PackageCategory = PackageCategory.UNKNOWN
     hide_policy: HidePolicy = HidePolicy.PROTECTED
     hide_confirmation: Identifier | None = None
