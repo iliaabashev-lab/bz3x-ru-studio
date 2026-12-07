@@ -81,7 +81,7 @@ class CarApi(private val ctx: Context) {
     fun outside(): Float? = value(VehiclePropertyIds.ENV_OUTSIDE_TEMPERATURE) as? Float
 
     /** Давление в шинах, бар, по колёсам. */
-    fun tires(): List<Float> = areas(VehiclePropertyIds.TIRE_PRESSURE).mapNotNull { (value(VehiclePropertyIds.TIRE_PRESSURE, it) as? Float)?.div(100f) }
+    fun tires(): List<Float> = areas(VehiclePropertyIds.TIRE_PRESSURE).toList().mapNotNull { (value(VehiclePropertyIds.TIRE_PRESSURE, it) as? Float)?.div(100f) }
 
     fun cabinSet(): Float? = areas(VehiclePropertyIds.HVAC_TEMPERATURE_SET).firstOrNull()?.let { value(VehiclePropertyIds.HVAC_TEMPERATURE_SET, it) as? Float }
 

@@ -177,7 +177,7 @@ class Mouth(private val ctx: Context) {
         }
     }
 
-    /** Запись из пака: voicepack/<key>/*.wav, 16 бит, моно. Несколько вариантов звучат по очереди случайно. */
+    /** Запись из пака: voicepack/<key>/, файлы wav, 16 бит, моно. Несколько вариантов звучат по очереди случайно. */
     private fun pack(key: String): Pair<FloatArray, Int>? {
         val dir = File(ctx.getExternalFilesDir("voicepack"), key)
         val files = dir.listFiles { f -> f.name.endsWith(".wav") }?.takeIf { it.isNotEmpty() } ?: return null
