@@ -198,7 +198,9 @@ class VoiceService : Service(), Ear.Listener {
         log("Водитель", text)
         var dialog = true
         when (val hit = Router.parse(text)) {
-            is Router.Hit.Cancel -> { speak("Хорошо."); dialog = false }
+            is Router.Hit.Cancel -> { CarUi.self?.teachCancel(); speak("Хорошо."); dialog = false }
+            is Router.Hit.Teach -> { speak(teach(hit.action)); dialog = false }
+            is Router.Hit.TeachDone -> { speak(taught()); dialog = false }
             is Router.Hit.Say -> speak(hit.text)
             is Router.Hit.Profile -> speak(profile(hit))
             is Router.Hit.Do -> dialog = act(hit.actions, text, "")
@@ -240,6 +242,23 @@ class VoiceService : Service(), Ear.Listener {
             speak(brain.web(o.web!!, question, brain.context(car, hands.features)))
         }
         return true
+    }
+
+    /** Обучение кнопке: только на стоянке, чтобы водитель не отвлекался на экран в движении. */
+    private fun teach(a: Action): String {
+        val ui = CarUi.self ?: return "Сначала включите службу кнопок машины: Настройки, Спецвозможности, Той."
+        if (car.parked() == false) return "Учусь только на стоянке. Остановитесь и скажите ещё раз."
+        ui.teachStart(a)
+        return "Показывайте. Нажимайте кнопки, как обычно, потом скажите: Той, готово."
+    }
+
+    private fun taught(): String {
+        val n = CarUi.self?.teachDone() ?: -1
+        return when {
+            n < 0 -> "Хорошо."
+            n == 0 -> "Нажатий я не увидел. Скажите: Той, научись, и покажите ещё раз."
+            else -> "Запомнил, " + n + " " + Words.plural(n.toLong(), "нажатие", "нажатия", "нажатий") + ". Проверьте: скажите эту команду."
+        }
     }
 
     private fun profile(h: Router.Hit.Profile): String = when (h.field) {

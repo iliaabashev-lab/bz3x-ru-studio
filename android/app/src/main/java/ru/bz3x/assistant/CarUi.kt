@@ -44,6 +44,7 @@ class CarUi : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
+        if (e.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && teaching()) record(e)
         if (System.currentTimeMillis() > Prefs.learnUntil) return
         when (e.eventType) {
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
@@ -81,6 +82,7 @@ class CarUi : AccessibilityService() {
         val state = when (value) { 1.0 -> "on"; 0.0 -> "off"; else -> "" }
         val keys = listOfNotNull(
             if (text.isNotBlank()) "$type.$target.${text.lowercase()}" else null,
+            if (value != null && state.isEmpty()) "$type.$target.${num(value)}" else null,
             if (state.isNotEmpty()) "$type.$target.$state" else null,
             "$type.$target",
             if (state.isNotEmpty()) "$type.$state" else null,
@@ -93,7 +95,9 @@ class CarUi : AccessibilityService() {
     fun run(type: String, target: String, value: Double?, text: String): Result {
         val m = map()
         val key = keyFor(m, type, target, value, text) ?: return Result(false, "нет привязки")
-        val steps = m.getJSONObject("actions").getJSONObject(key).optJSONArray("steps") ?: return Result(false, "пустая привязка $key")
+        val binding = m.getJSONObject("actions").getJSONObject(key)
+        val steps = binding.optJSONArray("steps") ?: return Result(false, "пустая привязка $key")
+        if (steps.length() == 0) return Result(false, "пустая привязка $key")
         Journal.w("carui", "выполняю $key ($value)")
         for (i in 0 until steps.length()) {
             val s = steps.getJSONObject(i)
@@ -103,7 +107,112 @@ class CarUi : AccessibilityService() {
                 if (!s.optBoolean("optional")) return r
             }
         }
+        // «Теплее на три»: выученное нажатие «плюс» повторяется нужное число раз.
+        if (binding.optBoolean("count") && value != null && value >= 2) {
+            val last = steps.getJSONObject(steps.length() - 1)
+            repeat(minOf(value.toInt(), 15) - 1) {
+                Thread.sleep(250)
+                val r = step(last, value)
+                if (!r.ok) return r
+            }
+        }
         return Result(true)
+    }
+
+    private fun num(v: Double) = if (v == Math.floor(v)) v.toLong().toString() else v.toString()
+
+    // ---------- обучение голосом: «Той, научись …», нажатия рукой, «Той, готово» ----------
+
+    @Volatile private var teachAction: Action? = null
+    @Volatile private var teachUntil = 0L
+    private val taught = mutableListOf<JSONObject>()
+
+    fun teaching() = teachAction != null && System.currentTimeMillis() < teachUntil
+
+    /** Начать запись: экран уходит на главный, чтобы привязка всегда начиналась с одного места. */
+    fun teachStart(a: Action) {
+        synchronized(taught) { taught.clear() }
+        teachAction = a
+        teachUntil = System.currentTimeMillis() + 180_000
+        performGlobalAction(GLOBAL_ACTION_HOME)
+    }
+
+    fun teachCancel() {
+        teachAction = null
+        synchronized(taught) { taught.clear() }
+    }
+
+    private fun record(e: AccessibilityEvent) {
+        val pkg = e.packageName?.toString() ?: return
+        if (pkg == packageName) return
+        val n = e.source ?: return
+        val s = clickStep(n, pkg)
+        synchronized(taught) { if (taught.size < 12) taught += s }
+    }
+
+    /** Шаг привязки для нажатой кнопки: по id, надписи или описанию; если их нет, нажатие по координатам. */
+    private fun clickStep(n: AccessibilityNodeInfo, pkg: String): JSONObject {
+        val box = Rect().also { n.getBoundsInScreen(it) }
+        val sel = JSONObject().put("pkg", pkg)
+        n.viewIdResourceName?.let { sel.put("id", it) }
+        val t = n.text?.toString()?.trim().orEmpty()
+        val d = n.contentDescription?.toString()?.trim().orEmpty()
+        // Надпись с числом (температура, уровень) меняется, по ней кнопку потом не найти.
+        if (t.isNotEmpty() && t.length <= 40 && Words.number(t) == null) sel.put("text", t)
+        else if (d.isNotEmpty()) sel.put("desc", d)
+        if (!sel.has("id") && !sel.has("text") && !sel.has("desc")) {
+            return JSONObject().put("tap", JSONArray(listOf(box.exactCenterX().toDouble(), box.exactCenterY().toDouble())))
+        }
+        val same = mutableListOf<AccessibilityNodeInfo>()
+        for (r in roots()) walk(r) { if (matches(it, sel)) same += it }
+        val i = same.indexOfFirst { Rect().also { b -> it.getBoundsInScreen(b) } == box }
+        if (i > 0) sel.put("index", i)
+        val step = JSONObject().put("click", sel)
+        if (n.isCheckable) step.put("checkable", true)
+        return step
+    }
+
+    /** Сохранить показанное в carui.json. -1: обучения не было, 0: нажатий не видно, иначе число нажатий. */
+    fun teachDone(): Int {
+        val a = teachAction ?: return -1
+        teachAction = null
+        val steps = synchronized(taught) { taught.toList().also { taught.clear() } }
+        if (steps.isEmpty()) return 0
+        val m = map()
+        val acts = m.optJSONObject("actions") ?: JSONObject().also { m.put("actions", it) }
+        val base = listOf(a.type, a.target).filter { it.isNotEmpty() }.joinToString(".")
+        val v = a.value
+        val toggle = steps.last().optBoolean("checkable")
+        fun binding(want: Boolean?): JSONObject {
+            val arr = JSONArray().put(JSONObject().put("home", true)).put(JSONObject().put("wait", 700))
+            steps.forEachIndexed { i, s ->
+                val c = JSONObject(s.toString())
+                c.remove("checkable")
+                // Переключатель: если он уже в нужном положении, последнее нажатие пропускается.
+                if (i == steps.lastIndex && want != null && c.has("click")) c.put("unless", JSONObject(c.getJSONObject("click").toString()).put("checked", want))
+                arr.put(c)
+            }
+            return JSONObject().put("steps", arr).put("taught", stamp.format(Date())).put("phrase", a.toString())
+        }
+        when {
+            a.target in COUNTED -> acts.put(base, binding(null).put("count", true))
+            (v == 1.0 || v == 0.0) && toggle -> {
+                acts.put("$base.on", binding(true))
+                acts.put("$base.off", binding(false))
+            }
+            v == 1.0 -> acts.put("$base.on", binding(null))
+            v == 0.0 -> acts.put("$base.off", binding(null))
+            v != null -> acts.put("$base.${num(v)}", binding(null))
+            else -> acts.put(base, binding(null))
+        }
+        return try {
+            File(getExternalFilesDir(null), "carui.json").writeText(m.toString(2))
+            Journal.w("carui", "выучено: $base, нажатий ${steps.size}")
+            steps.size
+        } catch (t: Throwable) {
+            Journal.w("carui", "carui.json не записан: $t")
+            0
+        }
     }
 
     private fun step(s: JSONObject, value: Double?): Result {
@@ -320,5 +429,8 @@ class CarUi : AccessibilityService() {
     companion object {
         @Volatile
         var self: CarUi? = null
+
+        // Команды, где число означает «сколько раз нажать»: теплее на три, вентилятор сильнее.
+        val COUNTED = setOf("warmer", "cooler", "fan_up", "fan_down", "up", "down")
     }
 }

@@ -9,8 +9,17 @@ object Router {
         class Do(val actions: List<Action>) : Hit()
         class Say(val text: String) : Hit()
         class Profile(val field: String, val value: String) : Hit()
+        class Teach(val action: Action) : Hit()
+        object TeachDone : Hit()
         object Cancel : Hit()
     }
+
+    // «Научись включать обогрев руля»: глагол в неопределённой форме приводится к повелительной, как в обычной команде.
+    private val imperative = listOf(
+        "выключать" to "выключи", "включать" to "включи", "отключать" to "отключи", "открывать" to "открой",
+        "закрывать" to "закрой", "делать" to "сделай", "ставить" to "поставь", "опускать" to "опусти",
+        "поднимать" to "подними", "зажигать" to "зажги", "запускать" to "запусти", "переключать" to "переключи",
+    )
 
     private fun has(t: String, vararg re: String) = re.any { Regex(it).containsMatchIn(t) }
 
@@ -19,6 +28,14 @@ object Router {
             .replace(Regex("\\s+"), " ").trim().trimEnd('.', '!', '?')
         if (t.isEmpty()) return null
         if (Regex("^(отмена|отмени|стоп|хватит|замолчи|не надо|ничего|молчи)$").matches(t)) return Hit.Cancel
+        if (Regex("^(готово|все|сохрани|запомнил)$").matches(t)) return Hit.TeachDone
+        Regex("^(?:научись|выучи|научу тебя|учись)\\s+(.+)$").find(t)?.let { m ->
+            // По словам целиком: в Java-регулярках  не видит границ кириллических слов.
+            val c = m.groupValues[1].split(' ').joinToString(" ") { w -> imperative.firstOrNull { it.first == w }?.second ?: w }
+            val act = one(c)?.firstOrNull()
+                ?: return Hit.Say("Не понял, что выучить. Скажите, например: научись включать обогрев руля.")
+            return Hit.Teach(act)
+        }
         say(t)?.let { return Hit.Say(it) }
         profile(t)?.let { return it }
         if (t.split(' ').size > 14) return null
