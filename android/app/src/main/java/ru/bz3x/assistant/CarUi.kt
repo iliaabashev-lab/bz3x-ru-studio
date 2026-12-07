@@ -79,13 +79,14 @@ class CarUi : AccessibilityService() {
 
     private fun keyFor(m: JSONObject, type: String, target: String, value: Double?, text: String): String? {
         val acts = m.optJSONObject("actions") ?: return null
-        val state = when (value) { 1.0 -> "on"; 0.0 -> "off"; else -> "" }
+        // Без числа или с уровнем («подогрев на 2») подходит и привязка «включить», если точной нет.
+        val state = if (value == 0.0) "off" else "on"
         val keys = listOfNotNull(
             if (text.isNotBlank()) "$type.$target.${text.lowercase()}" else null,
-            if (value != null && state.isEmpty()) "$type.$target.${num(value)}" else null,
-            if (state.isNotEmpty()) "$type.$target.$state" else null,
+            if (value != null && value != 0.0 && value != 1.0) "$type.$target.${num(value)}" else null,
+            "$type.$target.$state",
             "$type.$target",
-            if (state.isNotEmpty()) "$type.$state" else null,
+            "$type.$state",
             type,
         )
         return keys.firstOrNull { acts.has(it.replace("..", ".").trimEnd('.')) }?.replace("..", ".")?.trimEnd('.')

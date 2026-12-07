@@ -32,8 +32,11 @@ object Router {
         Regex("^(?:научись|выучи|научу тебя|учись)\\s+(.+)$").find(t)?.let { m ->
             // По словам целиком: в Java-регулярках  не видит границ кириллических слов.
             val c = m.groupValues[1].split(' ').joinToString(" ") { w -> imperative.firstOrNull { it.first == w }?.second ?: w }
-            val act = one(c)?.firstOrNull()
+            val found = one(c)?.firstOrNull()
                 ?: return Hit.Say("Не понял, что выучить. Скажите, например: научись включать обогрев руля.")
+            // «Научись включать подогрев» без числа учится как «включить», чтобы выключение выучилось вместе с ним.
+            val state = onOff(c)
+            val act = if (found.value == null && state != null) Action(found.type, found.target, state, found.text) else found
             return Hit.Teach(act)
         }
         say(t)?.let { return Hit.Say(it) }
@@ -110,7 +113,7 @@ object Router {
         }
         if (has(t, "климат")) return when { has(t, "авто") -> listOf(Action("climate", "auto", 1.0)); onOff(t) == 0.0 -> listOf(Action("climate", "off")); onOff(t) == 1.0 -> listOf(Action("climate", "on")); else -> null }
         // Подогрев
-        if (has(t, "подогрев|греть сидень|грей сидень")) {
+        if (has(t, "подогрев|обогрев (рул|сиден|кресл)|греть сидень|грей сидень")) {
             val target = when { has(t, "рул") -> "wheel"; has(t, "пассажир") -> "passenger"; else -> "driver" }
             val v = if (onOff(t) == 0.0) 0.0 else n
             return listOf(Action("seat_heat", target, v))
