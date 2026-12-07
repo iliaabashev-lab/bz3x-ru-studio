@@ -761,10 +761,10 @@ def verify_action(ctx: ActionContext, action: Action) -> str | None:
                 return None
             return f"{action.package}: ключ облака не принят"
         case AppForceStop():
-            state = read_package_user_state(shell, action.package, action.user_id)
-            if state is None or not state.installed or state.stopped is not False:
-                return None
-            return f"{action.package} не остановлен"
+            # Остановка ничего не пишет на диск, проверять нечего. Пока у приложения включена
+            # служба спецвозможностей или доступ к уведомлениям, Android сразу поднимает его
+            # снова (двойник AAOS 11, 08.12.2026: откат вставал на «не остановлен»).
+            return None
         case InstallPackage():
             return _verify_install(shell, action)
         case UninstallPackage():

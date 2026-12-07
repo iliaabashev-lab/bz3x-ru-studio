@@ -936,6 +936,11 @@ class FakeCar:
             state = self._state(rest[-1], user)
             if state is not None:
                 state.stopped = True
+                # Как Android: включённую службу спецвозможностей система сразу подключает
+                # заново, процесс приложения поднимается, флаг остановки сбрасывается.
+                enabled = self.settings.get(("secure", user, "enabled_accessibility_services"))
+                if state.installed and rest[-1] + "/" in (enabled or ""):
+                    state.stopped = False
             for shown in self.activities.values():
                 shown[:] = [comp for comp in shown if not comp.startswith(rest[-1] + "/")]
             return self._ok(argv)
