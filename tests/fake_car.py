@@ -21,12 +21,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from bz3x_studio.apps.apk import ApkError, read_apk_data
+from bz3x_studio.apps.catalog import ASSISTANT_PACKAGE
 from bz3x_studio.twin.runner import CommandResult
 from tests.conftest import FINGERPRINT, NOW
 
@@ -132,6 +134,8 @@ class PackageState:
     hidden: bool = False
     enabled: int = 0
     stopped: bool = False
+    # SHA-256 ключа облака, который приложение ассистента получило (am start --es token).
+    token_sha: str | None = None
     granted: dict[str, bool] = field(default_factory=dict)
     appops: dict[str, str] = field(default_factory=dict)
 
@@ -235,6 +239,8 @@ class FakeCar:
     focus_owners: tuple[str, ...] = ()
     recording: tuple[str, ...] = ()
     files: dict[str, bytes] = field(default_factory=dict)
+    # Android 11: shell не читает /storage/emulated/<водитель>/Android/data (двойник AAOS 11).
+    app_data_locked: bool = False
     sessions: dict[int, dict[str, object]] = field(default_factory=dict)
     log: list[tuple[str, ...]] = field(default_factory=list)
     # Префикс команды через пробел -> stderr: команда завершится с кодом 255.
@@ -291,6 +297,8 @@ class FakeCar:
             zones={0: 1},
             vin=None,
             launcher="com.gac.launcher/.MainActivity",
+            # Водитель здесь второй пользователь: его папку Android/data shell не читает.
+            app_data_locked=True,
         )
         car.props.update(
             {
@@ -607,6 +615,9 @@ class FakeCar:
         return f"/data/app/~~x/{package.name}-y/{name}"
 
     def _cat(self, argv: tuple[str, ...]) -> CommandResult:
+        locked = re.match(r"/storage/emulated/(\d+)/Android/data/", argv[1])
+        if self.app_data_locked and locked and locked.group(1) != "0":
+            return self._err(argv, f"cat: {argv[1]}: Permission denied", 1)
         data = self.files.get(argv[1])
         if data is None:
             return self._err(argv, f"cat: {argv[1]}: No such file or directory", 1)
@@ -896,6 +907,25 @@ class FakeCar:
             for shown in self.activities.values():
                 shown[:] = [comp for comp in shown if not comp.startswith(rest[-1] + "/")]
             return self._ok(argv)
+        if verb == "broadcast":
+            component = rest[rest.index("-n") + 1]
+            package = component.split("/")[0]
+            state = self._state(package, user)
+            head = f"Broadcasting: Intent {{ flg=0x20 cmp={component} }}\n"
+            if (
+                component != f"{ASSISTANT_PACKAGE}/.StatusReceiver"
+                or state is None
+                or not state.installed
+            ):
+                return self._ok(argv, head + "Broadcast completed: result=0\n")
+            mic = state.granted.get("android.permission.RECORD_AUDIO", False)
+            overlay = state.appops.get("SYSTEM_ALERT_WINDOW") == "allow"
+            services = self.settings.get(("secure", user, "enabled_accessibility_services")) or ""
+            data = (
+                f"sha={state.token_sha or ''};mic={int(mic)};overlay={int(overlay)};"
+                f"carui={int(package + '/' in services)}"
+            )
+            return self._ok(argv, head + f'Broadcast completed: result=-1, data="{data}"\n')
         if verb == "start":
             component = rest[rest.index("-n") + 1]
             display = int(rest[rest.index("--display") + 1]) if "--display" in rest else 0
@@ -923,6 +953,7 @@ class FakeCar:
                 token = rest[rest.index("--es") + 2].encode()
                 marker = f"/storage/emulated/{user}/Android/data/{package}/files/token.sha256"
                 self.files[marker] = (sha256(token) + "\n").encode()
+                state.token_sha = sha256(token)
             return self._ok(
                 argv,
                 f"Starting: Intent {{ cmp={component} }}\nStatus: ok\nActivity: {component}\n"

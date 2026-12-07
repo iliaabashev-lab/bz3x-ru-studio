@@ -53,7 +53,8 @@ object Prefs {
     private fun s(k: String, d: String = "") = sp.getString(k, d) ?: d
     private fun put(k: String, v: String) = sp.edit().putString(k, v).apply()
 
-    var token: String get() = s("token"); set(v) = put("token", v.trim())
+    // Ключ пишется на диск сразу (commit): студия вскоре перезагружает магнитолу.
+    var token: String get() = s("token"); set(v) { sp.edit().putString("token", v.trim()).commit() }
     var base: String get() = s("base", DEFAULT_BASE); set(v) = put("base", v.trim().trimEnd('/'))
     val device: String get() = s("device")
     var home: String get() = s("home"); set(v) = put("home", v.trim())

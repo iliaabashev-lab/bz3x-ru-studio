@@ -144,6 +144,46 @@ def test_timeout_names_last_state() -> None:
     assert fake.now == pytest.approx(9)
 
 
+def test_driver_diagnosis_while_car_not_visible() -> None:
+    """Пока машина не видна, раз в 15 с спрашиваем, почему; одна подсказка печатается один раз."""
+    fake = FakeAdb(
+        [HEADER, HEADER, HEADER, HEADER, HEADER, HEADER, HEADER, HEADER + "CAR1\tdevice\n"]
+    )
+    asked: list[float] = []
+
+    def diagnose() -> str | None:
+        asked.append(fake.now)
+        return "драйвер не установлен"
+
+    messages: list[str] = []
+    link = CarLink(
+        Path("adb"),
+        executor=fake.execute,
+        sleep=fake.sleep,
+        clock=fake.clock,
+        notify=messages.append,
+        diagnose=diagnose,
+        diagnose_every_s=6,
+    )
+    assert link.wait_for_car(timeout_s=60, poll_s=3) == "CAR1"
+    assert asked == [6, 12, 18]
+    assert messages == [HINTS["none"], "драйвер не установлен"]
+
+
+def test_timeout_explains_driver() -> None:
+    link = CarLink(
+        Path("adb"),
+        executor=FakeAdb([HEADER]).execute,
+        sleep=lambda _: None,
+        clock=iter(range(0, 1000, 3)).__next__,
+        notify=lambda _: None,
+        diagnose=lambda: "драйвер не установлен",
+        diagnose_every_s=3,
+    )
+    with pytest.raises(CarConnectError, match="драйвер не установлен"):
+        link.wait_for_car(timeout_s=30, poll_s=3)
+
+
 def test_no_permissions_fails_at_once() -> None:
     fake = FakeAdb([HEADER + "CAR1\tno permissions; see [http://x]\n"])
     with pytest.raises(CarConnectError, match="udev"):

@@ -137,17 +137,15 @@ jobs:
           check "чужие службы спецвозможностей сохранены" \
             'b=$(cat "$OUT/a11y-before.txt"); [ "$b" = "null" ] || [ -z "$b" ] || D settings --user "$U" get secure enabled_accessibility_services | grep -qF "$b"'
           check "служба CarUi подключена системой" 'D dumpsys accessibility | grep "$PKG" >/dev/null'
-          # Папку приложения второго пользователя Android 11 не даёт читать adb, поэтому
-          # Той проверяется по своему экрану состояния после перезагрузки (uiautomator).
-          comp=$(D cmd package resolve-activity --brief --user "$U" "$PKG" | tail -1)
-          echo "экран Тои: $comp"
-          D am start -W --user "$U" -n "$comp" > /dev/null || true
-          sleep 6
-          D uiautomator dump /data/local/tmp/toy-ui.xml > /dev/null || true
-          D cat /data/local/tmp/toy-ui.xml > "$OUT/toy-ui.xml" || true
-          for item in "ключ облака" "кнопка поверх экрана" "микрофон" "кнопки машины (спецвозможности)"; do
-            check "Той сам видит: $item" "grep -qF '✓ $item' \"\$OUT/toy-ui.xml\""
-          done
+          # Папку приложения водителя Android 11 не даёт читать adb, а экран состояния Тои
+          # uiautomator не снимает (он обновляется каждые 0,7 с). Той отвечает сам на am broadcast:
+          # SHA-256 ключа облака и те же галочки, что на экране. Проверка идёт после перезагрузки.
+          KEY_SHA=$(tr -d '\r\n ' < "$BZ3X_BUNDLE/config/toy-token.txt" | sha256sum | cut -d' ' -f1)
+          D am broadcast --user "$U" -f 32 -n "$PKG/.StatusReceiver" | tee "$OUT/toy-status.txt"
+          check "Той сам говорит: ключ облака принят" 'grep -q "sha=$KEY_SHA" "$OUT/toy-status.txt"'
+          check "Той сам говорит: микрофон" 'grep -q "mic=1" "$OUT/toy-status.txt"'
+          check "Той сам говорит: кнопка поверх экрана" 'grep -q "overlay=1" "$OUT/toy-status.txt"'
+          check "Той сам говорит: кнопки машины (спецвозможности)" 'grep -q "carui=1" "$OUT/toy-status.txt"'
           check "процесс Тои работает" 'D pidof "$PKG" | grep -q "[0-9]"'
           echo "ждём 90 с: не падает ли Той после запуска"
           sleep 90

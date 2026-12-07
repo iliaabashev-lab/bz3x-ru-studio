@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import json
 import os
 import re
@@ -53,6 +54,7 @@ from bz3x_studio.car.survey import (
     vin_verdict,
     write_survey,
 )
+from bz3x_studio.car.usb_driver import windows_driver_check
 from bz3x_studio.contracts.rollback_manifest import RollbackManifest, StepState, load_wal_jsonl
 from bz3x_studio.contracts.schema_export import export_schemas, stale_schemas
 from bz3x_studio.contracts.vehicle_profile import LocalizationLevel, VehicleProfile
@@ -609,7 +611,11 @@ def _car_session(args: argparse.Namespace, log: DebugLog | None) -> Iterator[tup
     """Машина по adb: свой сервер adb, запреты канала, таймауты, журнал отладки."""
     adb = _bundle_adb()
     _ask_address(args)
-    link = CarLink(adb, port=args.adb_port, notify=_print)
+    diagnose = None
+    if sys.platform == "win32" and not args.address:
+        driver_dir = find_bundle().runtime / "usb_driver"
+        diagnose = functools.partial(windows_driver_check, driver_dir)
+    link = CarLink(adb, port=args.adb_port, notify=_print, diagnose=diagnose)
     link.start()
     try:
         serial = args.serial

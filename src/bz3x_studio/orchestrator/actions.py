@@ -546,15 +546,57 @@ def config_marker(package: str, user_id: int) -> str:
     return f"/storage/emulated/{user_id}/Android/data/{package}/files/token.sha256"
 
 
+STATUS_RECEIVER = ".StatusReceiver"
+_BROADCAST_DATA = re.compile(r'Broadcast completed: result=-?\d+, data="([^"]*)"')
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def read_app_status(shell: DeviceShell, package: str, user_id: int) -> dict[str, str]:
+    """Ответ приложения на am broadcast: Той присылает «sha=…;mic=1;overlay=1;carui=1».
+
+    Android 11 не даёт shell читать папку приложения у водителя (второй пользователь, двойник
+    AAOS 11, 08.12.2026), и отметка ключа в папке недоступна. Приёмник открыт только отправителю
+    с правом DUMP, как у adb shell. Флаг 32 (FLAG_INCLUDE_STOPPED_PACKAGES) будит остановленное
+    приложение. Нет приёмника или приложения: пустой ответ, а не ошибка.
+    """
+    try:
+        output = run_checked(
+            shell,
+            "am",
+            "broadcast",
+            "--user",
+            str(user_id),
+            "-f",
+            "32",
+            "-n",
+            f"{package}/{STATUS_RECEIVER}",
+        )
+    except DeviceLost:
+        raise
+    except ActionError:
+        return {}
+    match = _BROADCAST_DATA.search(output)
+    if match is None:
+        return {}
+    pairs = (part.split("=", 1) for part in match.group(1).split(";") if "=" in part)
+    return {key.strip(): value.strip() for key, value in pairs}
+
+
 def read_config_marker(shell: DeviceShell, package: str, user_id: int) -> str | None:
-    """SHA-256 ключа, уже полученного приложением; None, если файла нет или он не читается."""
+    """SHA-256 ключа, уже полученного приложением; None, если узнать нельзя.
+
+    Сначала файл в папке приложения, потом ответ самого приложения (read_app_status).
+    """
     try:
         value = run_checked(shell, "cat", config_marker(package, user_id)).strip().lower()
     except DeviceLost:
         raise
     except ActionError:
-        return None
-    return value if re.fullmatch(r"[0-9a-f]{64}", value) else None
+        value = ""
+    if _SHA256_HEX.fullmatch(value):
+        return value
+    value = read_app_status(shell, package, user_id).get("sha", "").lower()
+    return value if _SHA256_HEX.fullmatch(value) else None
 
 
 def _configure(ctx: ActionContext, action: AppConfigure) -> None:

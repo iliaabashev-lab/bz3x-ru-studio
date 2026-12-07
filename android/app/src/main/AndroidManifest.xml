@@ -89,6 +89,12 @@
             </intent-filter>
         </service>
 
+        <!-- Состояние для студии (adb shell). Право DUMP есть у shell и не даётся обычным приложениям. -->
+        <receiver
+            android:name=".StatusReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
         <receiver
             android:name=".BootReceiver"
             android:exported="true">

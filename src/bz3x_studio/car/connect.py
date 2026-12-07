@@ -90,8 +90,13 @@ class CarLink:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         notify: Callable[[str], None] = print,
+        diagnose: Callable[[], str | None] | None = None,
+        diagnose_every_s: float = 15,
     ) -> None:
         self._adb = adb
+        # Пока машина не видна, раз в diagnose_every_s секунд: почему (драйвер USB на Windows).
+        self._diagnose = diagnose
+        self._diagnose_every_s = diagnose_every_s
         self.port = port
         self._execute = executor
         self._sleep = sleep
@@ -143,6 +148,8 @@ class CarLink:
         """Ждёт ровно одно устройство в состоянии device и возвращает его serial."""
         deadline = self._clock() + timeout_s
         last_state = ""
+        diagnosis: str | None = None
+        next_diagnose = self._clock() + self._diagnose_every_s
         while True:
             found = self.devices()
             if serial is not None:
@@ -163,9 +170,16 @@ class CarLink:
             if state != last_state:
                 self._notify(HINTS.get(state, f"Состояние устройства: {state}. Ждём ..."))
                 last_state = state
+            if state == "none" and self._diagnose is not None and self._clock() >= next_diagnose:
+                reason = self._diagnose()
+                if reason and reason != diagnosis:
+                    self._notify(reason)
+                diagnosis = reason
+                next_diagnose = self._clock() + self._diagnose_every_s
             if self._clock() >= deadline:
+                why = diagnosis if state == "none" and diagnosis else None
                 raise CarConnectError(
                     f"Машина не подключилась за {timeout_s:.0f} с. "
-                    + HINTS.get(state, f"Последнее состояние: {state}.")
+                    + (why or HINTS.get(state, f"Последнее состояние: {state}."))
                 )
             self._sleep(poll_s)

@@ -34,6 +34,7 @@ from bz3x_studio.orchestrator.actions import (
     apply_action,
     classify,
     config_marker,
+    read_config_marker,
     verify_action,
 )
 from bz3x_studio.twin.runner import AdbRunner, CommandResult
@@ -286,10 +287,26 @@ def test_configure_without_secret_in_bundle_is_refused() -> None:
 
 
 def test_configure_verify_reads_marker() -> None:
-    car = FakeCar.android11()
+    car = FakeCar.android11(app_data_locked=False)
     action = configure(sha256_hex(SECRET.encode()))
     assert verify_action(ActionContext(car), action) is None, "отметки нет: проверка не мешает"
     car.files[config_marker(APP, 10)] = b"%s\n" % (b"1" * 64)
     assert verify_action(ActionContext(car), action) is not None
     car.files[config_marker(APP, 10)] = (sha256_hex(SECRET.encode()) + "\n").encode()
     assert verify_action(ActionContext(car), action) is None
+
+
+def test_configure_confirmed_by_app_when_folder_locked() -> None:
+    """Android 11: папку водителя shell не читает, ключ подтверждает сам Той (am broadcast)."""
+    car = FakeCar.android11()
+    car.add_package(APP, 10)
+    ctx = ActionContext(car, secrets={"toy_token": SECRET}.get)
+    action = configure(sha256_hex(SECRET.encode()))
+    car.files[config_marker(APP, 10)] = b"%s\n" % (b"1" * 64)
+    assert read_config_marker(car, APP, 10) is None, "ключа у приложения нет, файл не читается"
+    apply_action(ctx, action)
+    assert read_config_marker(car, APP, 10) == sha256_hex(SECRET.encode())
+    assert verify_action(ctx, action) is None
+    car.packages[APP][10].token_sha = "1" * 64
+    assert verify_action(ctx, action) is not None
+    assert read_config_marker(car, "com.other.app", 10) is None, "нет приёмника: не ошибка"

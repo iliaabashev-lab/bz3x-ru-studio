@@ -66,7 +66,7 @@ class MainActivity : Activity() {
     /** Настройки от студии. Ключ в журнал не пишется. */
     private fun take(i: Intent?): Boolean {
         val e = i?.extras ?: return false
-        e.getString("token")?.let { Prefs.token = it; marker(it); Journal.w("setup", "ключ облака получен") }
+        e.getString("token")?.let { Prefs.token = it; marker(it.trim()); Journal.w("setup", "ключ облака получен") }
         e.getString("base")?.let { Prefs.base = it }
         e.getString("home")?.let { Prefs.home = it }
         e.getString("work")?.let { Prefs.work = it }
@@ -78,8 +78,7 @@ class MainActivity : Activity() {
     private fun marker(token: String) {
         val dir = getExternalFilesDir(null) ?: return
         try {
-            val hex = java.security.MessageDigest.getInstance("SHA-256").digest(token.toByteArray()).joinToString("") { "%02x".format(it) }
-            java.io.File(dir, "token.sha256").writeText(hex + "\n")
+            java.io.File(dir, "token.sha256").writeText(tokenSha256(token) + "\n")
         } catch (x: Exception) {
             Journal.w("setup", "отметка ключа не записана: ${x.javaClass.simpleName}")
         }
