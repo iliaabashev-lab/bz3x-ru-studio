@@ -53,8 +53,11 @@ DUMPSYS_DISPLAY = (
 class FakeDevice:
     """Минимальная модель AAOS user-сборки: пользователи, пакеты, свойства."""
 
-    def __init__(self, build_type: str = "user") -> None:
+    def __init__(self, build_type: str = "user", *, uninstall_restricted: bool = False) -> None:
         self.calls: list[list[str]] = []
+        # AAOS 11: pm uninstall --user у GMS даёт DELETE_FAILED_USER_RESTRICTED.
+        self.uninstall_restricted = uninstall_restricted
+        self.disabled: dict[int, set[str]] = {}
         self.users: dict[int, str] = {0: "Driver", 10: "Driver"}
         self.current = 10
         self.next_id = 11
@@ -106,11 +109,18 @@ class FakeDevice:
                     for uid, name in sorted(self.users.items())
                 ]
                 return "Users:\n" + "\n".join(lines) + "\n"
-            case ["pm", "list", "packages", "--user", user_id]:
-                return "".join(f"package:{p}\n" for p in sorted(self.packages[int(user_id)]))
+            case ["pm", "list", "packages", *flags, "--user", user_id]:
+                off = self.disabled.get(int(user_id), set()) if "-e" in flags else set()
+                listed = sorted(self.packages[int(user_id)] - off)
+                return "".join(f"package:{p}\n" for p in listed)
             case ["pm", "uninstall", "-k", "--user", user_id, package]:
+                if self.uninstall_restricted:
+                    return "Failure [DELETE_FAILED_USER_RESTRICTED]\n"
                 self.packages[int(user_id)].discard(package)
                 return "Success\n"
+            case ["pm", "disable-user", "--user", user_id, package]:
+                self.disabled.setdefault(int(user_id), set()).add(package)
+                return f"Package {package} new state: disabled-user\n"
             case ["wm", "size"]:
                 return "Physical size: 1920x1080\n"
             case ["wm", "density"]:
@@ -212,6 +222,17 @@ def test_parity_passes_after_provision(tmp_path: Path) -> None:
     failed = [check for check in report.checks if not check.ok]
     assert failed == []
     assert report.ok
+
+
+def test_android11_gms_is_disabled_when_uninstall_is_restricted(tmp_path: Path) -> None:
+    """AAOS 11 не удаляет GMS у нового пользователя: подготовка их выключает, Parity их не видит."""
+    device = FakeDevice(uninstall_restricted=True)
+    profile = load_twin_profile("parity-a11")
+    driver_id = provision(_runner(device, harness=True), profile, tmp_path / "state.json")
+    assert "com.google.android.gms" in device.packages[driver_id]
+    assert "com.google.android.gms" in device.disabled[driver_id]
+    report = evaluate(profile, collect_parity_facts(_runner(device, harness=False)))
+    assert [check.check_id for check in report.checks if not check.ok] == []
 
 
 def test_parity_fails_on_default_driver() -> None:

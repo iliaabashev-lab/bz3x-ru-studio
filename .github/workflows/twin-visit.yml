@@ -88,6 +88,10 @@ jobs:
 
       - name: Папка переноса двойника (каталог, пробный ключ, ответы оператора)
         run: |
+          # Кнопка 1 кладёт adb в runtime/<платформа>/sdk/platform-tools: здесь тот же закреплённый adb из SDK двойника.
+          mkdir -p "$BZ3X_BUNDLE/runtime/linux-x86_64/sdk"
+          cp -a "$RUNNER_TEMP/bz3x-twin/sdk/platform-tools" "$BZ3X_BUNDLE/runtime/linux-x86_64/sdk/"
+          "$BZ3X_BUNDLE/runtime/linux-x86_64/sdk/platform-tools/adb" version | head -1
           openssl rand -hex 32 > "$BZ3X_BUNDLE/config/toy-token.txt"
           uv run --no-sync bz3x-studio apps add "$RUNNER_TEMP/apk/$PKG.apk" --assistant
           uv run --no-sync bz3x-studio apps list

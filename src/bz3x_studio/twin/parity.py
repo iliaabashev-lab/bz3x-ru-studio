@@ -34,7 +34,8 @@ PARITY_PROBES: dict[str, tuple[str, ...]] = {
     "headless": ("getprop", "ro.fw.mu.headless_system_user"),
     "current_user": ("am", "get-current-user"),
     "users": ("pm", "list", "users"),
-    "driver_packages": ("pm", "list", "packages", "--user", "{driver}"),
+    # -e: только включённые. AAOS 11 не даёт удалить GMS у водителя, и подготовка их выключает.
+    "driver_packages": ("pm", "list", "packages", "-e", "--user", "{driver}"),
     "wm_size": ("wm", "size"),
     "wm_density": ("wm", "density"),
     "displays": ("dumpsys", "display"),
