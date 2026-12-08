@@ -14,7 +14,8 @@ from bz3x_studio.twin.profile import ParityMode, TwinProfile
 SHELL_UID = 2000
 AAOS_DEFAULT_DRIVER_ID = 10
 
-_USERINFO = re.compile(r"UserInfo\{(\d+):([^:}]*):([0-9a-fA-F]+)\}(\s+running)?")
+# Имя может содержать двоеточие («Гость: 2»): берётся всё до «:флаги}» в той же строке.
+_USERINFO = re.compile(r"UserInfo\{(\d+):([^}\n]*?):([0-9a-fA-F]+)\}(\s+running)?")
 _CREATED = re.compile(r"created user id (\d+)")
 _WM_SIZE = re.compile(r"Physical size:\s*(\d+)x(\d+)")
 _WM_DENSITY = re.compile(r"Physical density:\s*(\d+)")

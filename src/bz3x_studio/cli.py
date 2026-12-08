@@ -1226,8 +1226,10 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument(
         "--twin",
         choices=["auto", "yes", "no"],
-        default="auto",
-        help="ставить двойника: auto решает по памяти и месту",
+        # Кнопка 1 на чужом ноутбуке не ставит двойника: для машины он не нужен, а распаковка
+        # 7 ГБ и сбой установки эмулятора дали бы ОШИБКУ на ровном месте.
+        default="no",
+        help="ставить двойника для проверок программы (для машины не нужен): yes, no, auto",
     )
     setup.add_argument("--manifest", default=str(_project_path("offline_repo", "manifest.json")))
     setup.add_argument("--log", help="дописывать вывод в этот файл")

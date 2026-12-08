@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from bz3x_studio import setup_bundle
-from bz3x_studio.cli import ENV_TWIN_HOME, main
+from bz3x_studio.cli import ENV_TWIN_HOME, build_parser, main
 from bz3x_studio.contracts.common import utc_now
 from bz3x_studio.identity import mask_vin, vehicle_key_for_vin
 from bz3x_studio.offline_repo import (
@@ -245,3 +245,9 @@ def test_cli_setup_writes_log(
     (root / "offline_repo" / "android" / "a.zip").unlink()
     assert main(args) == 1
     assert "нет android/a.zip" in capsys.readouterr().out
+
+
+def test_button_one_does_not_install_twin_by_default() -> None:
+    """Кнопка 1 запускает setup без ключа --twin: на ноутбуке у машины двойник не ставится."""
+    args = build_parser().parse_args(["setup", "--bundle", "x"])
+    assert args.twin == "no"
