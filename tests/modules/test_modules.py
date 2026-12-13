@@ -236,7 +236,8 @@ def test_voice_keeps_other_services_delivers_token_and_rolls_back(tmp_path: Path
     assert result.outcome == "applied"
     assert car.settings[("secure", DRIVER, A11Y)] == "com.gac.reader/.Reader:" + CARUI
     marker = f"/storage/emulated/{DRIVER}/Android/data/{ASSISTANT}/files/token.sha256"
-    assert car.files[marker].decode().strip() == digest
+    assert car.packages[ASSISTANT][DRIVER].token_sha == digest, "ключ принял ConfigReceiver"
+    assert marker not in car.files, "приложение версии 9 отметку в папку не пишет"
     for journal in tmp_path.glob("*.jsonl"):
         assert TOKEN not in journal.read_text(encoding="utf-8")
     again = plan_voice(

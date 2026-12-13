@@ -69,6 +69,7 @@ from bz3x_studio.identity import (
 from bz3x_studio.introspector.profile_builder import ProfileBuildError, build_profile
 from bz3x_studio.localization.center import MODULE as CENTER_MODULE
 from bz3x_studio.localization.center import CenterPlan, plan_center, read_center_state
+from bz3x_studio.obd.transport import ObdError
 from bz3x_studio.offline_repo import (
     AssetKind,
     load_manifest,
@@ -648,7 +649,8 @@ def _operator_answers(args: argparse.Namespace) -> OperatorAnswers | None:
         return load_answers(Path(args.answers))
     if args.no_questions or not sys.stdin.isatty():
         return None
-    return ask_answers(input, _print, args.operator)
+    measured = getattr(args, "atrv_voltage", None) is not None
+    return ask_answers(input, _print, args.operator, ask_voltage=not measured)
 
 
 def _vhal_vin(probes: dict[str, Probe]) -> str | None:
@@ -707,16 +709,22 @@ def _passport(
 TOY_FILES = (("toy.log", 60.0), ("carui.json", 60.0), ("ui", 900.0))
 
 
-def _pull_toy(device: Device, directory: Path) -> str | None:
-    """Файлы Тои с машины в папку toy рядом с отчётом. None: Тои нет или папка не читается."""
+def _pull_toy(device: Device, directory: Path) -> tuple[str | None, list[str]]:
+    """Файлы Тои с машины в папку toy рядом с отчётом.
+
+    Возвращает (что забрано или None, предупреждения). Отсутствие файла не ошибка: Тоя
+    может не быть на машине. Таймаут, отказ adb и сбой записи на диск ноутбука уходят
+    в предупреждения отчёта кнопки 2.
+    """
     if not isinstance(device, AdbCar):
-        return None
+        return None, []
+    problems: list[str] = []
     try:
         user = run_checked(device, "am", "get-current-user").strip()
-    except ActionError:
-        return None
+    except ActionError as exc:
+        return None, [f"Файлы Тоя не забраны: пользователь не прочитан ({exc})."]
     if not user.isdigit():
-        return None
+        return None, [f"Файлы Тоя не забраны: пользователь не прочитан ({user!r})."]
     base = f"/storage/emulated/{user}/Android/data/{ASSISTANT_PACKAGE}/files"
     target = directory / "toy"
     target.mkdir(exist_ok=True)
@@ -725,23 +733,29 @@ def _pull_toy(device: Device, directory: Path) -> str | None:
         try:
             result = device.pull(f"{base}/{name}", target, timeout_s)
         except subprocess.TimeoutExpired:
+            problems.append(f"Той: {name} не забран за {timeout_s:.0f} с (кабель или машина).")
             continue
         if result.returncode == 0:
             got.append(name)
+            continue
+        error = (result.stderr or result.stdout).strip()
+        if "No such file" not in error and "does not exist" not in error:
+            problems.append(f"Той: {name} не забран: {error or 'adb вернул ошибку'}.")
     if not got:
         # Android 11 не даёт adb читать папку приложения второго пользователя: тогда
         # берутся строки Тои из журнала Android (только чтение, ключ облака туда не пишется).
         try:
             lines = run_checked(device, "logcat", "-d", "-s", "Toy")
-        except ActionError:
+        except ActionError as exc:
+            problems.append(f"Журнал Тоя (logcat) не прочитан: {exc}.")
             lines = ""
         if lines.strip():
             (target / "logcat-Toy.txt").write_text(lines, encoding="utf-8")
-            return "журнал Android (logcat, папка приложения закрыта)"
+            return "журнал Android (logcat, папка приложения закрыта)", problems
         with contextlib.suppress(OSError):
-            target.rmdir()
-        return None
-    return ", ".join(got)
+            target.rmdir()  # пустая папка не нужна; непустую (частичный pull) оставляем
+        return None, problems
+    return ", ".join(got), problems
 
 
 def _car_check(args: argparse.Namespace) -> int:
@@ -760,7 +774,7 @@ def _car_check(args: argparse.Namespace) -> int:
         with _car_session(args, log) as (device, serial):
             _print(f"Машина на связи ({serial}). Читаю данные, в машине ничего не меняется ...")
             probes = run_phase0(device)
-            toy = _pull_toy(device, directory) if probes["getprop"].ok else None
+            toy, toy_problems = _pull_toy(device, directory) if probes["getprop"].ok else (None, [])
     finally:
         log.close()
     if not probes["getprop"].ok:
@@ -781,6 +795,7 @@ def _car_check(args: argparse.Namespace) -> int:
     items += [Verdict(level, text) for level, text in capability_lines(caps)]
     if toy is not None:
         items.append(Verdict("OK", f"Ассистент Той: забраны {toy} (папка toy рядом с отчётом)."))
+    items += [Verdict("ВНИМАНИЕ", problem) for problem in toy_problems]
     if vin_item.level != "СТОП":
         items += _passport(args, probes, caps, vehicle, directory, emulator=emulator)
     model = f"{vehicle.model_name} {vehicle.model_year or ''}".strip()
@@ -876,6 +891,7 @@ def _require_same_car(shell: DeviceShell, profile: VehicleProfile) -> None:
         device_serial=profile.identity.device_serial,
         fingerprint=profile.build.fingerprint,
         driver_user_id=profile.users.driver_user_id,
+        head_unit=profile.head_unit,
     )
     if problems:
         raise CliError("Машина не совпадает с паспортом. " + " ".join(problems))
@@ -1104,13 +1120,27 @@ _AFTER_USB = """
 
 def cmd_firmware(args: argparse.Namespace) -> int:
     """Кнопка 0: проверить прошивку и записать флешку для штатного обновления машины."""
-    from bz3x_studio.firmware import FirmwareError, drive_root, load_package, prepare_usb, verify
+    from bz3x_studio.firmware import (
+        FirmwareError,
+        drive_root,
+        load_package,
+        notes,
+        prepare_usb,
+        verify,
+    )
 
     bundle = find_bundle()
-    source = Path(args.source) if args.source else bundle.root / "firmware"
+    if args.archive and args.source:
+        raise CliError("Укажите что-то одно: --archive или --source.")
+    chosen = args.archive or args.source
+    source = Path(chosen) if chosen else bundle.root / "firmware"
     try:
         if args.action == "check":
             package, flag = load_package(source)
+            if package.archive is not None:
+                _print(f"Архив: {package.archive}")
+            for note in notes(package):
+                _print(f"ВНИМАНИЕ  {note}")
             for block in package.blocks:
                 _print(f"{package.model}: {block.ecu} → {block.target_version} ({block.file})")
             problems = verify(package, _print)
@@ -1174,9 +1204,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("paths", help="показать папки данных").set_defaults(handler=cmd_paths)
     # Кнопка 3 и каталог приложений живут в cli_visit: он сам импортирует этот модуль.
-    from bz3x_studio import cli_visit
+    from bz3x_studio import cli_autopilot, cli_obd, cli_visit
 
     cli_visit.add_parsers(sub)
+    cli_obd.add_parsers(sub)
+    cli_autopilot.add_parsers(sub)
 
     vin = sub.add_parser("vin", help="проверить VIN и показать ключ автомобиля")
     vin.add_argument("vin")
@@ -1271,6 +1303,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     firmware.add_argument("action", choices=["check", "usb"])
     firmware.add_argument("--source", help="архив или папка прошивки (по умолчанию firmware)")
+    firmware.add_argument(
+        "--archive", help="архив прошивки GTMC_AY5T_AVNT_*.zip (вместо поиска в папке firmware)"
+    )
     firmware.add_argument("--drive", help="флешка: буква диска или точка монтирования")
     firmware.add_argument("--ask-drive", action="store_true", help="спросить букву флешки")
     firmware.set_defaults(handler=cmd_firmware)
@@ -1365,6 +1400,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         SdkInstallError,
         TwinCommandError,
         CarConnectError,
+        ObdError,
         ActionError,
         ExecutionError,
         BackupError,

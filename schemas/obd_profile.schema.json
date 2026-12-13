@@ -1,0 +1,300 @@
+{
+  "$defs": {
+    "Bus": {
+      "additionalProperties": false,
+      "properties": {
+        "elm_protocol": {
+          "anyOf": [
+            {
+              "const": "6",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Elm Protocol"
+        },
+        "pins": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "title": "Pins",
+          "type": "array"
+        },
+        "stn_baud": {
+          "anyOf": [
+            {
+              "maximum": 1000000,
+              "minimum": 10000,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stn Baud"
+        },
+        "stn_only": {
+          "default": false,
+          "title": "Stn Only",
+          "type": "boolean"
+        },
+        "stn_protocol": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{1,3}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stn Protocol"
+        },
+        "title": {
+          "maxLength": 80,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "pins"
+      ],
+      "title": "Bus",
+      "type": "object"
+    },
+    "Ecu": {
+      "additionalProperties": false,
+      "properties": {
+        "rx_id": {
+          "pattern": "^[0-7][0-9A-F]{2}$",
+          "title": "Rx Id",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 80,
+          "title": "Title",
+          "type": "string"
+        },
+        "tx_id": {
+          "pattern": "^[0-7][0-9A-F]{2}$",
+          "title": "Tx Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "tx_id",
+        "rx_id"
+      ],
+      "title": "Ecu",
+      "type": "object"
+    },
+    "Operation": {
+      "additionalProperties": false,
+      "properties": {
+        "confirmed": {
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "min_length": {
+          "maximum": 4095,
+          "minimum": 1,
+          "title": "Min Length",
+          "type": "integer"
+        },
+        "positive": {
+          "pattern": "^([0-9A-F]{2}){1,64}$",
+          "title": "Positive",
+          "type": "string"
+        },
+        "read_only": {
+          "title": "Read Only",
+          "type": "boolean"
+        },
+        "request": {
+          "pattern": "^([0-9A-F]{2}){1,64}$",
+          "title": "Request",
+          "type": "string"
+        },
+        "timeout_hex": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9A-F]{2}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Hex"
+        },
+        "title": {
+          "maxLength": 120,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "request",
+        "positive",
+        "min_length",
+        "read_only",
+        "confirmed"
+      ],
+      "title": "Operation",
+      "type": "object"
+    },
+    "Procedure": {
+      "additionalProperties": false,
+      "properties": {
+        "pause_after_s": {
+          "maximum": 120,
+          "minimum": 0,
+          "title": "Pause After S",
+          "type": "number"
+        },
+        "steps": {
+          "items": {
+            "enum": [
+              "read_vin",
+              "read_mcu_serial",
+              "read_dtc",
+              "clear_dtc",
+              "session_extended",
+              "session_default",
+              "tester_present",
+              "routine_usb",
+              "ecu_reset"
+            ],
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 120,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "steps",
+        "pause_after_s"
+      ],
+      "title": "Procedure",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "bus_order": {
+      "items": {
+        "enum": [
+          "hs_can",
+          "ms_can"
+        ],
+        "type": "string"
+      },
+      "maxItems": 2,
+      "minItems": 1,
+      "title": "Bus Order",
+      "type": "array"
+    },
+    "buses": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Bus"
+      },
+      "propertyNames": {
+        "enum": [
+          "hs_can",
+          "ms_can"
+        ]
+      },
+      "title": "Buses",
+      "type": "object"
+    },
+    "head_unit": {
+      "$ref": "#/$defs/Ecu"
+    },
+    "name": {
+      "maxLength": 120,
+      "title": "Name",
+      "type": "string"
+    },
+    "operations": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Operation"
+      },
+      "propertyNames": {
+        "enum": [
+          "read_vin",
+          "read_mcu_serial",
+          "read_dtc",
+          "clear_dtc",
+          "session_extended",
+          "session_default",
+          "tester_present",
+          "routine_usb",
+          "ecu_reset"
+        ]
+      },
+      "title": "Operations",
+      "type": "object"
+    },
+    "procedures": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Procedure"
+      },
+      "propertyNames": {
+        "enum": [
+          "prepare_usb_service",
+          "ecu_hard_reset"
+        ]
+      },
+      "title": "Procedures",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "tester_present_period_s": {
+      "maximum": 4.0,
+      "minimum": 0.5,
+      "title": "Tester Present Period S",
+      "type": "number"
+    }
+  },
+  "required": [
+    "name",
+    "head_unit",
+    "buses",
+    "bus_order",
+    "tester_present_period_s",
+    "operations",
+    "procedures"
+  ],
+  "title": "ObdProfile",
+  "type": "object"
+}

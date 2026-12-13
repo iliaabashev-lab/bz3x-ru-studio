@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import IO
 
 from bz3x_studio.contracts.common import utc_now
-from bz3x_studio.identity import mask_vin
+from bz3x_studio.identity import mask_vin, vin_check_digit_ok
 from bz3x_studio.redact import redact
 from bz3x_studio.twin.runner import AdbRunner, CommandResult, remote_command
 
@@ -34,7 +34,24 @@ _VIN_LIKE = re.compile(
 
 
 def mask_vins(text: str) -> str:
-    return _VIN_LIKE.sub(lambda match: mask_vin(match.group(0)), text)
+    """Маскирует VIN с верной контрольной цифрой; похожие строки (хэши, серийники) не трогает."""
+
+    def masked(match: re.Match[str]) -> str:
+        value = match.group(0)
+        return mask_vin(value) if vin_check_digit_ok(value) else value
+
+    return _VIN_LIKE.sub(masked, text)
+
+
+def scrub(value: object) -> object:
+    """VIN и секреты убираются из строк на любой глубине словарей, списков и кортежей."""
+    if isinstance(value, str):
+        return redact(mask_vins(value))
+    if isinstance(value, dict):
+        return {str(scrub(key)): scrub(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [scrub(item) for item in value]
+    return value
 
 
 class DebugLog:
@@ -49,9 +66,19 @@ class DebugLog:
     def write(self, kind: str, **fields: object) -> None:
         record: dict[str, object] = {"at": self._clock().isoformat(), "kind": kind}
         for key, value in fields.items():
-            record[key] = redact(mask_vins(value)) if isinstance(value, str) else value
-        self._file.write(json.dumps(record, ensure_ascii=False) + "\n")
+            record[key] = scrub(value)
+        self._file.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
         self._file.flush()
+
+    def relocate(self, path: Path) -> None:
+        """Перенести журнал в папку визита (номер визита известен только после его открытия)."""
+        if path == self.path:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._file.close()
+        self.path.replace(path)
+        self.path = path
+        self._file = path.open("a", encoding="utf-8")
 
     def note(self, text: str) -> None:
         self.write("note", text=text)

@@ -24,8 +24,9 @@ import android.widget.TextView
 import java.util.concurrent.Executors
 
 /**
- * Экран Той на магнитоле: готовность по пунктам, настройки, обучение кнопкам экранов. Студия передаёт сюда ключ
- * облака и адреса через extras (token, base, home, work, navigator) и флаг quiet, чтобы экран сразу закрылся.
+ * Экран Той на магнитоле: готовность по пунктам, настройки, обучение кнопкам экранов. Экран открыт всем
+ * приложениям, поэтому из Intent берётся только флаг quiet (экран сразу закрывается). Ключ облака и адреса
+ * студия передаёт через ConfigReceiver, закрытый правом DUMP.
  */
 class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
@@ -44,6 +45,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        Toy.ready(this)
         val quiet = take(intent)
         VoiceService.start(this)
         if (quiet) {
@@ -63,25 +65,12 @@ class MainActivity : Activity() {
         if (take(i)) finish()
     }
 
-    /** Настройки от студии. Ключ в журнал не пишется. */
+    /** Из открытого Intent берётся только quiet. Ключ и адреса, присланные так, отбрасываются с записью в журнал. */
     private fun take(i: Intent?): Boolean {
         val e = i?.extras ?: return false
-        e.getString("token")?.let { Prefs.token = it; marker(it.trim()); Journal.w("setup", "ключ облака получен") }
-        e.getString("base")?.let { Prefs.base = it }
-        e.getString("home")?.let { Prefs.home = it }
-        e.getString("work")?.let { Prefs.work = it }
-        e.getString("navigator")?.let { Prefs.navigator = it }
+        val ignored = listOf("token", "base", "home", "work", "navigator").filter { e.containsKey(it) }
+        if (ignored.isNotEmpty()) Journal.w("setup", "экран не принимает настройки (${ignored.joinToString()}): их передаёт ConfigReceiver")
         return e.getBoolean("quiet", false)
-    }
-
-    /** SHA-256 ключа в папке приложения: студия по нему видит, что ключ принят, и не шлёт его повторно. */
-    private fun marker(token: String) {
-        val dir = getExternalFilesDir(null) ?: return
-        try {
-            java.io.File(dir, "token.sha256").writeText(tokenSha256(token) + "\n")
-        } catch (x: Exception) {
-            Journal.w("setup", "отметка ключа не записана: ${x.javaClass.simpleName}")
-        }
     }
 
     private fun build() {

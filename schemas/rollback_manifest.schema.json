@@ -360,6 +360,7 @@
     },
     "LocaleSet": {
       "additionalProperties": false,
+      "description": "Языки интерфейса (`settings put system system_locales`); user_id None: текущий.",
       "properties": {
         "kind": {
           "const": "locale_set",
@@ -376,6 +377,20 @@
           "minItems": 1,
           "title": "Locales",
           "type": "array"
+        },
+        "user_id": {
+          "anyOf": [
+            {
+              "maximum": 21474,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "User Id"
         }
       },
       "required": [
@@ -428,7 +443,8 @@
           "type": "string"
         },
         "overlay_name": {
-          "pattern": "^[a-z][a-z0-9_]{2,63}$",
+          "maxLength": 200,
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)*(:[a-z][a-z0-9_]{2,63})?$",
           "title": "Overlay Name",
           "type": "string"
         },
@@ -469,7 +485,8 @@
           "type": "string"
         },
         "overlay_name": {
-          "pattern": "^[a-z][a-z0-9_]{2,63}$",
+          "maxLength": 200,
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)*(:[a-z][a-z0-9_]{2,63})?$",
           "title": "Overlay Name",
           "type": "string"
         },
@@ -501,7 +518,8 @@
           "type": "string"
         },
         "overlay_name": {
-          "pattern": "^[a-z][a-z0-9_]{2,63}$",
+          "maxLength": 200,
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)*(:[a-z][a-z0-9_]{2,63})?$",
           "title": "Overlay Name",
           "type": "string"
         },
@@ -830,6 +848,29 @@
       "title": "SettingRestore",
       "type": "object"
     },
+    "TimeZoneSet": {
+      "additionalProperties": false,
+      "description": "Часовой пояс системы (`cmd alarm set-timezone`, право SET_TIME_ZONE у shell).",
+      "properties": {
+        "kind": {
+          "const": "timezone_set",
+          "default": "timezone_set",
+          "title": "Kind",
+          "type": "string"
+        },
+        "zone": {
+          "maxLength": 64,
+          "pattern": "^[A-Za-z][A-Za-z0-9_+\\-]*(/[A-Za-z0-9_+\\-]+){0,2}$",
+          "title": "Zone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "zone"
+      ],
+      "title": "TimeZoneSet",
+      "type": "object"
+    },
     "UninstallPackage": {
       "additionalProperties": false,
       "properties": {
@@ -885,6 +926,7 @@
               "restore_package": "#/$defs/RestorePackage",
               "setting_put": "#/$defs/SettingPut",
               "setting_restore": "#/$defs/SettingRestore",
+              "timezone_set": "#/$defs/TimeZoneSet",
               "uninstall_package": "#/$defs/UninstallPackage"
             },
             "propertyName": "kind"
@@ -925,6 +967,9 @@
             },
             {
               "$ref": "#/$defs/LocaleSet"
+            },
+            {
+              "$ref": "#/$defs/TimeZoneSet"
             },
             {
               "$ref": "#/$defs/PackageSetHidden"
@@ -984,6 +1029,7 @@
               "restore_package": "#/$defs/RestorePackage",
               "setting_put": "#/$defs/SettingPut",
               "setting_restore": "#/$defs/SettingRestore",
+              "timezone_set": "#/$defs/TimeZoneSet",
               "uninstall_package": "#/$defs/UninstallPackage"
             },
             "propertyName": "kind"
@@ -1024,6 +1070,9 @@
             },
             {
               "$ref": "#/$defs/LocaleSet"
+            },
+            {
+              "$ref": "#/$defs/TimeZoneSet"
             },
             {
               "$ref": "#/$defs/PackageSetHidden"

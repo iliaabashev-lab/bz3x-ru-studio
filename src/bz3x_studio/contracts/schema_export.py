@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from bz3x_studio.contracts.rollback_manifest import RollbackManifest, WalRecord
 from bz3x_studio.contracts.vehicle_profile import VehicleProfile
 from bz3x_studio.contracts.voice_intent import VoiceTurn
+from bz3x_studio.obd.profile import ObdProfile
 from bz3x_studio.offline_repo import OfflineManifest
 
 SCHEMAS: dict[str, type[BaseModel]] = {
@@ -22,6 +23,7 @@ SCHEMAS: dict[str, type[BaseModel]] = {
     "wal_record": WalRecord,
     "voice_turn": VoiceTurn,
     "offline_manifest": OfflineManifest,
+    "obd_profile": ObdProfile,
 }
 
 

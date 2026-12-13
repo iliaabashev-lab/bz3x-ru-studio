@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -162,7 +163,7 @@ def test_pull_toy_copies_only_what_exists_and_skips_without_assistant(tmp_path: 
         return CommandResult(tuple(argv), 1, "", "remote object does not exist")
 
     car = AdbCar(AdbRunner(Path("adb"), server_port=5039, serial="CAR", executor=adb))
-    assert _pull_toy(car, tmp_path) == "toy.log"
+    assert _pull_toy(car, tmp_path) == ("toy.log", []), "нет файла: не ошибка"
     assert (tmp_path / "toy" / "toy.log").is_file()
     assert any(
         argv[-2] == "/storage/emulated/10/Android/data/ru.bz3x.assistant/files/ui"
@@ -181,5 +182,25 @@ def test_pull_toy_copies_only_what_exists_and_skips_without_assistant(tmp_path: 
             executor=lambda argv, timeout: CommandResult(tuple(argv), 1, "", "нет"),
         )
     )
-    assert _pull_toy(nothing, empty) is None
+    got, problems = _pull_toy(nothing, empty)
+    assert got is None
+    assert problems == [
+        "Файлы Тоя не забраны: пользователь не прочитан (am get-current-user: код 1: нет)."
+    ]
     assert not (empty / "toy").exists()
+
+    def slow(argv: Sequence[str], timeout: float) -> CommandResult:
+        if argv[-2:] == ["shell", "am get-current-user"]:
+            return CommandResult(tuple(argv), 0, "10\n", "")
+        if "pull" in argv:
+            raise subprocess.TimeoutExpired(list(argv), timeout)
+        return CommandResult(tuple(argv), 1, "", "logcat: permission denied")
+
+    stuck = tmp_path / "stuck"
+    stuck.mkdir()
+    got, problems = _pull_toy(
+        AdbCar(AdbRunner(Path("adb"), server_port=5039, serial="CAR", executor=slow)), stuck
+    )
+    assert got is None
+    assert problems[0] == "Той: toy.log не забран за 60 с (кабель или машина)."
+    assert problems[-1].startswith("Журнал Тоя (logcat) не прочитан")

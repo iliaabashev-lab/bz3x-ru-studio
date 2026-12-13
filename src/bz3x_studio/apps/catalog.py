@@ -40,7 +40,8 @@ from bz3x_studio.orchestrator.actions import ActionError
 
 CATALOG_DIR = "apps"
 CATALOG_FILE = "catalog.json"
-# Целевая машина: Android 11 (PLAN.md). Набор под более новый Android не принимается.
+# Целевая машина: Android 11 (PLAN.md). Без паспорта машины набор проверяется под API 30;
+# с паспортом под API машины из него (apps add берёт последний паспорт, ключ --device-sdk).
 TARGET_SDK = 30
 
 ASSISTANT_PACKAGE = "ru.bz3x.assistant"
@@ -298,8 +299,12 @@ def add_app(
     assistant: bool = False,
     background: bool | None = None,
     now: datetime | None = None,
+    device_sdk: int = TARGET_SDK,
 ) -> CatalogApp:
-    """Принять набор APK в каталог; файлы копируются в apps/<пакет>/<версия>/."""
+    """Принять набор APK в каталог; файлы копируются в apps/<пакет>/<версия>/.
+
+    device_sdk: API машины, под которую проверяется набор (minSdk, ABI и т. п.).
+    """
     try:
         full_set = read_apk_set(source)
     except ApkError as exc:
@@ -312,7 +317,7 @@ def add_app(
         raise CatalogError(
             f"Ассистент {ASSISTANT_PACKAGE} добавляется ключом --assistant, другие пакеты без него"
         )
-    compat = compatibility(full_set, sdk=TARGET_SDK)
+    compat = compatibility(full_set, sdk=device_sdk)
     problems = list(compat.problems)
     warnings = list(compat.warnings)
     components: dict[str, str | None] = {"launch": None, "listener": None, "cluster_activity": None}

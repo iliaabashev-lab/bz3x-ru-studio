@@ -43,6 +43,18 @@ class VisitReport:
     reboot: str | None = None
     stop: str | None = None
     debug_log: Path | None = None
+    visit_id: str | None = None
+    # Папка отчёта визита (vehicles/<машина>/visits/<визит>/<время>); None: папка Фазы 0.
+    directory: Path | None = None
+    phase0_dir: Path | None = None
+    # Пять проверок после перезагрузки: строки «в норме» или «НЕ ПРОЙДЕНО: …».
+    invariants: list[str] | None = None
+    invariants_failed: bool = False
+    rollback: list[str] = field(default_factory=list)
+    visit_status: str | None = None
+    warnings: list[str] = field(default_factory=list)
+    # Дополнительные разделы (автопилот: ELS27, коды неисправностей до и после).
+    sections: list[tuple[str, list[str]]] = field(default_factory=list)
 
     @property
     def attention(self) -> list[str]:
@@ -50,6 +62,8 @@ class VisitReport:
         found = [f"{o.plan.title}: не записан" for o in self.outcomes if o.plan.problems]
         found += [f"{package}: файлы в каталоге повреждены" for package in self.excluded]
         found += self.persistence or []
+        if self.invariants_failed:
+            found.append("приёмка после перезагрузки не пройдена")
         return found
 
     def exit_code(self) -> int:
@@ -111,9 +125,20 @@ class VisitReport:
                 lines += [f"  НЕ СОХРАНИЛОСЬ: {item}" for item in self.persistence]
             else:
                 lines.append("  Все записанные шаги на месте.")
+        if self.invariants is not None:
+            lines += ["", "Приёмка (5 проверок):"]
+            lines += [f"  {item}" for item in self.invariants]
+        _section(lines, "Автооткат", self.rollback)
+        _section(lines, "Предупреждения", self.warnings)
+        for title, items in self.sections:
+            _section(lines, title, items)
+        if self.visit_status:
+            lines += ["", f"Визит в реестре: {self.visit_status}"]
         if self.stop:
             lines += ["", f"ОСТАНОВКА: {self.stop}"]
         lines += ["", self.verdict()]
+        if self.phase0_dir is not None:
+            lines += ["", f"Данные Фазы 0: {self.phase0_dir}"]
         if self.debug_log is not None:
             lines += ["", f"Журнал команд adb: {self.debug_log}"]
         return "\n".join(lines) + "\n"
@@ -153,6 +178,9 @@ def _steps(outcome: ModuleOutcome) -> list[str]:
 
 
 def write_report(directory: Path, report: VisitReport) -> Path:
+    """Отчёт в папку визита, если визит открыт, иначе в directory (сухой прогон, остановка)."""
+    directory = report.directory or directory
+    directory.mkdir(parents=True, exist_ok=True)
     path = directory / REPORT_FILE
     path.write_text(report.render(), encoding="utf-8")
     return path

@@ -66,9 +66,24 @@ jobs:
           }
           if ($failed) { exit 1 }
 
-      - name: Сценарии запуска разбираются sh
+      - name: Сценарии запуска разбираются sh, концы строк LF
         if: runner.os != 'Windows'
-        run: for f in scripts/*.sh scripts/launchers/*.command; do sh -n "$f"; done
+        run: |
+          fail=0
+          for f in scripts/*.sh scripts/launchers/*.command; do
+            sh -n "$f" || fail=1
+            # CR в сценарии sh ломает каждую строку ("$'\r': command not found").
+            if [ "$(tr -d '\r' < "$f" | wc -c)" -ne "$(wc -c < "$f")" ]; then echo "::error file=$f::концы строк CRLF, нужен LF"; fail=1; fi
+          done
+          # Кнопки .cmd читает cmd.exe в кодовой странице OEM: в них только ASCII.
+          for f in scripts/launchers/*.cmd; do
+            if LC_ALL=C grep -q '[^[:print:][:space:]]' "$f"; then echo "::error file=$f::не ASCII"; fail=1; fi
+          done
+          # Каждой кнопке Windows нужна пара для macOS и Linux.
+          for f in scripts/launchers/*.cmd; do
+            [ -f "${f%.cmd}.command" ] || { echo "::error file=$f::нет пары .command"; fail=1; }
+          done
+          exit $fail
 
       - name: requirements.lock совпадает с uv.lock
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'

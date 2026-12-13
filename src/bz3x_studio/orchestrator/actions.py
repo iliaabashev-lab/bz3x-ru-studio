@@ -34,15 +34,23 @@ from bz3x_studio.contracts.rollback_manifest import (
     AppLaunch,
     AppOpSet,
     DeviceIdleWhitelist,
+    FilePush,
+    FileRemove,
     InstallPackage,
+    LocaleSet,
     NotificationListenerSet,
+    OverlayFabricate,
+    OverlayRemove,
+    OverlaySetEnabled,
     PackageSetEnabled,
     PackageSetHidden,
     PermissionGrant,
     PermissionRevoke,
+    RestorePackage,
     SettingNamespace,
     SettingPut,
     SettingRestore,
+    TimeZoneSet,
     UninstallPackage,
     expand_component,
 )
@@ -90,8 +98,21 @@ SUPPORTED_KINDS = frozenset(
         "app_force_stop",
         "install_package",
         "uninstall_package",
+        "restore_package",
+        "overlay_set_enabled",
+        "overlay_remove",
+        "locale_set",
+        "timezone_set",
+        "file_push",
+        "file_remove",
     }
 )
+# Наложение из shell создаётся только с uid 0 (AOSP OverlayManagerShellCommand.runFabricate,
+# Android 12+), в Android 11 команды fabricate нет: план с таким шагом отклоняется до записи.
+FABRICATE_MIN_SDK = 31
+DEFAULT_SDK = 30
+SYSTEM_LOCALES_KEY = "system_locales"
+TIMEZONE_PROP = "persist.sys.timezone"
 
 ENABLED_CODES: dict[str, int] = {"default": 0, "enabled": 1, "disabled_user": 3}
 _ENABLED_VERBS = {"default": "default-state", "enabled": "enable", "disabled_user": "disable-user"}
@@ -144,6 +165,75 @@ class UnsupportedAction(ActionError):
     """Действие есть в контракте, но этот исполнитель его не выполняет."""
 
 
+class ForbiddenCommand(ActionError):
+    """Команда трогает разделы, форматирует или удаляет системные папки: не отправляется."""
+
+
+# Команды разделов и файловых систем: программа их не отправляет никогда.
+_FORBIDDEN_HEADS = frozenset(
+    {
+        "dd",
+        "mkfs",
+        "mke2fs",
+        "make_ext4fs",
+        "make_f2fs",
+        "newfs_msdos",
+        "fdisk",
+        "sfdisk",
+        "sgdisk",
+        "parted",
+        "blkdiscard",
+        "flash_image",
+        "erase_image",
+        "mount",
+        "umount",
+        "vdc",
+        "uncrypt",
+        "wipe",
+        "recovery",
+        "fastboot",
+        "setenforce",
+        "setprop",
+        "su",
+        "reboot",
+    }
+)
+_FORBIDDEN_SUBCOMMANDS = {
+    "sm": frozenset({"partition", "format", "forget", "mount", "unmount", "benchmark", "fstrim"}),
+    "cmd": frozenset({"recovery"}),
+}
+_BLOCK_DEVICE = re.compile(r"^/dev/(block|mtd|mmcblk|sd[a-z]|nvme|dm-|loop)")
+# rm -r/-R разрешён только во временной папке и в пользовательских файлах.
+_RM_RECURSIVE_ALLOWED = re.compile(
+    r"^/(data/local/tmp|sdcard|storage/emulated/[0-9]{1,5})/[A-Za-z0-9_.\-]+(/[A-Za-z0-9_.\-]+)*/?$"
+)
+
+
+def validate_command(args: Sequence[str]) -> None:
+    """Защита от команд, которые портят разделы или системные папки (ForbiddenCommand)."""
+    if not args:
+        raise ForbiddenCommand("пустая команда")
+    head = args[0].rsplit("/", 1)[-1]
+    shown = " ".join(args)
+    if head in _FORBIDDEN_HEADS or head.startswith("mkfs."):
+        raise ForbiddenCommand(f"{shown}: команда {head} запрещена программой")
+    subcommands = _FORBIDDEN_SUBCOMMANDS.get(head)
+    if subcommands is not None and len(args) > 1 and args[1] in subcommands:
+        raise ForbiddenCommand(f"{shown}: {head} {args[1]} запрещена программой")
+    for arg in args[1:]:
+        if _BLOCK_DEVICE.match(arg) or arg.startswith(("of=/dev/", "if=/dev/block")):
+            raise ForbiddenCommand(f"{shown}: обращение к блочному устройству запрещено")
+    if head == "rm":
+        flags = "".join(arg[1:] for arg in args[1:] if arg.startswith("-") and arg != "--")
+        if "r" in flags or "R" in flags or "--recursive" in args:
+            targets = [arg for arg in args[1:] if not arg.startswith("-")]
+            bad = [path for path in targets if not _RM_RECURSIVE_ALLOWED.match(path)]
+            if not targets or bad:
+                raise ForbiddenCommand(
+                    f"{shown}: rm -r вне временной и пользовательской папки запрещён"
+                )
+
+
 def classify(message: str) -> ActionError:
     if _LINK_LOST.search(message):
         return DeviceLost(message)
@@ -164,6 +254,7 @@ def _check(result: CommandResult, args: Sequence[str], *, write: bool) -> str:
 
 def run_checked(shell: DeviceShell, *args: str, write: bool = False) -> str:
     """Команда adb shell. write=True: вывод проверяется на отказ при коде 0."""
+    validate_command(args)
     try:
         result = shell(args)
     except subprocess.TimeoutExpired as exc:
@@ -172,6 +263,7 @@ def run_checked(shell: DeviceShell, *args: str, write: bool = False) -> str:
 
 
 def run_long_checked(device: Device, args: Sequence[str], timeout_s: float) -> str:
+    validate_command(args)
     try:
         result = device.run_long(args, timeout_s)
     except subprocess.TimeoutExpired as exc:
@@ -375,6 +467,56 @@ def remote_sha256(shell: DeviceShell, path: str) -> str | None:
     return parse_sha256(run_checked(shell, "sha256sum", path))
 
 
+_NO_FILE = re.compile(r"No such file|not found|does not exist", re.IGNORECASE)
+
+
+def remote_sha256_or_none(shell: DeviceShell, path: str) -> str | None:
+    """SHA-256 файла на машине или None, если файла нет. Пропажа связи и отказ прав: ошибка."""
+    args = ("sha256sum", path)
+    validate_command(args)
+    try:
+        result = shell(args)
+    except subprocess.TimeoutExpired as exc:
+        raise DeviceLost(f"sha256sum {path}: машина не ответила за {exc.timeout:.0f} с") from exc
+    output = (result.stderr + "\n" + result.stdout).strip()
+    if result.returncode != 0:
+        if _NO_FILE.search(output) and not _LINK_LOST.search(output):
+            return None
+        raise classify(f"sha256sum {path}: код {result.returncode}: {output or 'нет вывода'}")
+    return parse_sha256(result.stdout)
+
+
+_OVERLAY_STATE = re.compile(r"\b(STATE_[A-Z_]+)\b")
+_OVERLAY_LINE = re.compile(r"^\s*\[([ xX])\]\s+(\S+)\s*$", re.MULTILINE)
+
+
+def parse_overlay_list(text: str) -> dict[str, bool]:
+    """`cmd overlay list`: «[x] name» включено, «[ ] name» выключено."""
+    return {match.group(2): match.group(1) in "xX" for match in _OVERLAY_LINE.finditer(text)}
+
+
+def read_overlay_state(shell: DeviceShell, name: str, user_id: int) -> str | None:
+    """STATE_ENABLED / STATE_DISABLED / другое состояние наложения или None, если его нет.
+
+    Сначала `cmd overlay dump --user N state NAME`; если прошивка не печатает поле
+    отдельно, состояние берётся из `cmd overlay list --user N`.
+    """
+    user = str(user_id)
+    try:
+        dump = run_checked(shell, "cmd", "overlay", "dump", "--user", user, "state", name)
+    except DeviceLost:
+        raise
+    except ActionError:
+        dump = ""
+    match = _OVERLAY_STATE.search(dump)
+    if match is not None:
+        return match.group(1)
+    listed = parse_overlay_list(run_checked(shell, "cmd", "overlay", "list", "--user", user))
+    if name not in listed:
+        return None
+    return "STATE_ENABLED" if listed[name] else "STATE_DISABLED"
+
+
 # --- выполнение ---------------------------------------------------------------------------
 
 AssetResolver = Callable[[str], Path]
@@ -438,6 +580,7 @@ class ActionContext:
     heartbeat: Heartbeat = _no_heartbeat
     sessions_file: Path | None = None
     secrets: SecretResolver = _no_secrets
+    sdk: int = DEFAULT_SDK
 
 
 def unsupported(action: Action) -> UnsupportedAction:
@@ -516,8 +659,139 @@ def apply_action(ctx: ActionContext, action: Action) -> None:
             run_checked(
                 shell, "pm", "uninstall", "--user", str(action.user_id), action.package, write=True
             )
+        case RestorePackage():
+            _restore(ctx, action)
+        case OverlaySetEnabled():
+            verb = "enable" if action.enabled else "disable"
+            user = str(action.user_id)
+            run_checked(
+                shell, "cmd", "overlay", verb, "--user", user, action.overlay_name, write=True
+            )
+        case OverlayRemove():
+            _overlay_remove(ctx, action)
+        case OverlayFabricate():
+            if ctx.sdk < FABRICATE_MIN_SDK:
+                raise UnsupportedAction(
+                    f"наложение {action.overlay_name}: в Android с SDK {ctx.sdk} нет команды "
+                    "cmd overlay fabricate (появилась в Android 12, SDK 31)"
+                )
+            raise UnsupportedAction(
+                f"наложение {action.overlay_name}: Android 12 и новее принимает cmd overlay "
+                "fabricate только от root, а программа работает без root"
+            )
+        case LocaleSet():
+            args = _settings(action.user_id, "put", "system", SYSTEM_LOCALES_KEY)
+            run_checked(shell, *args, ",".join(action.locales), write=True)
+        case TimeZoneSet():
+            run_checked(shell, "cmd", "alarm", "set-timezone", action.zone, write=True)
+        case FilePush():
+            _file_push(ctx, action)
+        case FileRemove():
+            _file_remove(ctx, action)
         case _:
             raise unsupported(action)
+
+
+def _restore(ctx: ActionContext, action: RestorePackage) -> None:
+    """Вернуть приложение пользователю: `pm install-existing --user` той же версии из машины."""
+    dump = read_package_dump(ctx.device, action.package)
+    if not package_known(dump, action.package):
+        raise ActionError(
+            f"{action.package} в машине больше нет: вернуть его можно только из заводского "
+            f"архива ({action.archive_entry})"
+        )
+    version = parse_version_code(dump)
+    if version != action.version_code:
+        raise ActionError(
+            f"в машине {action.package} версии {version}, а вернуть нужно {action.version_code}: "
+            "shell не ставит старую версию поверх новой, нужен заводской архив "
+            f"({action.archive_entry})"
+        )
+    state = parse_package_user_state(dump, action.user_id)
+    if state is not None and state.installed:
+        return
+    ctx.heartbeat()
+    run_long_checked(
+        ctx.device, ["pm", "install-existing", "--user", str(action.user_id), action.package], 120
+    )
+
+
+def _overlay_remove(ctx: ActionContext, action: OverlayRemove) -> None:
+    """Убрать действие наложения.
+
+    Удалить созданное наложение из shell нельзя ни в одной версии Android (только
+    IOverlayManager.commit с правами системы). Отсутствующее наложение: делать нечего,
+    существующее выключается, и его ресурсы перестают действовать.
+    """
+    state = read_overlay_state(ctx.device, action.overlay_name, action.user_id)
+    if state in (None, "STATE_DISABLED"):
+        return
+    run_checked(
+        ctx.device,
+        "cmd",
+        "overlay",
+        "disable",
+        "--user",
+        str(action.user_id),
+        action.overlay_name,
+        write=True,
+    )
+
+
+FILE_PART_SUFFIX = ".bz3x-part"
+
+
+def _file_push(ctx: ActionContext, action: FilePush) -> None:
+    """Файл из оффлайн-репозитория: через TMP_DIR, сверка SHA-256, атомарная замена, sync."""
+    shell = ctx.device
+    if remote_sha256_or_none(shell, action.remote_path) == action.sha256:
+        return
+    local = ctx.assets(action.sha256)
+    size = local.stat().st_size
+    if size != action.size_bytes:
+        raise CorruptTransfer(
+            f"{local.name}: {size} байт, а в плане {action.size_bytes}: "
+            "файл в папке переноса изменён"
+        )
+    staging = f"{TMP_DIR}/{action.sha256[:16]}.file"
+    part = action.remote_path + FILE_PART_SUFFIX
+    run_checked(shell, "mkdir", "-p", TMP_DIR, write=True)
+    try:
+        ctx.heartbeat()
+        push_checked(ctx.device, local, staging)
+        on_car = remote_sha256(shell, staging)
+        if on_car != action.sha256:
+            raise CorruptTransfer(
+                f"{local.name}: на машине SHA-256 {on_car or 'не прочитан'}, ожидался "
+                f"{action.sha256}. Файл повреждён при передаче: проверьте кабель USB."
+            )
+        parent = action.remote_path.rsplit("/", 1)[0]
+        run_checked(shell, "mkdir", "-p", parent, write=True)
+        run_checked(shell, "cp", staging, part, write=True)
+        copied = remote_sha256(shell, part)
+        if copied != action.sha256:
+            raise CorruptTransfer(f"{part}: копия на машине не совпала по SHA-256")
+        # Переименование в той же папке атомарно: файл либо старый, либо новый целиком.
+        run_checked(shell, "mv", "-f", part, action.remote_path, write=True)
+        run_checked(shell, "sync")
+    finally:
+        for leftover in (staging, part):
+            with contextlib.suppress(ActionError):
+                run_checked(shell, "rm", "-f", leftover, write=True)
+
+
+def _file_remove(ctx: ActionContext, action: FileRemove) -> None:
+    shell = ctx.device
+    actual = remote_sha256_or_none(shell, action.remote_path)
+    if actual is None:
+        return
+    if action.expected_sha256 is not None and actual != action.expected_sha256:
+        raise ActionError(
+            f"{action.remote_path}: в машине другой файл (SHA-256 {actual[:12]}…), "
+            "программа его не удаляет"
+        )
+    run_checked(shell, "rm", "-f", action.remote_path, write=True)
+    run_checked(shell, "sync")
 
 
 def _persist_appops(shell: DeviceShell) -> None:
@@ -599,15 +873,75 @@ def read_config_marker(shell: DeviceShell, package: str, user_id: int) -> str | 
     return value if _SHA256_HEX.fullmatch(value) else None
 
 
+CONFIG_RECEIVER = ".ConfigReceiver"
+# am broadcast печатает данные приёмника в кавычках; внутри JSON свои кавычки, поэтому жадно.
+_BROADCAST_RESULT = re.compile(
+    r'Broadcast completed: result=(-?\d+)(?:, data="(.*)")?\s*$', re.MULTILINE
+)
+RESULT_OK = -1
+
+
+@dataclass(frozen=True, slots=True)
+class BroadcastReply:
+    code: int | None
+    data: str | None
+
+
+def parse_broadcast(output: str) -> BroadcastReply:
+    match = _BROADCAST_RESULT.search(output)
+    if match is None:
+        return BroadcastReply(None, None)
+    return BroadcastReply(int(match.group(1)), match.group(2))
+
+
 def _configure(ctx: ActionContext, action: AppConfigure) -> None:
+    """Ключ облака приложению ассистента.
+
+    Основной путь: явный приёмник ConfigReceiver (открыт только отправителю с правом DUMP,
+    как у adb shell) отвечает result=-1 и JSON с SHA-256 принятого ключа. Приложение
+    версии 8 приёмника не знает (result=0 без данных): тогда ключ уходит в экран через
+    am start, и программа ждёт отметку ключа. Нет подтверждения: ActionError.
+    """
     value = ctx.secrets(action.secret)
     if value is None:
         raise CorruptTransfer(f"в папке переноса нет секрета {action.secret}")
     if hashlib.sha256(value.encode()).hexdigest() != action.secret_sha256:
         raise CorruptTransfer(f"секрет {action.secret} в папке переноса изменился после плана")
     register_secret(value)
-    args = ["am", "start", "-W", "--user", str(action.user_id), "-n", action.component]
+    user = str(action.user_id)
+    receiver = f"{action.package}/{CONFIG_RECEIVER}"
     ctx.heartbeat()
+    try:
+        output = run_checked(
+            ctx.device,
+            "am",
+            "broadcast",
+            "--user",
+            user,
+            "-f",
+            "32",
+            "-n",
+            receiver,
+            "--es",
+            "token",
+            value,
+        )
+    except ActionError as exc:
+        raise type(exc)(redact(str(exc))) from None
+    reply = parse_broadcast(output)
+    if reply.code == RESULT_OK and reply.data:
+        try:
+            answer = json.loads(reply.data.replace('\\"', '"'))
+        except json.JSONDecodeError as exc:
+            raise ActionError(f"{receiver}: ответ не JSON: {redact(reply.data)[:200]}") from exc
+        got = str(answer.get("sha", "")).lower() if isinstance(answer, dict) else ""
+        if got == action.secret_sha256:
+            return
+        raise ActionError(f"{receiver}: приложение приняло другой ключ (SHA-256 {got[:12]}…)")
+    if reply.code not in (0, None) or reply.data:
+        raise ActionError(f"{receiver}: неожиданный ответ {redact(output.strip())[:200]}")
+    # Приложение версии 8: приёмника нет, ключ передаётся экрану.
+    args = ["am", "start", "-W", "--user", user, "-n", action.component]
     try:
         run_long_checked(
             ctx.device, [*args, "--es", "token", value, "--ez", "quiet", "true"], LAUNCH_TIMEOUT_S
@@ -620,6 +954,10 @@ def _configure(ctx: ActionContext, action: AppConfigure) -> None:
         if marker == action.secret_sha256:
             return
         _sleep(CONFIG_POLL_S)
+    raise ActionError(
+        f"{action.package} не подтвердил ключ облака за {CONFIG_POLLS * CONFIG_POLL_S:.0f} с: "
+        "откройте приложение на экране водителя и нажмите кнопку ещё раз"
+    )
 
 
 def _install(ctx: ActionContext, action: InstallPackage) -> None:
@@ -755,16 +1093,14 @@ def verify_action(ctx: ActionContext, action: Action) -> str | None:
                     return f"{action.component} не открылся на дисплее {action.display_id}"
             return None
         case AppConfigure():
-            # Машина может не дать shell читать папку приложения: тогда проверка не делается.
             got = read_config_marker(shell, action.package, action.user_id)
-            if got is None or got == action.secret_sha256:
+            if got == action.secret_sha256:
                 return None
+            if got is None:
+                return f"{action.package}: приложение не подтвердило ключ облака"
             return f"{action.package}: ключ облака не принят"
         case AppForceStop():
-            # Остановка ничего не пишет на диск, проверять нечего. Пока у приложения включена
-            # служба спецвозможностей или доступ к уведомлениям, Android сразу поднимает его
-            # снова (двойник AAOS 11, 08.12.2026: откат вставал на «не остановлен»).
-            return None
+            return _verify_stopped(shell, action)
         case InstallPackage():
             return _verify_install(shell, action)
         case UninstallPackage():
@@ -772,8 +1108,98 @@ def verify_action(ctx: ActionContext, action: Action) -> str | None:
             if state is None or not state.installed:
                 return None
             return f"{action.package} всё ещё установлен у пользователя {action.user_id}"
+        case RestorePackage():
+            dump = read_package_dump(shell, action.package)
+            state = parse_package_user_state(dump, action.user_id)
+            if state is None or not state.installed:
+                return f"{action.package} не вернулся пользователю {action.user_id}"
+            version = parse_version_code(dump)
+            if version != action.version_code:
+                return f"{action.package}: версия {version}, ожидалась {action.version_code}"
+            return None
+        case OverlaySetEnabled():
+            overlay = read_overlay_state(shell, action.overlay_name, action.user_id)
+            wanted = "STATE_ENABLED" if action.enabled else "STATE_DISABLED"
+            if overlay == wanted:
+                return None
+            found = overlay or "не найдено"
+            return f"наложение {action.overlay_name}: {found}, ожидалось {wanted}"
+        case OverlayRemove():
+            overlay = read_overlay_state(shell, action.overlay_name, action.user_id)
+            if overlay in (None, "STATE_DISABLED"):
+                return None
+            return f"наложение {action.overlay_name} всё ещё действует ({overlay})"
+        case OverlayFabricate():
+            overlay = read_overlay_state(shell, action.overlay_name, action.user_id)
+            if overlay == "STATE_ENABLED":
+                return None
+            return f"наложение {action.overlay_name}: {overlay or 'не создано'}"
+        case LocaleSet():
+            actual = read_setting(shell, "system", SYSTEM_LOCALES_KEY, action.user_id)
+            expected = ",".join(action.locales)
+            if actual == expected:
+                return None
+            return f"языки интерфейса: в машине {actual!r}, ожидалось {expected!r}"
+        case TimeZoneSet():
+            actual = run_checked(shell, "getprop", TIMEZONE_PROP).strip()
+            if actual == action.zone:
+                return None
+            return f"часовой пояс: в машине {actual or 'не задан'}, ожидался {action.zone}"
+        case FilePush():
+            actual = remote_sha256_or_none(shell, action.remote_path)
+            if actual == action.sha256:
+                return None
+            return f"{action.remote_path}: {'нет файла' if actual is None else 'другой SHA-256'}"
+        case FileRemove():
+            if remote_sha256_or_none(shell, action.remote_path) is None:
+                return None
+            return f"{action.remote_path} всё ещё на машине"
         case _:
             raise unsupported(action)
+
+
+_PIDS = re.compile(r"\b(\d+)\b")
+
+
+def _alive_for_user(shell: DeviceShell, package: str, user_id: int) -> bool | None:
+    """Работает ли процесс приложения у пользователя; None, если узнать нельзя."""
+    result_pids: str | None
+    try:
+        result_pids = run_checked(shell, "pidof", package)
+    except DeviceLost:
+        raise
+    except ActionError as exc:
+        # toybox pidof: код 1 и пустой вывод, когда процесса нет.
+        result_pids = "" if "код 1:" in str(exc) and "not found" not in str(exc) else None
+    if result_pids is not None and not _PIDS.search(result_pids):
+        return False
+    try:
+        processes = run_checked(shell, "dumpsys", "activity", "processes", package)
+    except DeviceLost:
+        raise
+    except ActionError:
+        return None if result_pids is None else True
+    # ProcessRecord{1a2b 1234:ru.bz3x.assistant/u10a55}: процесс пользователя 10.
+    owner = re.compile(rf"\d+:{re.escape(package)}(:[\w.]+)?/u{user_id}a\d+")
+    return bool(owner.search(processes))
+
+
+def _verify_stopped(shell: DeviceShell, action: AppForceStop) -> str | None:
+    alive = _alive_for_user(shell, action.package, action.user_id)
+    if alive is False:
+        return None
+    if alive is None:
+        return f"{action.package}: не удалось проверить остановку (нет pidof и dumpsys)"
+    # Служба спецвозможностей и доступ к уведомлениям поднимают приложение сразу после
+    # остановки (двойник AAOS 11, 08.12.2026): тогда живой процесс не расхождение.
+    a11y = read_setting(shell, "secure", "enabled_accessibility_services", action.user_id) or ""
+    listeners = read_listeners(shell, action.user_id)
+    bound = [
+        item for item in [*a11y.split(":"), *listeners] if item.startswith(action.package + "/")
+    ]
+    if bound:
+        return None
+    return f"{action.package}: процесс у пользователя {action.user_id} ещё работает"
 
 
 def _verify_install(shell: DeviceShell, action: InstallPackage) -> str | None:
@@ -837,5 +1263,23 @@ def describe_action(action: Action) -> str:
             return f"установить {action.package} версии {action.version_code} ({how})"
         case UninstallPackage():
             return f"удалить {action.package} у пользователя {action.user_id}"
+        case RestorePackage():
+            who = f"пользователю {action.user_id}"
+            return f"вернуть {action.package} версии {action.version_code} {who}"
+        case OverlaySetEnabled():
+            verb = "включить" if action.enabled else "выключить"
+            return f"{verb} наложение {action.overlay_name}"
+        case OverlayRemove():
+            return f"убрать наложение {action.overlay_name}"
+        case OverlayFabricate():
+            return f"создать наложение {action.overlay_name} для {action.target_package}"
+        case LocaleSet():
+            return "языки интерфейса " + ",".join(action.locales)
+        case TimeZoneSet():
+            return f"часовой пояс {action.zone}"
+        case FilePush():
+            return f"записать файл {action.remote_path} ({action.size_bytes} байт)"
+        case FileRemove():
+            return f"удалить файл {action.remote_path}"
         case _:
             return action.kind

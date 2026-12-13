@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from bz3x_studio.contracts.rollback_manifest import (
+    OverlaySetEnabled,
     PackageSetEnabled,
     PackageSetHidden,
     SettingPut,
@@ -13,8 +14,10 @@ from bz3x_studio.localization.center import (
     CenterState,
     LocalizationPlanError,
     hide_candidates,
+    hide_protected,
     plan_center,
     read_center_state,
+    safe_hide_list,
 )
 from tests.conftest import make_profile
 from tests.fake_car import FakeCar
@@ -82,10 +85,55 @@ def test_stale_profile_blocks_plan() -> None:
 
 def test_levels() -> None:
     profile = make_profile()
-    with pytest.raises(LocalizationPlanError, match="уровня 1A пока не строится"):
-        plan_center(profile, CenterState(None), level=LocalizationLevel.L1A)
+    bare = plan_center(profile, CenterState(None), level=LocalizationLevel.L1A)
+    assert bare.level is LocalizationLevel.L1A
+    assert bare.steps[0].step_id == "center-locale"
+    assert any("overlays-enable.txt пуст" in note for note in bare.notes)
+    state = CenterState(
+        None,
+        overlays=(
+            ("com.android.theme.ru", "STATE_DISABLED"),
+            ("com.android.theme.on", "STATE_ENABLED"),
+            ("com.android.theme.gone", None),
+        ),
+    )
+    plan = plan_center(profile, state, level=LocalizationLevel.L1A)
+    overlay_steps = [step for step in plan.steps if step.step_id.startswith("center-overlay")]
+    assert len(overlay_steps) == 1
+    assert isinstance(overlay_steps[0].action, OverlaySetEnabled)
+    assert overlay_steps[0].action.enabled
+    assert overlay_steps[0].compensation == OverlaySetEnabled(
+        overlay_name="com.android.theme.ru",
+        enabled=False,
+        user_id=profile.users.driver_user_id,
+    )
+    assert any("уже включено" in note for note in plan.notes)
+    assert any("com.android.theme.gone" in problem for problem in plan.problems)
     with pytest.raises(LocalizationPlanError, match="недоступен"):
         plan_center(profile, CenterState(None), level=LocalizationLevel.L2)
+    rooted = make_profile(**{"security.root_available": True, "security.verity_enabled": True})
+    refused = plan_center(rooted, CenterState(None), level=LocalizationLevel.L2)
+    assert not refused.steps
+    assert "root не использует" in refused.problems[0]
+
+
+def test_protected_packages_never_hidden() -> None:
+    for name in (
+        "android",
+        "com.android.systemui",
+        "com.android.car.settings",
+        "com.gac.camera360",
+        "com.toyota.hvac",
+        "com.gac.cluster.service",
+        "com.gac.adas",
+        "com.gac.tbox",
+        "com.android.bluetooth",
+        "com.gac.settings",
+        "com.gac.launcher3",
+    ):
+        assert hide_protected(name), name
+    assert not hide_protected("com.example.music")
+    assert safe_hide_list(["com.example.music", "com.gac.launcher"]) == {"com.example.music"}
 
 
 def test_android_11_without_overlays_still_gets_level_1b() -> None:

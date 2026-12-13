@@ -70,8 +70,23 @@ $checklist = Join-Path $project "CHECKLIST_OPERATOR.md"
 if (Test-Path -LiteralPath $checklist) {
     Copy-Item $checklist (Join-Path $Destination "ПАМЯТКА-ОПЕРАТОРА.txt") -Force
 }
-Get-ChildItem -LiteralPath (Join-Path $project "scripts\launchers") -File |
-    Copy-Item -Destination $Destination -Force
+$launchers = Join-Path $project "scripts\launchers"
+# Кнопки 0–4 и автопилот: каждая для Windows (.cmd) и для macOS/Linux (.command).
+$buttons = "0-ФЛЕШКА", "1-ПОДГОТОВКА", "2-МАШИНА", "3-ЗАПИСЬ", "4-АССИСТЕНТ", "АВТОПИЛОТ-ELS27"
+$missing = foreach ($name in $buttons) {
+    foreach ($ext in ".cmd", ".command") {
+        if (-not (Test-Path -LiteralPath (Join-Path $launchers "$name$ext"))) { "$name$ext" }
+    }
+}
+if ($missing) { throw "В scripts\launchers нет кнопок: $($missing -join ', ')" }
+foreach ($file in Get-ChildItem -LiteralPath $launchers -File) {
+    # Сценарий sh с CRLF не запускается на macOS и Linux.
+    if ($file.Extension -eq ".command" -and ([IO.File]::ReadAllText($file.FullName)).Contains("`r")) {
+        throw "$($file.Name): концы строк CRLF, нужен LF"
+    }
+    Copy-Item -LiteralPath $file.FullName -Destination $Destination -Force
+}
 Write-Host ""
 Write-Host "Готово: $Destination. Скопируйте папку целиком."
 Write-Host "На ноутбуке: 1-ПОДГОТОВКА.cmd; у машины 2-МАШИНА.cmd (только чтение), затем 3-ЗАПИСЬ.cmd."
+Write-Host "С кабелем ELS27 весь визит делает АВТОПИЛОТ-ELS27.cmd; 0-ФЛЕШКА.cmd пишет флешку прошивки, 4-АССИСТЕНТ.cmd читает ассистента машины."

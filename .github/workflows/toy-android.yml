@@ -4,6 +4,10 @@ name: toy-android
 # поэтому APK собирается здесь и скачивается из артефакта сборки.
 on:
   push:
+    # Ветки: только при правке приложения. Тег toy-v* (релиз) собирается всегда: фильтр paths
+    # к тегам не применяется, а без списка веток тег отключил бы сборку по веткам.
+    branches: ['**']
+    tags: ['toy-v*']
     paths:
       - 'android/**'
       - '.github/workflows/toy-android.yml'
@@ -41,13 +45,33 @@ jobs:
 
       - name: Сборка APK
         working-directory: android
+        env:
+          # Постоянный ключ подписи (секреты репозитория): keystore в base64, пароль, при желании
+          # имя и пароль ключа. Android ставит новую версию поверх старой только с тем же ключом.
+          KEYSTORE_B64: ${{ secrets.TOY_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.TOY_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.TOY_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.TOY_KEY_PASS }}
         run: |
-          # Ключ подписи живёт только в этой сборке: в репозиторий и секреты он не попадает.
-          P=$(openssl rand -hex 16)
-          keytool -genkeypair -keystore "$RUNNER_TEMP/toy.jks" -alias toy -keyalg RSA -keysize 2048 \
-            -validity 10000 -storepass "$P" -keypass "$P" -dname "CN=Toy, O=bz3x"
-          export TOY_KEYSTORE="$RUNNER_TEMP/toy.jks" TOY_KEYSTORE_PASS="$P" TOY_VERSION_CODE="${{ github.run_number }}"
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/toy.jks"
+            export TOY_KEYSTORE="$RUNNER_TEMP/toy.jks" TOY_KEYSTORE_PASS="$KEYSTORE_PASS"
+            export TOY_KEY_ALIAS="${KEY_ALIAS:-toy}" TOY_KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}"
+            echo "Подпись постоянным ключом из секретов репозитория."
+          else
+            if [ "$GITHUB_REF_TYPE" = tag ]; then
+              echo "::error::Релиз $GITHUB_REF_NAME без постоянного ключа подписи запрещён: APK с разовым ключом не встанет поверх уже установленного Тоя. Добавьте секреты TOY_KEYSTORE_B64 и TOY_KEYSTORE_PASS."
+              exit 1
+            fi
+            echo "::warning::Секретов TOY_KEYSTORE_B64 и TOY_KEYSTORE_PASS нет: APK подписан разовым ключом. Поверх Тоя с другой подписью он не встанет (INSTALL_FAILED_UPDATE_INCOMPATIBLE): старую версию придётся удалить вместе с её настройками."
+            # Разовый ключ живёт только в этой сборке: в репозиторий и секреты он не попадает.
+            P=$(openssl rand -hex 16)
+            keytool -genkeypair -keystore "$RUNNER_TEMP/toy.jks" -alias toy -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass "$P" -keypass "$P" -dname "CN=Toy, O=bz3x"
+            export TOY_KEYSTORE="$RUNNER_TEMP/toy.jks" TOY_KEYSTORE_PASS="$P"
+          fi
           gradle --no-daemon --stacktrace assembleRelease
+          rm -f "$RUNNER_TEMP/toy.jks"
 
       - name: Проверка APK
         working-directory: android/app/build/outputs/apk/release
@@ -56,8 +80,27 @@ jobs:
           APK=$(ls *.apk | head -1)
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$BT/apksigner" verify --print-certs "$APK" | head -5
-          "$BT/aapt2" dump badging "$APK" | grep -E "package:|sdkVersion|targetSdkVersion|native-code|uses-library"
-          "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -E "foregroundServiceType|NavListener|ClusterActivity|BOOT_COMPLETED" | head
+          "$BT/aapt2" dump badging "$APK" | tee "$RUNNER_TEMP/badging.txt" | grep -E "package:|sdkVersion|targetSdkVersion|native-code|uses-library"
+          grep -q "versionCode='9' versionName='1.0.9'" "$RUNNER_TEMP/badging.txt" || { echo "::error::версия APK не 9 / 1.0.9"; exit 1; }
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" > "$RUNNER_TEMP/manifest.txt"
+          grep -E "foregroundServiceType|NavListener|ClusterActivity|BOOT_COMPLETED|ConfigReceiver|directBootAware" "$RUNNER_TEMP/manifest.txt" | head -20
+          # ConfigReceiver принимает ключ облака: без права DUMP его мог бы вызвать кто угодно.
+          python3 - "$RUNNER_TEMP/manifest.txt" <<'EOF'
+          import re, sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          blocks = re.split(r"\n\s*E: ", text)
+          def block(name):
+              return next((b for b in blocks if b.startswith("receiver") and name in b), "")
+          config, boot = block(".ConfigReceiver"), block(".BootReceiver")
+          problems = []
+          if "android.permission.DUMP" not in config:
+              problems.append("ConfigReceiver без права DUMP")
+          if not re.search(r"directBootAware\([^)]*\)=(true|\(type 0x12\)0xffffffff)", boot):
+              problems.append("BootReceiver без directBootAware")
+          for problem in problems:
+              print(f"::error::{problem}")
+          sys.exit(1 if problems else 0)
+          EOF
           mv "$APK" ru.bz3x.assistant.apk
           sha256sum ru.bz3x.assistant.apk | tee ru.bz3x.assistant.apk.sha256
 

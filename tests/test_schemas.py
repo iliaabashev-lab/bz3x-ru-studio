@@ -31,3 +31,14 @@ def test_every_contract_exported() -> None:
     assert set(SCHEMAS) == {
         path.name.removesuffix(".schema.json") for path in PROJECT_SCHEMAS.glob("*.schema.json")
     }
+
+
+def test_default_obd_profile_matches_schema() -> None:
+    """Встроенный профиль ELS27 проходит модель, а схема в schemas/ совпадает с моделью."""
+    from bz3x_studio.obd.profile import load_profile
+
+    loaded = load_profile()
+    schema = json.loads((PROJECT_SCHEMAS / "obd_profile.schema.json").read_text(encoding="utf-8"))
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) >= {"head_unit", "buses", "operations", "procedures"}
+    assert loaded.profile.head_unit.rx_id == "7AB"

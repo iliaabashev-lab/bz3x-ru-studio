@@ -148,6 +148,7 @@ class CarLink:
         """Ждёт ровно одно устройство в состоянии device и возвращает его serial."""
         deadline = self._clock() + timeout_s
         last_state = ""
+        told: list[str] = []
         diagnosis: str | None = None
         next_diagnose = self._clock() + self._diagnose_every_s
         while True:
@@ -157,6 +158,17 @@ class CarLink:
             else:
                 candidates = [d for d in found if allow_emulator or not d.is_emulator]
             ready = [device for device in candidates if device.state == "device"]
+            strangers = sorted(
+                device.serial
+                for device in found
+                if serial is not None and device.serial != serial and device.state == "device"
+            )
+            if strangers and not ready and strangers != told:
+                told = strangers
+                self._notify(
+                    f"Видно другое устройство ({', '.join(strangers)}), а ждём ГУ этой машины "
+                    f"({serial}). Отключите телефон и проверьте, что кабель идёт в эту машину."
+                )
             if len(ready) > 1:
                 names = ", ".join(device.serial for device in ready)
                 raise CarConnectError(

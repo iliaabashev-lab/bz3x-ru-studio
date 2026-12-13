@@ -72,10 +72,25 @@ def answers(tmp_path: Path, **changes: object) -> str:
     return str(path)
 
 
+def report_paths(home: Path) -> list[Path]:
+    """Отчёты визитов (папка визита) и остановок до визита (папка Фазы 0), по времени записи."""
+    found = [
+        *home.glob("vehicles/*/visits/*/*/visit-report.txt"),
+        *home.glob("vehicles/*/phase0/*/visit-report.txt"),
+    ]
+    return sorted(found, key=lambda path: (path.stat().st_mtime_ns, path.parent.name))
+
+
 def last_report(home: Path) -> str:
-    found = sorted(home.glob("vehicles/*/phase0/*/visit-report.txt"))
+    found = report_paths(home)
     assert found, "отчёт визита не записан"
     return found[-1].read_text(encoding="utf-8")
+
+
+def visit_statuses(home: Path) -> list[str]:
+    with VehicleRegistry.open(home / "registry.sqlite3") as registry:
+        key = registry.list_vehicles()[0].vehicle_key
+        return [visit.status for visit in registry.history(key)]
 
 
 def visits(home: Path) -> int:

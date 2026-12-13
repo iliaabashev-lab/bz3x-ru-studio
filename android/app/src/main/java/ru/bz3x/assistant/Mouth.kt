@@ -15,6 +15,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -111,28 +113,54 @@ class Mouth(private val ctx: Context) {
         stopped = false
         val clean = Words.forSpeech(text)
         if (clean.isBlank()) return
-        am.requestAudioFocus(focus)
+        // Во время звонка система фокус не даёт: говорить поверх собеседника нельзя.
+        if (am.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            Journal.w("mouth", "звук занят (звонок?), фраза не сказана: ${clean.take(60)}")
+            return
+        }
+        var next: Future<Pair<FloatArray, Int>>? = null
         try {
             val rec = key?.let { pack(it) }
             if (rec != null) {
                 play(rec.first, rec.second)
                 return
             }
-            val engine = tts ?: return
+            val engine = tts ?: run {
+                Journal.w("mouth", "голос не загружен, фраза не сказана: ${clean.take(60)}")
+                return
+            }
             val parts = Words.sentences(clean)
-            var next: Future<Pair<FloatArray, Int>>? = maker.submit<Pair<FloatArray, Int>> { gen(engine, parts[0]) }
+            if (parts.isEmpty()) return
+            next = maker.submit<Pair<FloatArray, Int>> { gen(engine, parts[0]) }
             for (i in parts.indices) {
-                val cur = next?.get() ?: break
+                // Зависший синтез не должен держать фокус и службу: на фразу даётся GEN_TIMEOUT_S.
+                val cur = next?.get(GEN_TIMEOUT_S, TimeUnit.SECONDS) ?: break
                 next = if (i + 1 < parts.size) maker.submit<Pair<FloatArray, Int>> { gen(engine, parts[i + 1]) } else null
                 if (stopped) break
                 play(cur.first, cur.second)
             }
-            next?.cancel(true)
+        } catch (t: TimeoutException) {
+            Journal.w("mouth", "синтез фразы дольше $GEN_TIMEOUT_S с, озвучка прервана")
         } catch (t: Throwable) {
             Journal.w("mouth", "озвучка: $t")
         } finally {
+            next?.cancel(true)
             am.abandonAudioFocusRequest(focus)
         }
+    }
+
+    /** Остановить звук и освободить синтез: зовёт служба в onDestroy. */
+    fun close() {
+        stop()
+        maker.shutdownNow()
+        try {
+            if (maker.awaitTermination(2, TimeUnit.SECONDS)) tts?.free()
+            else Journal.w("mouth", "синтез не остановился за 2 с, движок не освобождён")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        tts = null
+        ready = false
     }
 
     private fun gen(engine: OfflineTts, s: String): Pair<FloatArray, Int> {
@@ -189,20 +217,42 @@ class Mouth(private val ctx: Context) {
         }
     }
 
+    /** WAV из пака: PCM 16 бит, моно. Битый или чужой формат даёт ошибку, а не мусор в динамиках. */
     private fun wav(f: File): Pair<FloatArray, Int> {
         val b = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
-        var rate = 22050
+        val limit = b.limit()
+        if (limit < 12 || String(ByteArray(4) { b.get(it) }, Charsets.US_ASCII) != "RIFF" ||
+            String(ByteArray(4) { b.get(8 + it) }, Charsets.US_ASCII) != "WAVE"
+        ) error("не WAV")
+        var rate = 0
         var pos = 12
-        while (pos + 8 <= b.limit()) {
+        while (pos + 8 <= limit) {
             val id = String(ByteArray(4) { b.get(pos + it) }, Charsets.US_ASCII)
             val size = b.getInt(pos + 4)
-            if (id == "fmt ") rate = b.getInt(pos + 12)
+            if (size < 0) error("кусок $id с отрицательной длиной")
+            if (id == "fmt ") {
+                if (size < 16 || pos + 8 + 16 > limit) error("короткий заголовок fmt")
+                val format = b.getShort(pos + 8).toInt()
+                val channels = b.getShort(pos + 10).toInt()
+                val bits = b.getShort(pos + 22).toInt()
+                if (format != 1 || channels != 1 || bits != 16) error("нужен PCM 16 бит моно, а здесь формат $format, каналов $channels, бит $bits")
+                rate = b.getInt(pos + 12)
+                if (rate !in 8000..48000) error("частота $rate")
+            }
             if (id == "data") {
-                val n = minOf(size, b.limit() - pos - 8) / 2
+                if (rate == 0) error("данные раньше заголовка fmt")
+                val n = minOf(size, limit - pos - 8) / 2
                 return FloatArray(n) { b.getShort(pos + 8 + it * 2) / 32768f } to rate
             }
-            pos += 8 + size + (size and 1)
+            // Длина куска до 2 ГБ: сумма в Long, чтобы не уйти в отрицательное смещение.
+            val step = 8L + size + (size and 1)
+            if (pos + step > limit) break
+            pos += step.toInt()
         }
         error("в файле нет звука")
+    }
+
+    companion object {
+        const val GEN_TIMEOUT_S = 20L
     }
 }

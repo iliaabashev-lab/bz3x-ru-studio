@@ -8,7 +8,8 @@ import pytest
 
 from bz3x_studio.contracts.rollback_manifest import (
     FactoryOriginalRef,
-    LocaleSet,
+    OverlayFabricate,
+    OverlayRemove,
     PackageSetHidden,
     RollbackManifest,
     SettingPut,
@@ -233,15 +234,20 @@ def test_foreign_or_broken_journal_is_refused(tmp_path: Path) -> None:
 
 def test_unsupported_action_is_refused_before_any_write(tmp_path: Path) -> None:
     step = PlannedStep(
-        "locale",
+        "overlay",
         "test",
-        LocaleSet(locales=("ru-RU",)),
-        LocaleSet(locales=("zh-CN",)),
+        OverlayFabricate(
+            overlay_name="com.android.shell:bz3x_ru",
+            target_package="com.android.systemui",
+            user_id=11,
+            resources_sha256="a" * 64,
+        ),
+        OverlayRemove(overlay_name="com.android.shell:bz3x_ru", user_id=11),
     )
     manifest = manifest_of(step)
     device = car()
     wal = tmp_path / "wal.jsonl"
-    with pytest.raises(UnsupportedAction, match="locale_set"):
+    with pytest.raises(UnsupportedAction, match="overlay_fabricate"):
         run(manifest, wal, device)
     assert not wal.exists()
     assert device.log == []

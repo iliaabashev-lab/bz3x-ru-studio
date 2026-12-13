@@ -22,6 +22,11 @@ fun tokenSha256(token: String): String =
 class StatusReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         fun flag(ok: Boolean) = if (ok) "1" else "0"
+        if (!Toy.ready(ctx)) {
+            resultCode = Activity.RESULT_CANCELED
+            resultData = "error=водитель не разблокирован"
+            return
+        }
         val acs = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
         val car = ComponentName(ctx, CarUi::class.java).flattenToString()
         val token = Prefs.token

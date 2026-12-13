@@ -16,6 +16,9 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import fnmatch
 import functools
 import hashlib
 import io
@@ -33,6 +36,9 @@ from typing import IO
 FLAG = "svautoupdate.flag"
 MANIFEST = "manifest.txt"
 SIGNATURE = "manifest.zip"
+# Архив русской прошивки GTMC для bZ3X; если в папке несколько zip, берётся он.
+ARCHIVE_PATTERN = "GTMC_AY5T_AVNT_*.zip"
+MAX_FLAG_BYTES = 64 * 1024
 CHUNK = 4 * 1024 * 1024
 FAT32_MAX = 4 * 1024**3 - 1
 SPARE_BYTES = 64 * 1024**2
@@ -59,6 +65,9 @@ class Package:
     blocks: tuple[Block, ...]
     _open: dict[str, Callable[[], IO[bytes]]] = field(default_factory=dict)
     _size: dict[str, int] = field(default_factory=dict)
+    archive: Path | None = None
+    # Папка модели рядом с архивом (firmware/IC2065): её манифесты обязаны совпасть с архивом.
+    side_folder: Path | None = None
 
     def files(self) -> tuple[str, ...]:
         """Что ложится в папку модели: манифест, подпись и файлы блоков."""
@@ -147,32 +156,102 @@ def _from_folder(folder: Path) -> tuple[str, dict[str, Callable[[], IO[bytes]]],
     return manifest.read_text(encoding="utf-8-sig"), opens, sizes
 
 
+def pick_archive(folder: Path) -> Path | None:
+    """Архив прошивки в папке: единственный zip или единственный GTMC_AY5T_AVNT_*.zip."""
+    archives = sorted(path for path in folder.glob("*.zip") if path.name != SIGNATURE)
+    if len(archives) <= 1:
+        return archives[0] if archives else None
+    gtmc = [path for path in archives if fnmatch.fnmatch(path.name, ARCHIVE_PATTERN)]
+    if len(gtmc) == 1:
+        return gtmc[0]
+    names = ", ".join(path.name for path in (gtmc or archives))
+    raise FirmwareError(
+        f"В {folder} несколько архивов ({names}): оставьте один или укажите --archive."
+    )
+
+
+def check_flag(path: Path) -> None:
+    """svautoupdate.flag: JSON с номером и подписью производителя, иначе машина его не примет."""
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise FirmwareError(f"{FLAG} не читается: {exc}") from exc
+    if len(data) > MAX_FLAG_BYTES:
+        raise FirmwareError(f"{FLAG} больше {MAX_FLAG_BYTES // 1024} КБ: это не тот файл.")
+    try:
+        flag = json.loads(data.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise FirmwareError(f"{FLAG} не JSON: {exc}") from exc
+    if not isinstance(flag, dict) or not isinstance(flag.get("number"), int):
+        raise FirmwareError(f"В {FLAG} нет поля number: это не флаг автообновления.")
+    sign = flag.get("sign")
+    if not isinstance(sign, str) or not sign.strip():
+        raise FirmwareError(f"В {FLAG} нет подписи sign: машина такой флаг не примет.")
+    try:
+        base64.b64decode(sign, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise FirmwareError(f"Подпись sign в {FLAG} повреждена (не base64).") from exc
+
+
 def load_package(source: Path) -> tuple[Package, Path]:
-    """Прошивка и флаг автообновления. source: папка firmware или сам архив прошивки."""
+    """Прошивка и флаг автообновления. source: папка firmware или сам архив прошивки.
+
+    В папке берётся архив GTMC_AY5T_AVNT_*.zip; если ни архива, ни папки модели нет,
+    архив ищется уровнем выше (корень папки переноса).
+    """
     if not source.exists():
         raise FirmwareError(
             f"Нет папки с прошивкой: {source}. Положите туда архив прошивки и {FLAG}."
         )
     folder = source if source.is_dir() else source.parent
-    archives = [source] if source.is_file() else sorted(folder.glob("*.zip"))
-    archives = [path for path in archives if path.name != SIGNATURE]
+    archive = source if source.is_file() else pick_archive(folder)
+    has_folder = (folder / MANIFEST).is_file() or any(folder.glob(f"*/{MANIFEST}"))
+    if archive is None and not has_folder and source.is_dir():
+        archive = pick_archive(folder.parent)
     # Архив прошивки главнее: рядом может лежать папка модели с одними манифестами.
-    if len(archives) == 1:
-        text, opens, sizes = _from_zip(archives[0])
-    elif archives:
-        names = ", ".join(path.name for path in archives)
-        raise FirmwareError(f"В {folder} несколько архивов ({names}): оставьте один.")
+    if archive is not None:
+        text, opens, sizes = _from_zip(archive)
     else:
         text, opens, sizes = _from_folder(folder)
     model, blocks = _parse_manifest(text)
-    package = Package(source=source, model=model, blocks=blocks, _open=opens, _size=sizes)
+    side = folder / model
+    package = Package(
+        source=source,
+        model=model,
+        blocks=blocks,
+        _open=opens,
+        _size=sizes,
+        archive=archive,
+        side_folder=side if archive is not None and side.is_dir() else None,
+    )
     missing = [name for name in package.files() if name not in opens]
     if missing:
         raise FirmwareError("В прошивке нет файлов: " + ", ".join(missing) + ".")
-    flag = next((path for path in (folder / FLAG, folder.parent / FLAG) if path.is_file()), None)
+    places = [folder / FLAG, folder.parent / FLAG]
+    if archive is not None:
+        places.append(archive.parent / FLAG)
+    flag = next((path for path in places if path.is_file()), None)
     if flag is None:
         raise FirmwareError(f"Нет файла {FLAG} рядом с прошивкой ({folder}).")
+    check_flag(flag)
     return package, flag
+
+
+def notes(package: Package) -> list[str]:
+    """Расхождения, которые не портят флешку, но оператору их надо видеть."""
+    found: list[str] = []
+    soc = next((block for block in package.blocks if block.ecu == "soc"), None)
+    if (
+        package.archive is not None
+        and soc is not None
+        and soc.target_version
+        and not package.archive.name.startswith(soc.target_version)
+    ):
+        found.append(
+            f"Архив называется {package.archive.name}, а в {MANIFEST} сборка "
+            f"{soc.target_version}: проверьте, тот ли это архив."
+        )
+    return found
 
 
 Progress = Callable[[str], None]
@@ -213,6 +292,14 @@ def verify(package: Package, notify: Progress = print) -> list[str]:
         inner = b""
     if inner != outer:
         problems.append(f"{MANIFEST} не совпадает с подписанным в {SIGNATURE}")
+    if package.side_folder is not None:
+        for name, data in ((MANIFEST, outer), (SIGNATURE, signature)):
+            loose = package.side_folder / name
+            if loose.is_file() and loose.read_bytes() != data:
+                problems.append(
+                    f"{package.side_folder.name}/{name} рядом с архивом не совпадает с {name} "
+                    "в архиве: это манифест другой прошивки, уберите или замените папку"
+                )
     return problems
 
 
@@ -334,6 +421,8 @@ def prepare_usb(
     package, flag = load_package(source)
     versions = ", ".join(f"{b.ecu} {b.target_version}" for b in package.blocks)
     notify(f"Прошивка для модели {package.model}: {versions}.")
+    for note in notes(package):
+        notify(f"ВНИМАНИЕ: {note}")
     volume = _volume(drive)
     problems = check_drive(package, volume, forbidden=forbidden)
     if problems:

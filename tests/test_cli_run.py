@@ -17,7 +17,15 @@ from bz3x_studio.cli import main
 from tests.apk_builder import ASSISTANT, MIC, MUSIC, NAVI
 from tests.conftest import VIN_A
 from tests.fake_car import FakeCar
-from tests.visit_kit import DRIVER, HIDDEN, answers, attach, last_report, visits
+from tests.visit_kit import (
+    DRIVER,
+    HIDDEN,
+    answers,
+    attach,
+    last_report,
+    visit_statuses,
+    visits,
+)
 
 
 def test_dry_run_writes_nothing(
@@ -66,20 +74,25 @@ def test_one_button_android11_with_reboot_check(
     assert "Журнал команд adb" in report
     assert "Отчёт сохранён" in out
 
+    assert "1. язык ru-RU: в норме" in report
+    assert "5. лаунчер стабилен 15 с, слот A/B тот же: в норме" in report
+    assert "Визит в реестре: закрыт: приёмка пройдена" in report
+    assert visit_statuses(bundle) == ["completed"]
+    assert car.props["persist.sys.timezone"] == "Europe/Moscow", "слой автономности"
+    assert car.settings[("global", None, "ntp_server")] == "ntp.msk-ix.ru"
+    assert car.settings[("global", None, "auto_time_zone")] == "0"
+
     car.log.clear()
     assert main(["run", "--yes", "--answers", answers(tmp_path)]) == 0
     assert car.boots == 1, "повторное нажатие без записей не перезагружает магнитолу"
-    assert car.writes() == [
-        ("rm", "-rf", "/data/local/tmp/bz3x"),
-        ("svc", "power", "stayon", "true"),
-        ("rm", "-rf", "/data/local/tmp/bz3x"),
-        ("settings", "delete", "global", "stay_on_while_plugged_in"),
-    ], "повторное нажатие: в машине только удержание экрана и уборка временной папки"
+    assert car.writes() == [], "повторное нажатие без изменений не пишет в машину ничего"
     again = last_report(bundle)
-    assert again.count("менять нечего") == 3
+    assert again.count("менять нечего") == 4, again
     assert f"{HIDDEN} из списка скрытия у водителя уже скрыт" in again
     assert "Перезагрузка: не нужна" in again
-    assert "Проверка записанного раньше:\n  Все записанные шаги на месте." in again
+    assert "Проверка на месте:\n  Все записанные шаги на месте." in again
+    assert "Визит в реестре: не открывался" in again
+    assert visit_statuses(bundle) == ["completed"], "пустое нажатие не открывает визит"
 
 
 def test_android14_cluster_bridge_and_voice(
@@ -146,10 +159,15 @@ def test_persistence_failure_is_reported(
         return result
 
     monkeypatch.setattr(car, "reboot", reboot_loses_listener)
-    assert main(["run", "--yes", "--answers", answers(tmp_path), "--only", "center"]) == 1
+    assert main(["run", "--yes", "--answers", answers(tmp_path), "--only", "center"]) == 2
     report = last_report(bundle)
     assert "НЕ СОХРАНИЛОСЬ" in report
     assert "system_locales" in report
+    assert "1. язык ru-RU: НЕ ПРОЙДЕНО" in report
+    assert "Автооткат:" in report
+    assert "Визит в реестре: закрыт: откачен" in report
+    assert visit_statuses(bundle) == ["rolled_back"]
+    assert not car.packages[HIDDEN][DRIVER].hidden, "откат вернул скрытое приложение"
 
 
 def test_apps_command_lists_catalog(

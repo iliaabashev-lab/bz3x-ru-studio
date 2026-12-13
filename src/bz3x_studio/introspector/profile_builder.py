@@ -8,6 +8,8 @@ VehicleProfile.write_blockers и план модуля.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 import uuid
 from dataclasses import dataclass
@@ -37,6 +39,7 @@ from bz3x_studio.contracts.vehicle_profile import (
 )
 from bz3x_studio.contracts.vhal import IgnitionState, StandardProperty, VehicleGear, decode_prop_id
 from bz3x_studio.identity import mask_vin
+from bz3x_studio.introspector.fonts import FontCoverage, russian_coverage
 from bz3x_studio.twin.parity import parse_wm_density
 
 ATT_VIN = "op-vin"
@@ -76,7 +79,21 @@ def _valid_package(name: str) -> bool:
 
 _SERVICE_LINE = re.compile(r"^\s*\d+\s+([^:\s]+):\s*\[([^\]]*)\]", re.MULTILINE)
 _OEM_SERVICE_MARKERS = ("vendor", "qnx", "vehicle", "cluster", "car", "gac", "gtmc", "hab", "ivi")
-_BRANCH = re.compile(r"\b(S\d{3})\b")
+# Ветка прошивки GAC: «… S502 release-keys» и «GTMC_AY5T_AVNT_S273_260828_16.08_R».
+# \b не видит границу между «_» и «S», поэтому граница задана явно.
+_BRANCH = re.compile(r"(?<![A-Za-z0-9])(S\d{3})(?![0-9])")
+_BRANCH_PROPS = ("ro.build.display.id", "ro.build.version.incremental", "ro.build.description")
+# Клавиатуры с русской раскладкой (пакет IME из `ime list -s`).
+CYRILLIC_IME_PACKAGES = frozenset(
+    {
+        "com.google.android.inputmethod.latin",
+        "com.android.inputmethod.latin",
+        "ru.yandex.androidkeyboard",
+        "com.touchtype.swiftkey",
+        "com.samsung.android.honeyboard",
+        "org.futo.inputmethod.latin",
+    }
+)
 
 
 class ProfileBuildError(ValueError):
@@ -135,9 +152,63 @@ def _build(probes: dict[str, Probe], props: dict[str, str]) -> dict[str, Any]:
     except (ValidationError, ValueError) as exc:
         raise ProfileBuildError(f"Сборка ПО не разобрана: {str(exc).splitlines()[0]}") from exc
     data = build.model_dump(mode="json")
-    branch = _BRANCH.search(props.get("ro.build.display.id", ""))
-    data["oem_branch"] = branch.group(1) if branch else None
+    data["oem_branch"] = firmware_branch(props)
     return data
+
+
+def firmware_branch(props: dict[str, str]) -> str | None:
+    """S273, S222 и т. п. из свойств сборки; None, если ветка не указана."""
+    for name in _BRANCH_PROPS:
+        found = _BRANCH.search(props.get(name, ""))
+        if found:
+            return found.group(1)
+    return None
+
+
+def _ime_package(component: str) -> str:
+    return component.split("/", 1)[0]
+
+
+def head_unit_facts(
+    probes: dict[str, Probe], props: dict[str, str], registry_vin: str
+) -> dict[str, Any]:
+    """Свойства головного устройства для сверки и слоя автономности (раздел head_unit)."""
+    global_settings = _settings_map(out(probes, "settings_global"))
+    secure = _settings_map(out(probes, "settings_driver_secure"))
+    imes = tuple(
+        line.strip()
+        for line in out(probes, "ime_driver").splitlines()
+        if "/" in line and not line.startswith(" ")
+    )[:64]
+    default_ime = secure.get("default_input_method") or None
+    known = {_ime_package(item) for item in imes}
+    if default_ime:
+        known.add(_ime_package(default_ime))
+    cyrillic: bool | None = bool(known & CYRILLIC_IME_PACKAGES) if known else None
+    vin_prop = props.get("persist.sys.vehicle.vin", "").strip().upper()
+    boot_id = out(probes, "boot_id").strip() or None
+    alarm = probes.get("alarm_help")
+    evidence = ["getprop", "settings_global"]
+    for name in ("boot_id", "alarm_help", "ime_driver", "settings_driver_secure"):
+        if name in probes:
+            evidence.append(name)
+    return {
+        "evidence": evidence,
+        "vin_prop_matches": (vin_prop == registry_vin) if len(vin_prop) == 17 else None,
+        "gac_serial": props.get("persist.sys.gac.serial.number") or None,
+        "tbox_sw_version": props.get("sys.vehicle.gac.tbox.swversion") or None,
+        "display_id": props.get("ro.build.display.id") or None,
+        "serialno": props.get("ro.serialno") or props.get("ro.boot.serialno") or None,
+        "slot_suffix": props.get("ro.boot.slot_suffix") or None,
+        "boot_id": boot_id[:64] if boot_id else None,
+        "timezone": props.get("persist.sys.timezone") or None,
+        "auto_time_zone": global_settings.get("auto_time_zone") or None,
+        "ntp_server": global_settings.get("ntp_server") or None,
+        "input_methods": imes,
+        "default_input_method": default_ime,
+        "cyrillic_ime": cyrillic,
+        "timezone_command": ("set-timezone" in alarm.stdout) if alarm and alarm.ok else None,
+    }
 
 
 def _security(
@@ -413,6 +484,18 @@ def _oem(probes: dict[str, Probe]) -> dict[str, Any]:
     return {"vhal_properties": properties, "services": services, "bindings": bindings}
 
 
+def _font_coverage(probes: dict[str, Probe]) -> FontCoverage:
+    """Кириллица по cmap выгруженного шрифта; нет файла или он не читается: UNKNOWN."""
+    encoded = out(probes, "font_data")
+    if not encoded:
+        return FontCoverage(CyrillicCoverage.UNKNOWN)
+    try:
+        data = base64.b64decode("".join(encoded.split()), validate=True)
+    except (binascii.Error, ValueError):
+        return FontCoverage(CyrillicCoverage.UNKNOWN)
+    return russian_coverage(data)
+
+
 def _int_value(probes: dict[str, Probe], name: str) -> int | None:
     value = parse_vhal_value(out(probes, name))
     if value is None:
@@ -433,8 +516,12 @@ def build_profile(
     planned_install_bytes: int = 0,
     captured_at: datetime,
     trust_vhal_vin: bool = True,
+    atrv_voltage: float | None = None,
 ) -> BuiltProfile:
-    """Паспорт из проб и ответов. trust_vhal_vin=False: двойник со своим VIN в VHAL."""
+    """Паспорт из проб и ответов. trust_vhal_vin=False: двойник со своим VIN в VHAL.
+
+    atrv_voltage: напряжение бортсети, измеренное ELS27 (ATRV); заменяет ответ оператора.
+    """
     problems = caps.problems()
     if problems:
         raise ProfileBuildError(" ".join(problems))
@@ -452,6 +539,12 @@ def build_profile(
         vin_source, vin_evidence = "vhal_info_vin", ["vhal_vin"]
     else:
         vin_source, vin_evidence = "operator_document", [ATT_VIN]
+    head_unit = head_unit_facts(probes, props, registry_vin)
+    if trust_vhal_vin and head_unit["vin_prop_matches"] is False:
+        raise ProfileBuildError(
+            "VIN в свойстве persist.sys.vehicle.vin не совпадает с документами: "
+            "подключена не та машина."
+        )
     serial = props.get("ro.serialno") or props.get("ro.boot.serialno") or ""
     if not re.fullmatch(r"[A-Za-z0-9._\-]{1,64}", serial):
         raise ProfileBuildError("Серийный номер магнитолы (ro.serialno) не прочитан.")
@@ -471,6 +564,12 @@ def build_profile(
                 "running": user.running,
             }
         )
+    if atrv_voltage is not None:
+        voltage_source, voltage = "elm327_atrv", round(atrv_voltage, 2)
+    elif answers.voltage_12v is not None:
+        voltage_source, voltage = "operator_multimeter", answers.voltage_12v
+    else:
+        voltage_source, voltage = "none", None
     displays, display_notes = _displays(probes)
     notes.extend(display_notes)
     packages, package_notes = _packages(probes, hide_list)
@@ -482,11 +581,7 @@ def build_profile(
     fonts = [
         name for name in out(probes, "fonts").split() if name.endswith((".ttf", ".otf", ".ttc"))
     ]
-    coverage = (
-        CyrillicCoverage.FULL
-        if any(n.startswith("Roboto") for n in fonts)
-        else CyrillicCoverage.UNKNOWN
-    )
+    font_cover = _font_coverage(probes)
     clock_text = out(probes, "clock").strip()
     clock_offset = None
     if clock_text.isdigit() and "clock" in probes:
@@ -522,14 +617,10 @@ def build_profile(
         attestations.append(
             _attestation(ATT_VIN, f"VIN по документам: {mask_vin(registry_vin)}", True, answers)
         )
-    if answers.voltage_12v is not None:
+    if voltage is not None:
+        where = "ELS27 (ATRV), разъём OBD" if voltage_source == "elm327_atrv" else "Мультиметр"
         attestations.append(
-            _attestation(
-                ATT_VOLTAGE,
-                f"Мультиметр: {answers.voltage_12v:.2f} В на клеммах АКБ",
-                True,
-                answers,
-            )
+            _attestation(ATT_VOLTAGE, f"{where}: {voltage:.2f} В бортсети 12 В", True, answers)
         )
     if any(p["hide_confirmation"] for p in packages):
         attestations.append(
@@ -540,7 +631,7 @@ def build_profile(
                 answers,
             )
         )
-    power_evidence = [ATT_READY] + ([ATT_VOLTAGE] if answers.voltage_12v is not None else [])
+    power_evidence = [ATT_READY] + ([ATT_VOLTAGE] if voltage is not None else [])
     power_evidence += [
         name for name in ("vhal_gear", "vhal_ignition", "vhal_parking_brake") if name in probes
     ]
@@ -597,9 +688,10 @@ def build_profile(
         "packages": packages,
         "oem_capabilities": _oem(probes),
         "fonts": {
-            "evidence": ["fonts"],
-            "cyrillic_coverage": coverage.value,
+            "evidence": ["fonts", "font_data"] if "font_data" in probes else ["fonts"],
+            "cyrillic_coverage": font_cover.coverage.value,
             "font_files_checked": len(fonts),
+            "missing_codepoints_sample": list(font_cover.missing),
         },
         "network": {
             "evidence": ["features", "settings_global", "wifi", "clock"],
@@ -620,8 +712,8 @@ def build_profile(
         },
         "power": {
             "evidence": power_evidence,
-            "voltage_source": "operator_multimeter" if answers.voltage_12v is not None else "none",
-            "voltage_12v": answers.voltage_12v,
+            "voltage_source": voltage_source,
+            "voltage_12v": voltage,
             "ignition": ignition if ignition in {s.value for s in IgnitionState} else None,
             "gear": gear if gear in {g.value for g in VehicleGear} else None,
             "parking_brake_on": None if brake is None else brake.lower() in {"true", "1"},
@@ -629,6 +721,7 @@ def build_profile(
         },
         "probes": _probe_records(probes),
         "attestations": attestations,
+        "head_unit": head_unit,
     }
     try:
         profile = VehicleProfile.model_validate(data)

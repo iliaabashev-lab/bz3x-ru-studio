@@ -23,11 +23,22 @@ def _say(text: str) -> None:
         return
 
 
+MIN_PYTHON = (3, 11)
+
+
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
             reconfigure(encoding="utf-8", errors="replace")
+    if sys.version_info < MIN_PYTHON:
+        # Проверка до импорта программы: её код использует синтаксис 3.11 и упал бы непонятной ошибкой.
+        found = ".".join(str(part) for part in sys.version_info[:3])
+        _say(
+            f"ОШИБКА: нужен Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} или новее, а запущен {found} "
+            f"({sys.executable}). Кнопки берут Python из папки runtime: скопируйте папку переноса заново."
+        )
+        return 1
     project = Path(__file__).resolve().parents[1]
     bundle_root = project.parent
     src = project / "src"

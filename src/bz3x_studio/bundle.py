@@ -32,6 +32,7 @@ SOURCE_ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_MANIFEST = "manifest.json"
 CODE_MANIFEST = "code-manifest.json"
 HIDE_LIST = "hide-packages.txt"
+OVERLAY_LIST = "overlays-enable.txt"
 _SKIP_NAMES = frozenset({"__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache"})
 _SKIP_SUFFIXES = (".pyc", ".pyo")
 
@@ -99,15 +100,22 @@ class Bundle:
 
     def hide_list(self) -> tuple[str, ...]:
         """Пакеты, скрытие которых оператор подтвердил: по одному в строке, # комментарий."""
-        path = self.config_dir / HIDE_LIST
-        if not path.is_file():
-            return ()
-        names: list[str] = []
-        for line in path.read_text(encoding="utf-8-sig").splitlines():
-            name = line.split("#", 1)[0].strip()
-            if name:
-                names.append(name)
-        return tuple(dict.fromkeys(names))
+        return _name_list(self.config_dir / HIDE_LIST)
+
+    def overlay_list(self) -> tuple[str, ...]:
+        """Наложения прошивки, которые уровень 1А включает: по одному в строке."""
+        return _name_list(self.config_dir / OVERLAY_LIST)
+
+
+def _name_list(path: Path) -> tuple[str, ...]:
+    if not path.is_file():
+        return ()
+    names: list[str] = []
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        name = line.split("#", 1)[0].strip()
+        if name:
+            names.append(name)
+    return tuple(dict.fromkeys(names))
 
 
 def find_bundle(env: dict[str, str] | None = None) -> Bundle:

@@ -14,20 +14,22 @@ android {
         // Магнитола: Android 11 (API 30). Студия не принимает набор с minSdk выше 30.
         minSdk = 30
         targetSdk = 30
-        versionCode = (System.getenv("TOY_VERSION_CODE") ?: "1").toInt()
-        versionName = "1.0." + (System.getenv("TOY_VERSION_CODE") ?: "0")
+        // Версия задаётся здесь, а не номером сборки: студия сверяет versionCode с каталогом.
+        versionCode = 9
+        versionName = "1.0.9"
         // Машине нужен только arm64-v8a. Облачный двойник на x86_64 собирает себе APK
         // с TOY_ABIS=arm64-v8a,x86_64: код тот же, добавляется библиотека под его процессор.
         ndk { abiFilters += (System.getenv("TOY_ABIS") ?: "arm64-v8a").split(",") }
     }
 
-    // Ключ подписи создаётся в сборке GitHub Actions и в репозиторий не попадает.
+    // Ключ подписи даёт сборка GitHub Actions (toy-android.yml): постоянный из секретов репозитория
+    // или разовый. В репозиторий он не попадает.
     signingConfigs {
         create("release") {
             storeFile = System.getenv("TOY_KEYSTORE")?.let { file(it) }
             storePassword = System.getenv("TOY_KEYSTORE_PASS")
-            keyAlias = "toy"
-            keyPassword = System.getenv("TOY_KEYSTORE_PASS")
+            keyAlias = System.getenv("TOY_KEY_ALIAS") ?: "toy"
+            keyPassword = System.getenv("TOY_KEY_PASS") ?: System.getenv("TOY_KEYSTORE_PASS")
         }
     }
     buildTypes {

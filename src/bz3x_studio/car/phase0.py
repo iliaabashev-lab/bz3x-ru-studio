@@ -33,11 +33,13 @@ from bz3x_studio.car.parsers import (
 from bz3x_studio.car.survey import ProbeOutput, parse_getprop
 from bz3x_studio.contracts.common import sha256_hex, utc_now
 from bz3x_studio.contracts.vhal import StandardProperty
+from bz3x_studio.introspector.fonts import MAX_FONT_BYTES, pick_font
 from bz3x_studio.twin.parity import ParsedUser, parse_int, parse_user_list
 from bz3x_studio.twin.runner import CommandResult
 
 Shell = Callable[[Sequence[str]], CommandResult]
 
+FONTS_DIR = "/system/fonts"
 PROBES: dict[str, tuple[str, ...]] = {
     "getprop": ("getprop",),
     "id": ("id",),
@@ -67,11 +69,15 @@ PROBES: dict[str, tuple[str, ...]] = {
     "car_audio": ("dumpsys", "car_service", "--services", "CarAudioService"),
     "audio": ("dumpsys", "audio"),
     "deviceidle": ("cmd", "deviceidle", "whitelist"),
-    "fonts": ("ls", "/system/fonts"),
+    "fonts": ("ls", FONTS_DIR),
     "clock": ("date", "+%s"),
     "config": ("am", "get-config"),
     "wifi": ("cmd", "wifi", "status"),
     "stay_on": ("settings", "get", "global", "stay_on_while_plugged_in"),
+    # Номер загрузки: меняется при каждой перезагрузке (проверка, что машина перезагрузилась).
+    "boot_id": ("cat", "/proc/sys/kernel/random/boot_id"),
+    # Есть ли у shell команда смены часового пояса (AlarmManagerService, право SET_TIME_ZONE).
+    "alarm_help": ("cmd", "alarm", "help"),
     "vhal_vin": ("cmd", "car_service", "get-property-value", str(StandardProperty.INFO_VIN.value)),
 }
 VHAL_PROBES: dict[str, StandardProperty] = {
@@ -88,6 +94,7 @@ DRIVER_PROBES: dict[str, tuple[str, ...]] = {
     "packages_driver_installer": ("pm", "list", "packages", "-i", "--user", "{driver}"),
     "settings_driver_system": ("settings", "--user", "{driver}", "list", "system"),
     "settings_driver_secure": ("settings", "--user", "{driver}", "list", "secure"),
+    "ime_driver": ("ime", "list", "-s", "--user", "{driver}"),
     "assistant_role": (
         "cmd",
         "role",
@@ -165,6 +172,13 @@ def run_phase0(
     for name, prop in VHAL_PROBES.items():
         vhal_argv = ("cmd", "car_service", "get-property-value", str(prop.value))
         probes[name] = _run(shell, name, vhal_argv, clock, monotonic)
+    font = pick_font(out(probes, "fonts"))
+    if font is not None:
+        path = f"{FONTS_DIR}/{font}"
+        probes["font_size"] = _run(shell, "font_size", ("stat", "-c", "%s", path), clock, monotonic)
+        size = out(probes, "font_size").strip()
+        if size.isdigit() and 0 < int(size) <= MAX_FONT_BYTES:
+            probes["font_data"] = _run(shell, "font_data", ("base64", path), clock, monotonic)
     try:
         driver = parse_int(probes["current_user"].stdout)
     except ValueError:

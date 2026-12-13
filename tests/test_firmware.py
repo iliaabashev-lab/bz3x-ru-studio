@@ -16,12 +16,14 @@ from bz3x_studio.firmware import (
     Volume,
     check_drive,
     load_package,
+    notes,
     prepare_usb,
     verify,
     write_usb,
 )
 
 BLOCKS = {"soc.zip": b"soc" * 5000, "vr.zip": b"vr" * 300, "mcu.zip": b"mcu"}
+FLAG_DATA = b'{\n\t"number":1,\n\t"delayTime":-1,\n\t"sign":"dUJpb2dVQmUzaFQ="\n}'
 
 
 def _manifest(blocks: dict[str, bytes], *, broken: str | None = None) -> bytes:
@@ -61,7 +63,7 @@ def _source(tmp_path: Path, *, as_zip: bool = True, broken: str | None = None) -
         (folder / "IC2065").mkdir()
         for name, data in files.items():
             (folder / "IC2065" / name).write_bytes(data)
-    (folder / FLAG).write_bytes(b'{"number":1}')
+    (folder / FLAG).write_bytes(FLAG_DATA)
     return folder
 
 
@@ -138,3 +140,66 @@ def test_prepare_usb_refuses_damaged_firmware(
     with pytest.raises(FirmwareError, match="не прошла проверку"):
         prepare_usb(_source(tmp_path, broken="vr.zip"), stick, forbidden=(), notify=lambda _: None)
     assert not (stick / "IC2065").exists(), "битая прошивка на флешку не пишется"
+
+
+def test_gtmc_archive_is_picked_among_several(tmp_path: Path) -> None:
+    folder = _source(tmp_path)
+    (folder / "GTMC_16.08_R.zip").rename(folder / "GTMC_AY5T_AVNT_S273_260828_16.08_R_x.zip")
+    with zipfile.ZipFile(folder / "photos.zip", "w") as zf:
+        zf.writestr("a.txt", b"a")
+    package, _ = load_package(folder)
+    assert package.archive is not None
+    assert package.archive.name.startswith("GTMC_AY5T_AVNT_S273")
+    assert notes(package) == []
+    with zipfile.ZipFile(folder / "GTMC_AY5T_AVNT_S222_old.zip", "w") as zf:
+        zf.writestr("a.txt", b"a")
+    with pytest.raises(FirmwareError, match="--archive"):
+        load_package(folder)
+    package, _ = load_package(folder / "GTMC_AY5T_AVNT_S273_260828_16.08_R_x.zip")
+    assert package.model == "IC2065"
+
+
+def test_archive_in_bundle_root_is_found(tmp_path: Path) -> None:
+    folder = _source(tmp_path)
+    (folder / "GTMC_16.08_R.zip").rename(tmp_path / "GTMC_AY5T_AVNT_S273_260828_16.08_R.zip")
+    (folder / "IC2065" / "manifest.txt").unlink()
+    (folder / "IC2065").rmdir()
+    package, flag = load_package(folder)
+    assert package.archive == tmp_path / "GTMC_AY5T_AVNT_S273_260828_16.08_R.zip"
+    assert flag == folder / FLAG
+
+
+@pytest.mark.parametrize(
+    ("data", "match"),
+    [
+        (b"not json", "не JSON"),
+        (b'{"sign":"QUJD"}', "number"),
+        (b'{"number":1}', "sign"),
+        (b'{"number":1,"sign":"%%%"}', "base64"),
+    ],
+)
+def test_bad_flag_is_refused(tmp_path: Path, data: bytes, match: str) -> None:
+    folder = _source(tmp_path)
+    (folder / FLAG).write_bytes(data)
+    with pytest.raises(FirmwareError, match=match):
+        load_package(folder)
+
+
+def test_side_manifest_must_match_archive(tmp_path: Path) -> None:
+    folder = _source(tmp_path)
+    (folder / "IC2065" / "manifest.txt").write_bytes(_manifest(BLOCKS, broken="mcu.zip"))
+    package, _ = load_package(folder)
+    problems = verify(package, lambda _: None)
+    assert problems == [
+        "IC2065/manifest.txt рядом с архивом не совпадает с manifest.txt в архиве: это манифест "
+        "другой прошивки, уберите или замените папку"
+    ]
+
+
+def test_archive_name_differs_from_manifest(tmp_path: Path) -> None:
+    folder = _source(tmp_path)
+    package, _ = load_package(folder)
+    assert notes(package) == [
+        "Архив называется GTMC_16.08_R.zip, а в manifest.txt сборка "
+        "GTMC_AY5T_AVNT_S273_260828_16.08_R: проверьте, тот ли это архив."
+    ]

@@ -8,14 +8,25 @@
 from __future__ import annotations
 
 from bz3x_studio.contracts.rollback_manifest import FactoryOriginalRef
+from bz3x_studio.contracts.vehicle_profile import HeadUnitFacts
 from bz3x_studio.orchestrator.actions import DeviceShell, run_checked
 from bz3x_studio.registry import Backup, VehicleRegistry, Visit
 
 
 def check_live_identity(
-    shell: DeviceShell, *, device_serial: str, fingerprint: str, driver_user_id: int
+    shell: DeviceShell,
+    *,
+    device_serial: str,
+    fingerprint: str,
+    driver_user_id: int,
+    head_unit: HeadUnitFacts | None = None,
 ) -> list[str]:
-    """Расхождения машины с паспортом или манифестом; пустой список, если всё совпало."""
+    """Расхождения машины с паспортом или манифестом; пустой список, если всё совпало.
+
+    head_unit: факты Фазы 0 из паспорта. Сверяются серийник GAC, ro.build.display.id и
+    активный слот A/B: другой слот при той же сборке значит, что ГУ загрузилось с
+    другого раздела, и паспорт к нему не относится.
+    """
     problems: list[str] = []
     serial = run_checked(shell, "getprop", "ro.serialno").strip()
     if not serial:
@@ -31,12 +42,46 @@ def check_live_identity(
             f"В машине ПО {live or 'не прочитано'}, а паспорт снят со сборки {fingerprint}: "
             "снимите паспорт заново."
         )
+    if head_unit is not None:
+        problems += _head_unit_problems(shell, head_unit)
     current = run_checked(shell, "am", "get-current-user").strip()
     if current != str(driver_user_id):
         problems.append(
             f"На экране пользователь {current or 'не прочитан'}, водитель {driver_user_id}: "
             "войдите в профиль водителя."
         )
+    return problems
+
+
+_HEAD_UNIT_PROPS = (
+    (
+        "gac_serial",
+        "persist.sys.gac.serial.number",
+        "Серийник GAC ГУ {live}, в паспорте {saved}: подключено другое ГУ.",
+    ),
+    (
+        "display_id",
+        "ro.build.display.id",
+        "Сборка ГУ {live}, в паспорте {saved}: ГУ перепрошито, снимите паспорт заново.",
+    ),
+    (
+        "slot_suffix",
+        "ro.boot.slot_suffix",
+        "Активный слот A/B {live}, в паспорте {saved}: ГУ загрузилось с другого раздела, "
+        "снимите паспорт заново.",
+    ),
+)
+
+
+def _head_unit_problems(shell: DeviceShell, head_unit: HeadUnitFacts) -> list[str]:
+    problems: list[str] = []
+    for field, prop, text in _HEAD_UNIT_PROPS:
+        saved = getattr(head_unit, field)
+        if not saved:
+            continue
+        live = run_checked(shell, "getprop", prop).strip()
+        if live != saved:
+            problems.append(text.format(live=live or "не прочитан", saved=saved))
     return problems
 
 

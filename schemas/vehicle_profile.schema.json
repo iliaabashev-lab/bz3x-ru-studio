@@ -522,6 +522,202 @@
       "title": "GpsStatus",
       "type": "object"
     },
+    "HeadUnitFacts": {
+      "additionalProperties": false,
+      "description": "Факты Фазы 0 для сверки машины и слоя автономности; неизвестное: None.",
+      "properties": {
+        "auto_time_zone": {
+          "anyOf": [
+            {
+              "maxLength": 8,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Auto Time Zone"
+        },
+        "boot_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Boot Id"
+        },
+        "cyrillic_ime": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cyrillic Ime"
+        },
+        "default_input_method": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default Input Method"
+        },
+        "display_id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Display Id"
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "gac_serial": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gac Serial"
+        },
+        "input_methods": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Input Methods",
+          "type": "array"
+        },
+        "ntp_server": {
+          "anyOf": [
+            {
+              "maxLength": 253,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ntp Server"
+        },
+        "serialno": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Serialno"
+        },
+        "slot_suffix": {
+          "anyOf": [
+            {
+              "maxLength": 8,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Slot Suffix"
+        },
+        "tbox_sw_version": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tbox Sw Version"
+        },
+        "timezone": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timezone"
+        },
+        "timezone_command": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timezone Command"
+        },
+        "vin_prop_matches": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Vin Prop Matches"
+        }
+      },
+      "required": [
+        "evidence"
+      ],
+      "title": "HeadUnitFacts",
+      "type": "object"
+    },
     "HidePolicy": {
       "enum": [
         "protected",
@@ -1525,6 +1721,17 @@
     },
     "gps": {
       "$ref": "#/$defs/GpsStatus"
+    },
+    "head_unit": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HeadUnitFacts"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "identity": {
       "$ref": "#/$defs/VehicleIdentity"

@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal, Protocol
 
 from bz3x_studio import cli as base
 from bz3x_studio.apps.catalog import (
+    TARGET_SDK,
     AppCatalog,
     AppRole,
     CatalogError,
@@ -34,6 +37,7 @@ from bz3x_studio.car.connect import CAR_ADB_PORT, CarConnectError
 from bz3x_studio.car.device import DebugLog
 from bz3x_studio.car.phase0 import (
     Capabilities,
+    Probe,
     capabilities,
     capability_lines,
     outputs,
@@ -41,20 +45,38 @@ from bz3x_studio.car.phase0 import (
     save_phase0,
 )
 from bz3x_studio.car.survey import SurveyFacts, analyze, vin_verdict
-from bz3x_studio.contracts.vehicle_profile import VehicleProfile
+from bz3x_studio.cli_obd import measure_voltage
+from bz3x_studio.contracts.vehicle_profile import LocalizationLevel, VehicleProfile
 from bz3x_studio.identity import mask_vin
 from bz3x_studio.introspector.profile_builder import ProfileBuildError, build_profile
+from bz3x_studio.localization.audit import run_audit
 from bz3x_studio.localization.center import MODULE as CENTER_MODULE
 from bz3x_studio.localization.center import (
     LocalizationPlanError,
     plan_center,
     read_center_state,
+    safe_hide_list,
 )
 from bz3x_studio.modules import MODULE_TITLES, ModulePlan, size_text
 from bz3x_studio.modules.apps import plan_apps, read_apps_state
+from bz3x_studio.modules.autonomy import DEFAULT_TIMEZONE, plan_autonomy, read_autonomy_state
 from bz3x_studio.modules.cluster import plan_cluster, read_cluster_state
 from bz3x_studio.modules.voice import plan_voice, read_voice_state
-from bz3x_studio.orchestrator.actions import SESSION_LEDGER, ActionContext, Device, describe_action
+from bz3x_studio.orchestrator.actions import (
+    SESSION_LEDGER,
+    ActionContext,
+    ActionError,
+    Device,
+    describe_action,
+)
+from bz3x_studio.orchestrator.invariants import (
+    CRITICAL,
+    INVARIANTS_TIMEOUT_S,
+    InvariantResult,
+    check_invariants,
+    failed_runs,
+    take_baseline,
+)
 from bz3x_studio.orchestrator.preflight import factory_ref, open_visit
 from bz3x_studio.orchestrator.report import VisitReport, write_report
 from bz3x_studio.orchestrator.session import LEASE_FILE, write_session
@@ -67,13 +89,17 @@ from bz3x_studio.orchestrator.visit import (
     heartbeat_from,
     install_packages,
     locale_problem,
+    overlay_changes,
+    persistence_mismatches,
+    rollback_runs,
     unfinished_runs,
-    verify_persistence,
     wait_until_booted,
 )
 from bz3x_studio.registry import Vehicle
 
-MODULES = ("center", "cluster", "voice", "apps")
+MODULES = ("center", "cluster", "voice", "apps", "autonomy")
+AUTONOMY = "autonomy"
+DECLINED = "оператор отказался от записи"
 CENTER_TITLE = MODULE_TITLES["center"]
 # Приложения раздела 5.1 ТЗ, которых ждёт визит (MISSING_ASSETS.md, раздел 1).
 EXPECTED_APPS = {
@@ -98,9 +124,15 @@ def _repo(args: argparse.Namespace) -> Path:
 def cmd_apps(args: argparse.Namespace) -> int:
     repo = _repo(args)
     if args.action == "add":
+        sdk, source = _device_sdk(args.device_sdk)
+        base._print(f"Проверка набора под Android API {sdk} ({source}).")
         try:
             app = add_app(
-                repo, Path(args.path), assistant=args.assistant, background=args.background
+                repo,
+                Path(args.path),
+                assistant=args.assistant,
+                background=args.background,
+                device_sdk=sdk,
             )
         except CatalogError as exc:
             raise base.CliError(str(exc)) from exc
@@ -130,6 +162,24 @@ def cmd_apps(args: argparse.Namespace) -> int:
             f"{size_text(app.size_bytes)}: {state}"
         )
     return 2 if broken else 0
+
+
+def _device_sdk(explicit: int | None) -> tuple[int, str]:
+    """API машины для проверки APK: ключ, иначе последний паспорт любой машины, иначе 30."""
+    if explicit is not None:
+        return explicit, "ключ --device-sdk"
+    newest: tuple[float, int, str] | None = None
+    for path in (base._layout().root / "vehicles").glob(f"*/phase0/*/{base.PROFILE_FILE}"):
+        try:
+            sdk = json.loads(path.read_text(encoding="utf-8"))["build"]["sdk_int"]
+            stamp = path.stat().st_mtime
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if isinstance(sdk, int) and (newest is None or stamp > newest[0]):
+            newest = (stamp, sdk, path.parent.name)
+    if newest is None:
+        return TARGET_SDK, "паспорта машины нет, по умолчанию Android 11"
+    return newest[1], f"последний паспорт машины, {newest[2]}"
 
 
 def asset_check(repo: Path, catalog: AppCatalog) -> tuple[list[str], AppCatalog]:
@@ -180,17 +230,27 @@ def plan_module(
     caps: Capabilities,
     catalog: AppCatalog,
     planned: frozenset[str],
+    *,
+    timezone: str = DEFAULT_TIMEZONE,
+    level: LocalizationLevel = LocalizationLevel.L1B,
 ) -> ModulePlan:
     sdk = profile.build.sdk_int
     can_hash = caps.has_sha256sum
     if module == "center":
+        bundle = find_bundle()
+        # Список скрытия читается заново и без пакетов защитного списка.
+        hide_list = safe_hide_list(bundle.hide_list())
+        overlays = bundle.overlay_list() if level is LocalizationLevel.L1A else ()
         try:
+            center_state = read_center_state(device, profile, overlays, hide_list)
             center = plan_center(
-                profile, read_center_state(device, profile), can_hide=caps.can_hide
+                profile, center_state, level=level, can_hide=caps.can_hide, hide_list=hide_list
             )
         except LocalizationPlanError as exc:
             return ModulePlan(CENTER_MODULE, CENTER_TITLE, problems=(str(exc),))
         return ModulePlan(CENTER_MODULE, CENTER_TITLE, center.steps, center.notes, center.problems)
+    if module == AUTONOMY:
+        return plan_autonomy(profile, read_autonomy_state(device, profile), timezone=timezone)
     assistant = catalog.assistant
     if module == "cluster":
         state = read_cluster_state(device, profile, assistant)
@@ -228,6 +288,22 @@ def print_plan(plan: ModulePlan) -> None:
         base._print(f"  СТОП: {problem}")
 
 
+class VisitHooks(Protocol):
+    """Шаги автопилота внутри визита: после подключения, после Фазы 0 и в конце."""
+
+    def on_connected(self, context: _Context) -> str | None:
+        """Проверка канала до чтения; текст: причина остановки."""
+        ...
+
+    def check_vin(self, probes: dict[str, Probe], context: _Context) -> str | None:
+        """Сверка VIN из CAN с Android; текст: причина жёсткой остановки."""
+        ...
+
+    def after_visit(self, context: _Context) -> None:
+        """Коды «до/после», отчёт ELS27 и разделы отчёта визита."""
+        ...
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class _Context:
     args: argparse.Namespace
@@ -239,12 +315,23 @@ class _Context:
     catalog: AppCatalog
     repo: Path
     modules: tuple[str, ...]
+    log: DebugLog
+    # Напряжение бортсети от ELS27 (ATRV) вместо ответа оператора; None: мультиметр.
+    atrv_voltage: float | None = None
+    hooks: VisitHooks | None = None
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    layout = base._layout()
     with base._open_registry() as registry:
         vehicle = base._pick_vehicle(registry, args.vin)
+    if getattr(args, "atrv_voltage", None) is None:
+        args.atrv_voltage = measure_voltage(args)
+    return run_visit(args, vehicle)
+
+
+def run_visit(args: argparse.Namespace, vehicle: Vehicle, hooks: VisitHooks | None = None) -> int:
+    """Визит кнопки 3 для выбранной машины; автопилот добавляет свои шаги через hooks."""
+    layout = base._layout()
     modules = _modules(args.only)
     repo = _repo(args)
     try:
@@ -271,6 +358,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         preflight=preflight,
         excluded=[app.package for app in listed.apps if app not in catalog.apps],
         debug_log=directory / "debug.jsonl",
+        phase0_dir=directory,
     )
     base._print(f"Машина по документам: {model}, VIN {report.vin_masked}")
     for line in preflight:
@@ -280,9 +368,22 @@ def cmd_run(args: argparse.Namespace) -> int:
         with base._car_session(args, log) as (device, serial):
             report.serial = serial
             context = _Context(
-                args, device, serial, vehicle, directory, report, catalog, repo, modules
+                args,
+                device,
+                serial,
+                vehicle,
+                directory,
+                report,
+                catalog,
+                repo,
+                modules,
+                log,
+                atrv_voltage=getattr(args, "atrv_voltage", None),
+                hooks=hooks,
             )
             code = _visit(context)
+            if hooks is not None:
+                hooks.after_visit(context)
     except Exception as exc:
         report.stop = report.stop or str(exc)
         write_report(directory, report)
@@ -301,6 +402,11 @@ def _visit(context: _Context) -> int:
     base._print(
         f"Машина на связи ({context.serial}). Читаю данные, в машине ничего не меняется ..."
     )
+    if context.hooks is not None:
+        problem = context.hooks.on_connected(context)
+        if problem is not None:
+            report.stop = problem
+            return 2
     probes = run_phase0(device)
     if not probes["getprop"].ok:
         raise CarConnectError(
@@ -320,6 +426,11 @@ def _visit(context: _Context) -> int:
     if vin_item.level == "СТОП":
         report.stop = vin_item.text
         return 2
+    if context.hooks is not None:
+        conflict = context.hooks.check_vin(probes, context)
+        if conflict is not None:
+            report.stop = conflict
+            return 2
     answers = base._operator_answers(args)
     if answers is None:
         report.stop = (
@@ -336,6 +447,7 @@ def _visit(context: _Context) -> int:
             hide_list=find_bundle().hide_list(),
             captured_at=datetime.now(UTC),
             trust_vhal_vin=not emulator,
+            atrv_voltage=context.atrv_voltage,
         )
     except ProfileBuildError as exc:
         report.stop = f"Паспорт машины не собран: {exc}"
@@ -348,10 +460,22 @@ def _visit(context: _Context) -> int:
     report.driver_user_id = profile.users.driver_user_id
     report.scenario = SCENARIOS[profile.displays.scenario.value]
     report.preflight += built.notes
+    audit = run_audit(probes, profile, context.directory)
+    report.sections.append(
+        (
+            "Аудит локализации (только чтение)",
+            [
+                *audit.findings,
+                f"Файлы: {audit.audit_path.name}, {audit.review_path.name} в папке Фазы 0.",
+            ],
+        )
+    )
     blockers = profile.write_blockers()
     report.preflight += [f"Запись запрещена: {blocker.message}" for blocker in blockers]
     if args.dry_run:
         return _dry_run(context, profile, caps)
+    if profile.head_unit is not None and profile.head_unit.timezone_command is None:
+        report.warnings.append("Проба cmd alarm help не ответила: часовой пояс не меняется.")
     if blockers:
         report.stop = "Запись в машину запрещена, пока причины выше не устранены."
         return 2
@@ -361,7 +485,9 @@ def _visit(context: _Context) -> int:
 def _dry_run(context: _Context, profile: VehicleProfile, caps: Capabilities) -> int:
     planned: frozenset[str] = frozenset()
     for module in context.modules:
-        plan = plan_module(module, context.device, profile, caps, context.catalog, planned)
+        plan = plan_module(
+            module, context.device, profile, caps, context.catalog, planned, timezone=_tz(context)
+        )
         print_plan(plan)
         context.report.outcomes.append(ModuleOutcome(plan, dry_run=True))
         planned |= install_packages(plan)
@@ -390,9 +516,22 @@ def _write(
     layout = base._layout()
     vehicle_dir = layout.vehicle_dir(profile.vehicle_key)
     with base._open_registry() as registry:
+        existing = open_visit(registry, profile.vehicle_key)
+    if existing is None:
+        idle = _nothing_to_write(context, profile, caps)
+        if idle is not None:
+            return idle
+    with base._open_registry() as registry:
         visit = open_visit(registry, profile.vehicle_key) or registry.start_visit(
             profile, args.operator
         )
+        # Отчёт и журнал adb визита лежат в папке визита: несколько нажатий одного визита
+        # (пауза, повтор) рядом, по папке на нажатие.
+        visit_dir = vehicle_dir / "visits" / visit.visit_id / context.directory.name
+        context.log.relocate(visit_dir / "debug.jsonl")
+        report.debug_log = context.log.path
+        report.directory = visit_dir
+        report.visit_id = visit.visit_id
         packages = [p.name for p in profile.packages if p.hide_confirmation is not None]
         backup = ensure_snapshot(
             device,
@@ -418,6 +557,7 @@ def _write(
             heartbeat=heartbeat_from(watchdog.guard),
             sessions_file=vehicle_dir / SESSION_LEDGER,
             secrets=secret_resolver(),
+            sdk=profile.build.sdk_int,
         )
         pending = unfinished_runs(vehicle_dir, visit.visit_id)
         if pending:
@@ -437,16 +577,16 @@ def _write(
                 )
                 return 2
         for module in context.modules:
-            plan = plan_module(module, device, profile, caps, context.catalog, frozenset())
+            plan = plan_module(
+                module, device, profile, caps, context.catalog, frozenset(), timezone=_tz(context)
+            )
             print_plan(plan)
             if plan.skipped or plan.problems or not plan.steps:
                 report.outcomes.append(ModuleOutcome(plan))
                 continue
             question = f"{plan.title}: записать в машину шагов {len(plan.steps)}?"
             if not base._confirm(question, assume_yes=args.yes):
-                report.outcomes.append(
-                    ModuleOutcome(dataclasses.replace(plan, skipped="оператор отказался от записи"))
-                )
+                report.outcomes.append(ModuleOutcome(dataclasses.replace(plan, skipped=DECLINED)))
                 continue
             outcome = execute_module(
                 plan,
@@ -461,6 +601,17 @@ def _write(
                 level="1B" if module == "center" else None,
             )
             report.outcomes.append(outcome)
+            if (
+                module == AUTONOMY
+                and outcome.result is not None
+                and outcome.result.outcome == "rolled_back"
+            ):
+                # Слой автономности изолирован: его откат не останавливает визит.
+                report.warnings.append(
+                    f"{plan.title} откачен: {outcome.result.reason or 'шаг не прошёл проверку'}. "
+                    "Русификация и приложения не затронуты."
+                )
+                continue
             if outcome.stopped:
                 report.stop = (
                     f"{plan.title}: {outcome.summary}. Нажмите кнопку ещё раз: "
@@ -468,10 +619,113 @@ def _write(
                 )
                 return 2
         directories = applied_runs(vehicle_dir, visit.visit_id)
-        if directories:
-            wrote = bool(report.resumed) or any(o.result for o in report.outcomes)
-            _reboot_and_verify(context, ctx, profile, directories, wrote=wrote)
+        wrote = bool(report.resumed) or any(o.result for o in report.outcomes)
+        verdict = _reboot_and_verify(
+            context, ctx, profile, directories, wrote=wrote, launcher=watchdog.launcher
+        )
+    _close_visit(context, visit.visit_id, verdict)
     return report.exit_code()
+
+
+def _nothing_to_write(context: _Context, profile: VehicleProfile, caps: Capabilities) -> int | None:
+    """Открытого визита нет и менять нечего: визит не открывается, машина не меняется.
+
+    Планы строятся только чтением. Если хоть одному модулю есть что записать, None:
+    визит открывается обычным порядком. Иначе приёмка проходит на месте.
+    """
+    plans = [
+        plan_module(
+            module,
+            context.device,
+            profile,
+            caps,
+            context.catalog,
+            frozenset(),
+            timezone=_tz(context),
+        )
+        for module in context.modules
+    ]
+    if any(plan.steps for plan in plans):
+        return None
+    report = context.report
+    for plan in plans:
+        print_plan(plan)
+        report.outcomes.append(ModuleOutcome(plan))
+    driver = profile.users.driver_user_id
+    watchdog = base._watchdog(context.device, driver)
+    ctx = ActionContext(context.device, sdk=profile.build.sdk_int)
+    results = check_invariants(
+        ctx,
+        take_baseline(context.device, driver, watchdog.launcher),
+        list,
+        expect_ru="center" in context.modules,
+        overlay_changes=set(),
+        sleep=base.SLEEP,
+        timeout_s=0.0,
+    )
+    report.reboot = "не нужна: изменений нет."
+    report.persistence_title = "Проверка на месте"
+    report.persistence = []
+    report.invariants = _invariant_lines(results)
+    report.invariants_failed = not all(result.ok for result in results)
+    report.visit_status = "не открывался: изменений нет, машина не менялась."
+    return report.exit_code()
+
+
+def _invariant_lines(results: list[InvariantResult]) -> list[str]:
+    return [
+        f"{number}. {result.title}: "
+        + ("в норме" if result.ok else "НЕ ПРОЙДЕНО: " + "; ".join(result.problems))
+        for number, result in enumerate(results, start=1)
+    ]
+
+
+def _tz(context: _Context) -> str:
+    return str(getattr(context.args, "timezone", None) or DEFAULT_TIMEZONE)
+
+
+def _close_visit(context: _Context, visit_id: str, verdict: str) -> None:
+    """Визит закрывается только на финальном исходе; пауза и недописанное оставляют его открытым.
+
+    completed: приёмка из пяти проверок пройдена и все выбранные модули записаны или им
+    нечего менять; rolled_back: приёмка не пройдена и визит откачен целиком.
+    """
+    report = context.report
+    unfinished = [
+        outcome.plan.title
+        for outcome in report.outcomes
+        if outcome.plan.problems
+        or outcome.plan.skipped == DECLINED
+        or (
+            outcome.result is not None
+            and outcome.result.outcome != "applied"
+            and outcome.plan.module != AUTONOMY
+        )
+    ]
+    if verdict == "open" or (verdict == "passed" and (unfinished or report.stop)):
+        reason = "; ".join(unfinished) or report.stop or report.reboot or "работа не закончена"
+        report.visit_status = f"остаётся открытым ({reason}). Следующее нажатие его продолжит."
+        return
+    status: Literal["completed", "rolled_back"] = (
+        "completed" if verdict == "passed" else "rolled_back"
+    )
+    center = any(
+        o.plan.module == CENTER_MODULE and o.result is not None and o.result.outcome == "applied"
+        for o in report.outcomes
+    )
+    assistant = context.catalog.assistant
+    with base._open_registry() as registry:
+        registry.finish_visit(
+            visit_id,
+            status=status,
+            pdi_status="passed" if status == "completed" else "failed",
+            localization_level=LocalizationLevel.L1B if center else None,
+            assistant_version=(assistant.version_name or str(assistant.version_code))
+            if assistant is not None
+            else None,
+        )
+    words = {"completed": "закрыт: приёмка пройдена", "rolled_back": "закрыт: откачен"}
+    report.visit_status = words[status]
 
 
 def _reboot_and_verify(
@@ -481,33 +735,49 @@ def _reboot_and_verify(
     directories: list[Path],
     *,
     wrote: bool,
-) -> None:
+    launcher: str | None,
+) -> str:
+    """Перезагрузка и приёмка. passed / rolled_back: финальный исход; open: визит продолжится."""
     args, device, report = context.args, context.device, context.report
+    driver = profile.users.driver_user_id
+    baseline = take_baseline(device, driver, launcher)
+    expect_ru = "center" in context.modules
+
+    def accept(timeout_s: float) -> list[InvariantResult]:
+        return check_invariants(
+            ctx,
+            baseline,
+            lambda: persistence_mismatches(ctx, directories),
+            expect_ru=expect_ru,
+            overlay_changes=overlay_changes(directories),
+            sleep=base.SLEEP,
+            timeout_s=timeout_s,
+        )
+
     if not wrote and locale_problem(ctx, directories) is None:
-        # Повторное нажатие ничего не записало, язык уже применён: перезагрузка не нужна,
-        # записанное раньше проверяется на месте.
+        # В этот раз ничего не записано, язык уже применён: перезагрузка не нужна,
+        # приёмка проходит на месте одним проходом.
         report.reboot = "не нужна: в этот раз ничего не записано, язык уже применён."
         report.persistence_title = "Проверка записанного раньше"
-        report.persistence = verify_persistence(ctx, directories)
-        return
+        return _judge(context, ctx, accept(0.0), directories)
     later = "Язык экрана сменится после перезапуска магнитолы."
     if args.no_reboot:
         report.reboot = f"не выполнялась (--no-reboot). {later}"
-        return
+        return "open"
     if not isinstance(device, Rebootable):
         report.reboot = f"канал связи не умеет перезагружать машину. {later}"
-        return
+        return "open"
     question = (
         "Перезагрузить магнитолу и проверить, что всё сохранилось? "
         "Оператор подтвердил, что скачанного обновления нет"
     )
     if not base._confirm(question, assume_yes=args.yes):
         report.reboot = f"оператор отказался. {later}"
-        return
+        return "open"
     problem = wait_until_booted(
         device,
         device,
-        driver_user_id=profile.users.driver_user_id,
+        driver_user_id=driver,
         sleep=base.SLEEP,
         notify=base._print,
     )
@@ -517,13 +787,51 @@ def _reboot_and_verify(
             f"Проверка после перезагрузки не выполнена: {problem}. Когда магнитола "
             "загрузится, подключите её и нажмите кнопку ещё раз: программа проверит записанное."
         )
-        return
+        return "open"
     report.reboot = "выполнена, магнитола загрузилась, на экране водитель."
-    found = verify_persistence(ctx, directories)
-    locale = locale_problem(ctx, directories)
-    if locale is not None:
-        found.append(locale)
-    report.persistence = found
+    base._print(f"Приёмка: 5 проверок, до {INVARIANTS_TIMEOUT_S:.0f} с ...")
+    return _judge(context, ctx, accept(INVARIANTS_TIMEOUT_S), directories)
+
+
+def _judge(
+    context: _Context,
+    ctx: ActionContext,
+    results: list[InvariantResult],
+    directories: list[Path],
+) -> str:
+    report = context.report
+    report.persistence = [
+        f"{item.module}, шаг {item.seq} ({describe_action(item.action)}): {item.text}"
+        for result in results
+        for item in result.mismatches
+    ]
+    report.invariants = _invariant_lines(results)
+    to_undo = failed_runs(results, directories)
+    if all(result.ok for result in results):
+        return "passed"
+    report.invariants_failed = True
+    critical = any(not result.ok and result.key in CRITICAL for result in results)
+    if to_undo:
+        base._print("Приёмка не пройдена: откатываю записанное ...")
+        try:
+            report.rollback = rollback_runs(to_undo, ctx=ctx, notify=base._print)
+        except ActionError as exc:
+            report.stop = (
+                f"Автооткат прерван: {exc}. Подключите машину и нажмите кнопку ещё раз: "
+                "откат продолжится с того же шага."
+            )
+            return "open"
+    if critical:
+        report.stop = (
+            "Приёмка после перезагрузки не пройдена"
+            + (", записанное в этом визите откачено." if to_undo else ".")
+            + " Причины перечислены выше."
+        )
+        return "rolled_back" if to_undo else "open"
+    report.warnings.append(
+        "Расхождения автономности и разрешений: их прогоны откачены, остальное на месте."
+    )
+    return "passed"
 
 
 # --- разбор аргументов --------------------------------------------------------------------
@@ -535,6 +843,11 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     add = apps_sub.add_parser("add", help="принять APK или папку split APK в каталог")
     add.add_argument("path", help="файл .apk или папка с base.apk и split_*.apk")
     add.add_argument("--assistant", action="store_true", help="это приложение ассистента")
+    add.add_argument(
+        "--device-sdk",
+        type=int,
+        help="API Android машины (по умолчанию из последнего паспорта, без него 30)",
+    )
     add.add_argument(
         "--background",
         action=argparse.BooleanOptionalAction,
@@ -564,4 +877,24 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     run.add_argument("--wait", type=float, default=180, help="сколько секунд ждать машину")
     run.add_argument("--allow-emulator", action="store_true", help="двойник вместо машины")
     run.add_argument("--ask-address", action="store_true", help="спросить IP для Wi-Fi")
+    add_visit_options(run)
     run.set_defaults(handler=cmd_run)
+
+
+def add_visit_options(parser: argparse.ArgumentParser) -> None:
+    """Общие ключи визита для run и autopilot."""
+    parser.add_argument(
+        "--timezone",
+        default=DEFAULT_TIMEZONE,
+        help=f"часовой пояс машины для слоя автономности (по умолчанию {DEFAULT_TIMEZONE})",
+    )
+    parser.add_argument(
+        "--obd-port",
+        help="ELS27 для напряжения бортсети: auto или COM-порт (без ключа: мультиметр оператора)",
+    )
+    parser.add_argument(
+        "--voltage-offset",
+        type=float,
+        default=0.0,
+        help="поправка ATRV к мультиметру, от -0,5 до +0,5 В",
+    )

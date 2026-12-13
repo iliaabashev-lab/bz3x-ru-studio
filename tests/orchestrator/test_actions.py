@@ -289,7 +289,9 @@ def test_configure_without_secret_in_bundle_is_refused() -> None:
 def test_configure_verify_reads_marker() -> None:
     car = FakeCar.android11(app_data_locked=False)
     action = configure(sha256_hex(SECRET.encode()))
-    assert verify_action(ActionContext(car), action) is None, "отметки нет: проверка не мешает"
+    missing = verify_action(ActionContext(car), action)
+    assert missing is not None, "нет подтверждения ключа: расхождение, а не тихий успех"
+    assert "не подтвердило" in missing
     car.files[config_marker(APP, 10)] = b"%s\n" % (b"1" * 64)
     assert verify_action(ActionContext(car), action) is not None
     car.files[config_marker(APP, 10)] = (sha256_hex(SECRET.encode()) + "\n").encode()

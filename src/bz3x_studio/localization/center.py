@@ -1,4 +1,4 @@
-"""Модуль 1: русификация центрального экрана 14,6", уровень 1Б.
+"""Модуль 1: русификация центрального экрана 14,6", уровни 1А, 1Б, 2 и 3.
 
 Уровень 1Б обходится без оверлеев и root, поэтому подходит и для Android 11
 (сборка из пакета обновления, см. PLAN.md), и для AAOS 14 двойника. План из двух
@@ -13,14 +13,26 @@
 
 Перед планом состояние машины читается заново: шаг, который уже выполнен,
 в план не попадает, а компенсация хранит то значение, что было в машине.
+
+Уровень 1А добавляет к шагам 1Б включение наложений (RRO), уже лежащих в прошивке,
+по списку config/overlays-enable.txt. Создать наложение из shell нельзя: AOSP
+принимает `cmd overlay fabricate` только от root. Уровни 2 и 3 пишут в системные
+разделы через root, а программа root не использует и команды разделов не отправляет
+(запреты канала adb и validate_command): для них план содержит только причину отказа.
+
+Защитный список: системные пакеты, камеры, климат, приборка, ADAS, T-Box, Bluetooth,
+настройки и лаунчеры не скрываются, даже если попали в config/hide-packages.txt.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 
 from bz3x_studio.contracts.rollback_manifest import (
     EnabledState,
+    OverlaySetEnabled,
     PackageSetEnabled,
     PackageSetHidden,
     SettingPut,
@@ -35,6 +47,7 @@ from bz3x_studio.contracts.vehicle_profile import (
 )
 from bz3x_studio.orchestrator.actions import (
     DeviceShell,
+    read_overlay_state,
     read_package_user_state,
     read_setting,
 )
@@ -43,6 +56,30 @@ from bz3x_studio.orchestrator.plan import PlannedStep
 MODULE = "localization.center"
 TARGET_LOCALES = ("ru-RU", "en-US")
 SYSTEM_LOCALES_KEY = "system_locales"
+# Пакеты, которые программа не скрывает никогда (маски fnmatch, регистр важен).
+PROTECTED_HIDE_MASKS = (
+    "android",
+    "com.android.systemui",
+    "com.android.car*",
+    "*camera*",
+    "*hvac*",
+    "*cluster*",
+    "*adas*",
+    "*tbox*",
+    "*bluetooth*",
+    "*settings*",
+    "*launcher*",
+)
+
+
+def hide_protected(package: str) -> bool:
+    lowered = package.lower()
+    return any(fnmatchcase(lowered, mask) for mask in PROTECTED_HIDE_MASKS)
+
+
+def safe_hide_list(names: Iterable[str]) -> frozenset[str]:
+    """Список скрытия без пакетов защитного списка."""
+    return frozenset(name for name in names if not hide_protected(name))
 
 
 class LocalizationPlanError(ValueError):
@@ -58,6 +95,8 @@ class CenterState:
     missing: frozenset[str] = frozenset()
     # enabled= из dumpsys для кандидатов на скрытие: 0 по умолчанию, 1 включён, 2-4 выключен.
     enabled: tuple[tuple[str, int | None], ...] = ()
+    # Уровень 1А: наложение -> STATE_ENABLED / STATE_DISABLED / None (нет в машине).
+    overlays: tuple[tuple[str, str | None], ...] = ()
 
     def enabled_code(self, package: str) -> int | None:
         return dict(self.enabled).get(package)
@@ -76,23 +115,37 @@ def target_locales() -> str:
     return ",".join(TARGET_LOCALES)
 
 
-def hide_candidates(profile: VehicleProfile) -> tuple[PackageRecord, ...]:
-    """Медиаприложения, скрытие которых оператор подтвердил, по имени пакета."""
+def hide_candidates(
+    profile: VehicleProfile, hide_list: frozenset[str] | None = None
+) -> tuple[PackageRecord, ...]:
+    """Медиаприложения, скрытие которых оператор подтвердил, по имени пакета.
+
+    hide_list: текущий config/hide-packages.txt; пакет, убранный из списка после
+    снятия паспорта, не скрывается. Пакеты защитного списка не скрываются никогда.
+    """
     found = [
         package
         for package in profile.packages
-        if package.hide_policy is HidePolicy.HIDEABLE_CONFIRMED and package.enabled_for_driver
+        if package.hide_policy is HidePolicy.HIDEABLE_CONFIRMED
+        and package.enabled_for_driver
+        and not hide_protected(package.name)
+        and (hide_list is None or package.name in hide_list)
     ]
     return tuple(sorted(found, key=lambda package: package.name))
 
 
-def read_center_state(shell: DeviceShell, profile: VehicleProfile) -> CenterState:
+def read_center_state(
+    shell: DeviceShell,
+    profile: VehicleProfile,
+    overlays: Iterable[str] = (),
+    hide_list: frozenset[str] | None = None,
+) -> CenterState:
     driver = profile.users.driver_user_id
     locales = read_setting(shell, "system", SYSTEM_LOCALES_KEY, driver)
     hidden: set[str] = set()
     missing: set[str] = set()
     enabled: list[tuple[str, int | None]] = []
-    for package in hide_candidates(profile):
+    for package in hide_candidates(profile, hide_list):
         state = read_package_user_state(shell, package.name, driver)
         if state is None or not state.installed:
             missing.add(package.name)
@@ -100,7 +153,10 @@ def read_center_state(shell: DeviceShell, profile: VehicleProfile) -> CenterStat
         enabled.append((package.name, state.enabled))
         if state.hidden or (state.enabled is not None and state.enabled >= 2):
             hidden.add(package.name)
-    return CenterState(locales, frozenset(hidden), frozenset(missing), tuple(enabled))
+    overlay_states = tuple((name, read_overlay_state(shell, name, driver)) for name in overlays)
+    return CenterState(
+        locales, frozenset(hidden), frozenset(missing), tuple(enabled), overlay_states
+    )
 
 
 def plan_center(
@@ -109,6 +165,7 @@ def plan_center(
     *,
     level: LocalizationLevel = LocalizationLevel.L1B,
     can_hide: bool | None = None,
+    hide_list: frozenset[str] | None = None,
 ) -> CenterPlan:
     """can_hide: проба прав сказала, пускают ли shell к pm hide; None, если неизвестно.
 
@@ -122,11 +179,61 @@ def plan_center(
             + ", ".join(item.value for item in allowed)
             + "."
         )
-    if level is not LocalizationLevel.L1B:
-        raise LocalizationPlanError(
-            f"План уровня {level.value} пока не строится: оверлеи и правка разделов идут "
-            "отдельным этапом (PLAN.md). Используйте уровень 1B."
+    if level in (LocalizationLevel.L2, LocalizationLevel.L3):
+        return CenterPlan(
+            level=level,
+            steps=(),
+            notes=(),
+            problems=(
+                f"Уровень {level.value} пишет в системные разделы через root. Программа root "
+                "не использует и команды разделов не отправляет: выберите уровень 1A или 1B.",
+            ),
         )
+    base = _plan_1b(profile, state, level=level, can_hide=can_hide, hide_list=hide_list)
+    if level is LocalizationLevel.L1B:
+        return base
+    return _with_overlays(profile, state, base)
+
+
+def _with_overlays(profile: VehicleProfile, state: CenterState, base: CenterPlan) -> CenterPlan:
+    """Уровень 1А: шаги 1Б и включение наложений прошивки из списка."""
+    driver = profile.users.driver_user_id
+    steps = list(base.steps)
+    notes = list(base.notes)
+    problems = list(base.problems)
+    if not state.overlays:
+        notes.append(
+            "Список наложений config/overlays-enable.txt пуст: уровень 1A выполнен шагами 1Б."
+        )
+    for index, (name, current) in enumerate(state.overlays, start=1):
+        if current is None:
+            problems.append(f"Наложения {name} нет в машине: уберите его из overlays-enable.txt.")
+            continue
+        if current == "STATE_ENABLED":
+            notes.append(f"Наложение {name} уже включено.")
+            continue
+        steps.append(
+            PlannedStep(
+                step_id=f"center-overlay-{index:02d}",
+                module=MODULE,
+                action=OverlaySetEnabled(overlay_name=name, enabled=True, user_id=driver),
+                compensation=OverlaySetEnabled(overlay_name=name, enabled=False, user_id=driver),
+                canary=not steps,
+            )
+        )
+    return CenterPlan(
+        level=base.level, steps=tuple(steps), notes=tuple(notes), problems=tuple(problems)
+    )
+
+
+def _plan_1b(
+    profile: VehicleProfile,
+    state: CenterState,
+    *,
+    level: LocalizationLevel,
+    can_hide: bool | None,
+    hide_list: frozenset[str] | None,
+) -> CenterPlan:
     driver = profile.users.driver_user_id
     steps: list[PlannedStep] = []
     notes: list[str] = []
@@ -152,7 +259,7 @@ def plan_center(
             )
         )
     index = 0
-    for package in hide_candidates(profile):
+    for package in hide_candidates(profile, hide_list):
         if package.name in state.missing:
             problems.append(
                 f"{package.name} в паспорте есть, а в машине у водителя не установлен: "

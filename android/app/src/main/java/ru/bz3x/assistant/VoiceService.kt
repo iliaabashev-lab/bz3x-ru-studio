@@ -107,6 +107,9 @@ class VoiceService : Service(), Ear.Listener {
         try { unregisterReceiver(screen) } catch (_: Exception) {}
         orb?.let { try { getSystemService(WindowManager::class.java).removeView(it) } catch (_: Exception) {} }
         if (self === this) self = null
+        // Очередь команд и синтез не переживают службу: иначе поток держит микрофон и звук после остановки.
+        work.shutdownNow()
+        if (::mouth.isInitialized) mouth.close()
         super.onDestroy()
     }
 

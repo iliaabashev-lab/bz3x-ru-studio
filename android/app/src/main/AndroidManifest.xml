@@ -95,8 +95,18 @@
             android:exported="true"
             android:permission="android.permission.DUMP" />
 
+        <!-- Ключ облака и адреса от студии. Тоже только для отправителя с правом DUMP: экран Той
+             открыт всем приложениям, поэтому ключ через него больше не принимается. -->
+        <receiver
+            android:name=".ConfigReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
+        <!-- directBootAware: иначе LOCKED_BOOT_COMPLETED не доставляется вовсе. Пока хранилище водителя
+             закрыто, приёмник ничего не трогает и ждёт BOOT_COMPLETED. -->
         <receiver
             android:name=".BootReceiver"
+            android:directBootAware="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

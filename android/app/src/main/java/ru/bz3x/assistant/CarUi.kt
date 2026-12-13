@@ -4,6 +4,8 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.ColorSpace
+import android.hardware.HardwareBuffer
 import android.graphics.Path
 import android.graphics.Rect
 import android.view.Display
@@ -17,6 +19,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -389,15 +392,12 @@ class CarUi : AccessibilityService() {
     private fun shot(f: File) {
         takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
             override fun onSuccess(s: ScreenshotResult) {
-                bg.execute {
-                    try {
-                        val hw = Bitmap.wrapHardwareBuffer(s.hardwareBuffer, s.colorSpace) ?: return@execute
-                        val bmp = hw.copy(Bitmap.Config.ARGB_8888, false)
-                        f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
-                        s.hardwareBuffer.close()
-                    } catch (t: Throwable) {
-                        Journal.w("carui", "картинка экрана: $t")
-                    }
+                val buffer = s.hardwareBuffer
+                try {
+                    bg.execute { save(buffer, s.colorSpace, f) }
+                } catch (e: RejectedExecutionException) {
+                    Journal.w("carui", "картинка экрана не сохранена: служба остановлена")
+                    buffer.close()
                 }
             }
 
@@ -405,6 +405,25 @@ class CarUi : AccessibilityService() {
                 Journal.w("carui", "снимок экрана не дали: $code")
             }
         })
+    }
+
+    /** PNG из буфера экрана. Буфер и обе картинки освобождаются при любом исходе: снимков бывает много. */
+    private fun save(buffer: HardwareBuffer, space: ColorSpace, f: File) {
+        var hw: Bitmap? = null
+        var bmp: Bitmap? = null
+        try {
+            val wrapped = Bitmap.wrapHardwareBuffer(buffer, space) ?: error("буфер экрана не открылся")
+            hw = wrapped
+            val copy: Bitmap = wrapped.copy(Bitmap.Config.ARGB_8888, false) ?: error("копия экрана не создана")
+            bmp = copy
+            f.outputStream().use { copy.compress(Bitmap.CompressFormat.PNG, 90, it) }
+        } catch (t: Throwable) {
+            Journal.w("carui", "картинка экрана: $t")
+        } finally {
+            bmp?.recycle()
+            hw?.recycle()
+            buffer.close()
+        }
     }
 
     private fun node(n: AccessibilityNodeInfo, depth: Int): JSONObject {

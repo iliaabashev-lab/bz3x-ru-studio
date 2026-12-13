@@ -22,6 +22,9 @@ from bz3x_studio.contracts.rollback_manifest import (
     AppLaunch,
     FactoryOriginalRef,
     InstallPackage,
+    LocaleSet,
+    OverlayRemove,
+    OverlaySetEnabled,
     RollbackManifest,
     SettingPut,
     StepState,
@@ -46,6 +49,7 @@ from bz3x_studio.orchestrator.executor import (
     RollbackRequired,
     RunResult,
 )
+from bz3x_studio.orchestrator.invariants import Mismatch
 from bz3x_studio.orchestrator.journal import WalJournal
 from bz3x_studio.orchestrator.plan import (
     WAL_FILE,
@@ -297,7 +301,15 @@ def _poll(
 
 def verify_persistence(ctx: ActionContext, directories: Sequence[Path]) -> list[str]:
     """Повторная проверка проверенных шагов визита после перезагрузки."""
-    problems: list[str] = []
+    return [
+        f"{item.module}, шаг {item.seq} ({describe_action(item.action)}): {item.text}"
+        for item in persistence_mismatches(ctx, directories)
+    ]
+
+
+def persistence_mismatches(ctx: ActionContext, directories: Sequence[Path]) -> list[Mismatch]:
+    """Проверенные шаги визита, которых после перезагрузки нет в машине."""
+    problems: list[Mismatch] = []
     for directory in directories:
         manifest, info = load_run(directory)
         states = run_states(directory, manifest)
@@ -316,10 +328,34 @@ def verify_persistence(ctx: ActionContext, directories: Sequence[Path]) -> list[
             else:
                 mismatch = verify_action(ctx, action)
             if mismatch is not None:
-                problems.append(
-                    f"{info.module}, шаг {step.seq} ({describe_action(action)}): {mismatch}"
-                )
+                problems.append(Mismatch(directory, info.module, step.seq, action, mismatch))
     return problems
+
+
+def overlay_changes(directories: Sequence[Path]) -> set[str]:
+    """Наложения, состояние которых визит менял сам: их сравнение с прежним не нужно."""
+    names: set[str] = set()
+    for directory in directories:
+        manifest, _info = load_run(directory)
+        for step in manifest.steps:
+            if isinstance(step.action, OverlaySetEnabled | OverlayRemove):
+                names.add(step.action.overlay_name)
+    return names
+
+
+def rollback_runs(
+    directories: Sequence[Path], *, ctx: ActionContext, notify: Callable[[str], None]
+) -> list[str]:
+    """Откат прогонов в обратном порядке; строки для отчёта. Пропажа связи: DeviceLost."""
+    lines: list[str] = []
+    for directory in reversed(directories):
+        manifest, info = load_run(directory)
+        executor = Executor(
+            manifest, WalJournal(directory / WAL_FILE, manifest), ctx, notify=notify
+        )
+        compensated = executor.rollback()
+        lines.append(f"{info.module}: откачено шагов {len(compensated)}")
+    return lines
 
 
 def applied_runs(vehicle_dir: Path, visit_id: str) -> list[Path]:
@@ -344,12 +380,12 @@ def locale_problem(ctx: ActionContext, directories: Sequence[Path]) -> str | Non
         states = run_states(directory, manifest)
         for step in manifest.steps:
             action = step.action
-            if (
-                states[step.seq] is StepState.VERIFIED
-                and isinstance(action, SettingPut)
-                and action.key == SYSTEM_LOCALES_KEY
-            ):
+            if states[step.seq] is not StepState.VERIFIED:
+                continue
+            if isinstance(action, SettingPut) and action.key == SYSTEM_LOCALES_KEY:
                 wanted = action.value.split(",")[0]
+            elif isinstance(action, LocaleSet):
+                wanted = action.locales[0]
     if wanted is None:
         return None
     locales = parse_config_locales(run_checked(ctx.device, "am", "get-config"))

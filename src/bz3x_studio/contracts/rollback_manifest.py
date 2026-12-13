@@ -46,7 +46,13 @@ PermissionName = Annotated[
 ]
 AppOpName = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{1,63}$")]
 AppOpMode = Literal["allow", "ignore", "deny", "default", "foreground"]
-OverlayName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{2,63}$")]
+# Пакет наложения (com.android.theme.x) или созданное наложение (com.android.shell:name).
+OverlayName = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*(:[a-z][a-z0-9_]{2,63})?$", max_length=200
+    ),
+]
 LocaleTag = Annotated[
     str, StringConstraints(pattern=r"^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$")
 ]
@@ -58,6 +64,11 @@ ComponentName = Annotated[
     ),
 ]
 EnabledState = Literal["default", "enabled", "disabled_user"]
+# Имя зоны базы IANA: Europe/Moscow, Asia/Yekaterinburg, America/Argentina/Buenos_Aires, UTC.
+TimeZoneName = Annotated[
+    str,
+    StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$", max_length=64),
+]
 InstallMethod = Literal["session", "existing"]
 
 
@@ -211,11 +222,24 @@ class OverlaySetEnabled(_UserScoped):
 
 
 class LocaleSet(_UserScoped):
+    """Языки интерфейса (`settings put system system_locales`); user_id None: текущий."""
+
     kind: Literal["locale_set"] = "locale_set"
     locales: tuple[LocaleTag, ...] = Field(min_length=1, max_length=8)
+    user_id: AndroidUserId | None = None
 
     def target(self) -> tuple[object, ...]:
         return ("system_locale",)
+
+
+class TimeZoneSet(_UserScoped):
+    """Часовой пояс системы (`cmd alarm set-timezone`, право SET_TIME_ZONE у shell)."""
+
+    kind: Literal["timezone_set"] = "timezone_set"
+    zone: TimeZoneName
+
+    def target(self) -> tuple[object, ...]:
+        return ("timezone",)
 
 
 class PackageSetHidden(_UserScoped):
@@ -343,6 +367,7 @@ Action = Annotated[
     | OverlayRemove
     | OverlaySetEnabled
     | LocaleSet
+    | TimeZoneSet
     | PackageSetHidden
     | PackageSetEnabled
     | DeviceIdleWhitelist
@@ -364,6 +389,7 @@ COMPENSATIONS: dict[str, frozenset[str]] = {
     "overlay_fabricate": frozenset({"overlay_remove"}),
     "overlay_set_enabled": frozenset({"overlay_set_enabled"}),
     "locale_set": frozenset({"locale_set"}),
+    "timezone_set": frozenset({"timezone_set"}),
     "package_set_hidden": frozenset({"package_set_hidden"}),
     "package_set_enabled": frozenset({"package_set_enabled"}),
     "deviceidle_whitelist": frozenset({"deviceidle_whitelist"}),

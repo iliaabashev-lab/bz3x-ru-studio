@@ -73,9 +73,16 @@ def _yes(answer: str) -> bool | None:
 
 
 def ask_answers(
-    ask: Callable[[str], str], say: Callable[[str], None], operator: str
+    ask: Callable[[str], str],
+    say: Callable[[str], None],
+    operator: str,
+    *,
+    ask_voltage: bool = True,
 ) -> OperatorAnswers:
-    """Вопросы оператору по одному; неверный ответ спрашивается снова."""
+    """Вопросы оператору по одному; неверный ответ спрашивается снова.
+
+    ask_voltage=False: напряжение уже измерил ELS27 (ATRV), мультиметр не нужен.
+    """
     say("Перед работой ответьте на вопросы о машине (да/нет).")
     values: dict[str, bool] = {}
     for key, question in QUESTIONS:
@@ -86,7 +93,7 @@ def ask_answers(
                 break
             say("Ответьте «да» или «нет».")
     voltage: float | None = None
-    while True:
+    while ask_voltage:
         text = ask(
             "Напряжение 12 В на клеммах АКБ по мультиметру, вольт (пусто, если мультиметра нет): "
         ).strip()

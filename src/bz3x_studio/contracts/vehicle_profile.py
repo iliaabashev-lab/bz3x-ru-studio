@@ -27,6 +27,7 @@ from bz3x_studio.contracts.common import (
     PackageName,
     Sha256Hex,
     Vin,
+    canonical_json,
     parse_fingerprint,
 )
 from bz3x_studio.contracts.vhal import (
@@ -40,8 +41,30 @@ from bz3x_studio.identity import vehicle_key_for_vin, vin_check_digit_ok
 
 RESERVE_AFTER_INSTALL_BYTES = 5 * 1024**3  # 5 ГиБ: большее из толкований «5 ГБ»
 LAPTOP_MIN_FREE_BYTES = 30 * 1024**3
-PREFLIGHT_MIN_VOLTAGE_V = 13.0
-WRITE_PAUSE_BELOW_VOLTAGE_V = 12.8
+# Зоны бортсети 12 В (ATRV ELS27 или мультиметр оператора). Зелёная: запись разрешена.
+# Жёлтая (12,0–12,59 В и 15,01–15,2 В): только чтение, оператору подсказка включить READY.
+# Красная (ниже 12,0 В или выше 15,2 В): работа с машиной блокируется.
+GREEN_MIN_VOLTAGE_V = 12.6
+GREEN_MAX_VOLTAGE_V = 15.0
+RED_BELOW_VOLTAGE_V = 12.0
+RED_ABOVE_VOLTAGE_V = 15.2
+# READY включён: DC-DC держит 13,5–14,5 В. Ниже 13,0 В при READY: предупреждение.
+READY_EXPECTED_VOLTAGE_V = 13.0
+PREFLIGHT_MIN_VOLTAGE_V = GREEN_MIN_VOLTAGE_V
+WRITE_PAUSE_BELOW_VOLTAGE_V = GREEN_MIN_VOLTAGE_V
+
+
+VoltageZone = Literal["green", "yellow", "red"]
+
+
+def voltage_zone(volts: float) -> VoltageZone:
+    if volts < RED_BELOW_VOLTAGE_V or volts > RED_ABOVE_VOLTAGE_V:
+        return "red"
+    if GREEN_MIN_VOLTAGE_V <= volts <= GREEN_MAX_VOLTAGE_V:
+        return "green"
+    return "yellow"
+
+
 POWER_POLL_INTERVAL_S = 5
 
 
@@ -444,6 +467,25 @@ class PowerSource(StrEnum):
     NONE = "none"
 
 
+class HeadUnitFacts(Section):
+    """Факты Фазы 0 для сверки машины и слоя автономности; неизвестное: None."""
+
+    vin_prop_matches: bool | None = None
+    gac_serial: str | None = Field(default=None, max_length=64)
+    tbox_sw_version: str | None = Field(default=None, max_length=128)
+    display_id: str | None = Field(default=None, max_length=256)
+    serialno: str | None = Field(default=None, max_length=64)
+    slot_suffix: str | None = Field(default=None, max_length=8)
+    boot_id: str | None = Field(default=None, max_length=64)
+    timezone: str | None = Field(default=None, max_length=64)
+    auto_time_zone: str | None = Field(default=None, max_length=8)
+    ntp_server: str | None = Field(default=None, max_length=253)
+    input_methods: tuple[str, ...] = Field(default=(), max_length=64)
+    default_input_method: str | None = Field(default=None, max_length=300)
+    cyrillic_ime: bool | None = None
+    timezone_command: bool | None = None
+
+
 class PowerStatus(Section):
     voltage_source: PowerSource
     voltage_12v: float | None = Field(default=None, ge=0, le=20)
@@ -668,6 +710,16 @@ class VehicleProfile(Contract):
     power: PowerStatus
     probes: tuple[ProbeRecord, ...] = Field(min_length=1, max_length=4096)
     attestations: tuple[Attestation, ...] = Field(min_length=1, max_length=256)
+    # Добавлено после версии 1.0.8: старые паспорта без этого раздела читаются как None.
+    head_unit: HeadUnitFacts | None = None
+
+    def canonical_json(self) -> bytes:
+        # Паспорт без раздела head_unit хэшируется как до его появления: журналы старых
+        # прогонов (profile_sha256) остаются действительными.
+        data = self.model_dump(mode="json")
+        if data.get("head_unit") is None:
+            data.pop("head_unit", None)
+        return canonical_json(data)
 
     @model_validator(mode="after")
     def _references_resolve(self) -> VehicleProfile:
@@ -748,11 +800,11 @@ class VehicleProfile(Contract):
             block("storage_reserve", f"После установки останется {free_gib:.1f} ГиБ, нужно 5 ГиБ.")
         if self.power.voltage_source is PowerSource.NONE or self.power.voltage_12v is None:
             block("power_source", "Нет источника напряжения 12 В: запись без контроля питания.")
-        elif self.power.voltage_12v < PREFLIGHT_MIN_VOLTAGE_V:
+        elif voltage_zone(self.power.voltage_12v) != "green":
             block(
-                "voltage_low",
-                f"Бортсеть {self.power.voltage_12v:.2f} В, "
-                f"нужно не ниже {PREFLIGHT_MIN_VOLTAGE_V} В.",
+                "voltage_low" if self.power.voltage_12v < GREEN_MIN_VOLTAGE_V else "voltage_high",
+                f"Бортсеть {self.power.voltage_12v:.2f} В, запись разрешена от "
+                f"{GREEN_MIN_VOLTAGE_V} до {GREEN_MAX_VOLTAGE_V} В: включите READY.",
             )
         if self.attestation(self.power.ready_attestation).result is not AttestationResult.PASSED:
             block(

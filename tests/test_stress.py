@@ -277,7 +277,8 @@ def test_idempotent_second_press(
     report = finish(bundle, tmp_path, car, profile)
     assert set(car.writes()) <= SESSION_WRITES
     assert car.boots == 1
-    assert report.count("менять нечего") == (4 if profile == "android14" else 3)
+    assert report.count("менять нечего") == (5 if profile == "android14" else 4)
+    assert car.writes() == [], "нажатие без изменений не пишет в машину ничего"
 
 
 # --- откат ------------------------------------------------------------------------------
@@ -509,9 +510,12 @@ def test_full_rollback_returns_factory_state(
     (vehicle_dir,) = (bundle / "vehicles").iterdir()
     runs = list_runs(vehicle_dir)
     modules = [load_run(directory)[1].module for directory in runs]
-    expected = ["localization.center", "cluster", "voice", "apps"]
+    expected = ["localization.center", "cluster", "voice", "apps", "autonomy"]
     assert modules == (expected if profile == "android14" else expected[:1] + expected[2:])
+    zone_before = "Asia/Shanghai"
+    assert car.props["persist.sys.timezone"] == "Europe/Moscow"
     for directory in reversed(runs):
         assert main(["loc", "rollback", "--run", directory.name, "--yes"]) == 0, directory
     assert snapshot(car) == factory, "после отката всех прогонов машина как с завода"
+    assert car.props["persist.sys.timezone"] == zone_before, "часовой пояс вернулся"
     assert_session_closed(car)

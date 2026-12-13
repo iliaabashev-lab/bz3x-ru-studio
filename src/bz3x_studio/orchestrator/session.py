@@ -161,14 +161,16 @@ def write_session(
     """
     report = SessionReport([])
     ledger = lease_path.with_name(SESSION_LEDGER)
-    clean_tmp(shell)
-    abandon_sessions(shell, ledger, notify)
     hold = PowerHold(shell, lease_path, notify)
-    warning = hold.acquire()
-    if warning:
-        notify(warning)
-        report.warnings.append(warning)
+    # Подготовка внутри try: если связь пропала на уборке или удержании экрана, finally
+    # всё равно вернёт экран (аренда уже на диске) и закроет сессии установки.
     try:
+        clean_tmp(shell)
+        abandon_sessions(shell, ledger, notify)
+        warning = hold.acquire()
+        if warning:
+            notify(warning)
+            report.warnings.append(warning)
         yield report
     finally:
         try:

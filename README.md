@@ -31,6 +31,10 @@ AAOS 14. На настоящей машине программа ещё не з�
 | Модули 2–4 | `modules/` | Приборка (сценарии A и B), голос, установка приложений сессией `pm install-*` |
 | Кнопка 3 | `cli_visit.py`, `orchestrator/visit.py`, `orchestrator/report.py` | Визит целиком: модули по очереди, пауза и продолжение, перезагрузка и проверка, отчёт с ИТОГ |
 | Сессия записи | `orchestrator/session.py`, `orchestrator/watchdog.py` | Удержание экрана, уборка временной папки и сессий установки, сторож процессов и питания |
+| Приёмка | `orchestrator/invariants.py` | Пять проверок после перезагрузки (язык, водитель, наложения, автономность, лаунчер и слот) с автооткатом |
+| Слой автономности | `modules/autonomy.py`, `localization/audit.py` | Сервер времени, часовой пояс, фон приложений; аудит русификации и ветки прошивки S273 |
+| Диагностика ELS27 | `src/bz3x_studio/obd/`, `cli_obd.py` | ELM327/STN через pyserial, ISO-TP, UDS с ожиданием `7F xx 78`, коды ошибок по-русски, напряжение бортсети, импорт журналов |
+| Автопилот | `cli_autopilot.py` | Визит одной кнопкой: ELS27 → служебный режим USB → тест кабеля → сверка VIN → кнопка 3 → коды после визита |
 | Цифровой двойник | `src/bz3x_studio/twin/` | AAOS 14 в эмуляторе: экран и приборка, водитель не id 10, без root, SELinux enforcing, 10 искусственных сбоев |
 
 JSON Schema контрактов для Android-части лежат в `schemas/`. Тест в CI падает,
@@ -77,7 +81,17 @@ bz3x-studio twin sdk-install | doctor | render | up | provision | parity | fault
 bz3x-studio setup --bundle <папка>                 кнопка 1
 bz3x-studio car check [--ask-address]              кнопка 2, только чтение
 bz3x-studio run [--dry-run] [--only center,cluster,voice,apps] [--no-reboot]
+          [--obd-port auto|COMx] [--voltage-offset В] [--timezone Europe/Moscow]
                                                    кнопка 3
+bz3x-studio autopilot [--dry-run] [--adb-address IP:5039] [--clear-dtc]
+          [--hard-reset] [--wait 120] [--obd-port] [--voltage-offset]
+                                                   АВТОПИЛОТ-ELS27: визит через ELS27
+bz3x-studio obd check [--port COMx] [--voltage-offset В]
+                                                   ELS27: кабель, напряжение, VIN, коды
+bz3x-studio obd service --procedure prepare_usb_service|ecu_hard_reset [--apply --yes]
+                                                   процедура UDS, без --apply сухой прогон
+bz3x-studio obd import-log <журнал COM>            профиль диагностики из журнала
+bz3x-studio firmware check | usb [--archive <zip>] кнопка 0: флешка прошивки
 bz3x-studio apps add <apk или папка> [--assistant] [--background] | list
 bz3x-studio runtime seal | verify                  печать кода и проверка папки
 bz3x-studio loc plan --profile <паспорт.json>      план модуля 1, только чтение

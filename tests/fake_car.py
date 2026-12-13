@@ -19,6 +19,7 @@ lose_link_at (связь пропадает перед N-й командой), c
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -31,6 +32,7 @@ from bz3x_studio.apps.apk import ApkError, read_apk_data
 from bz3x_studio.apps.catalog import ASSISTANT_PACKAGE
 from bz3x_studio.twin.runner import CommandResult
 from tests.conftest import FINGERPRINT, NOW
+from tests.font_kit import tiny_font
 
 GIB = 1024**3
 LOCALE_KEY = "system_locales"
@@ -70,6 +72,7 @@ PM_COMMANDS = (
 )
 CMD_SERVICES = (
     "activity",
+    "alarm",
     "appops",
     "audio",
     "car_service",
@@ -236,6 +239,22 @@ class FakeCar:
     launcher: str = "com.android.car.carlauncher/.CarLauncher"
     activities: dict[int, list[str]] = field(default_factory=dict)
     fonts: tuple[str, ...] = ("Roboto-Regular.ttf", "NotoSansCJK-Regular.ttc", "DroidSans.ttf")
+    # Содержимое файлов шрифтов: по умолчанию Roboto с полной кириллицей.
+    font_files: dict[str, bytes] = field(
+        default_factory=lambda: {"Roboto-Regular.ttf": tiny_font()}
+    )
+    # Наложения RRO: имя -> включено (cmd overlay list / enable / disable / dump state).
+    overlays: dict[str, bool] = field(
+        default_factory=lambda: {"com.android.systemui.auto_generated_rro_vendor__": True}
+    )
+    # Печатает ли cmd overlay dump поле state отдельно (иначе программа читает list).
+    overlay_dump_state: bool = True
+    # Есть ли у shell `cmd alarm set-timezone` (право SET_TIME_ZONE).
+    timezone_command: bool = True
+    # Клавиатуры водителя (ime list -s).
+    imes: tuple[str, ...] = ("com.android.inputmethod.latin/.LatinIME",)
+    # Приложение ассистента версии 9 с приёмником ConfigReceiver; False: версия 8.
+    config_receiver: bool = True
     focus_owners: tuple[str, ...] = ()
     recording: tuple[str, ...] = ()
     files: dict[str, bytes] = field(default_factory=dict)
@@ -258,6 +277,8 @@ class FakeCar:
     link_lost: bool = False
     # Имена локальных файлов, которые портятся при передаче.
     corrupt_push: set[str] = field(default_factory=set)
+    # Обратная дорога кабеля портит файлы (тест кабеля автопилота: push → pull → SHA-256).
+    corrupt_pull: bool = False
     # Префикс -> событие в машине перед первой такой командой (сон, перезагрузка,
     # падение процесса). Срабатывает один раз; за одну команду не больше одного.
     hooks: list[tuple[str, Callable[[FakeCar], None]]] = field(default_factory=list)
@@ -491,6 +512,23 @@ class FakeCar:
         self.files[remote] = data
         return CommandResult(argv, 0, f"{local}: 1 file pushed, 0 skipped.\n", "")
 
+    def pull(self, remote: str, local: Path, timeout_s: float = 60.0) -> CommandResult:
+        argv = ("pull", remote, local.name)
+        lost = self._link(argv)
+        if lost is not None:
+            return lost
+        self.log.append(argv)
+        data = self.files.get(remote)
+        if data is None:
+            return CommandResult(
+                argv, 1, "", f"adb: error: failed to stat remote object '{remote}': No such file\n"
+            )
+        if self.corrupt_pull and data:
+            data = bytes([data[0] ^ 0x01]) + data[1:]
+        target = local / remote.rsplit("/", 1)[-1] if local.is_dir() else local
+        target.write_bytes(data)
+        return CommandResult(argv, 0, f"{remote}: 1 file pulled, 0 skipped.\n", "")
+
     def _link(self, argv: tuple[str, ...]) -> CommandResult | None:
         joined = " ".join(argv)
         for index, (prefix, event) in enumerate(self.hooks):
@@ -560,6 +598,12 @@ class FakeCar:
             "mkdir": lambda a: self._ok(a),
             "rm": self._rm,
             "cat": self._cat,
+            "stat": self._stat,
+            "base64": self._base64,
+            "mv": self._mv,
+            "cp": self._cp,
+            "sync": lambda a: self._ok(a),
+            "ime": self._ime,
         }
         handler = handlers.get(head)
         if handler is None:
@@ -584,6 +628,7 @@ class FakeCar:
             "ro.build.ab_update": "false",
             "ro.product.cpu.abilist": "arm64-v8a,armeabi-v7a,armeabi",
             "sys.boot_completed": "1",
+            "persist.sys.timezone": "Asia/Shanghai",
         }
         props.update(self.props)
         return props
@@ -638,6 +683,8 @@ class FakeCar:
         return f"/data/app/~~x/{package.name}-y/{name}"
 
     def _cat(self, argv: tuple[str, ...]) -> CommandResult:
+        if argv[1] == "/proc/sys/kernel/random/boot_id":
+            return self._ok(argv, self.boot_id() + "\n")
         locked = re.match(r"/storage/emulated/(\d+)/Android/data/", argv[1])
         if self.app_data_locked and locked and locked.group(1) != "0":
             return self._err(argv, f"cat: {argv[1]}: Permission denied", 1)
@@ -648,7 +695,64 @@ class FakeCar:
 
     def _pidof(self, argv: tuple[str, ...]) -> CommandResult:
         pid = self.processes.get(argv[1])
+        if pid is None:
+            pids = [self._app_pid(argv[1], user) for user in self._app_running(argv[1])]
+            if not pids:
+                return CommandResult(argv, 1, "", "")
+            return self._ok(argv, " ".join(map(str, pids)) + "\n")
         return self._ok(argv, f"{pid}\n") if pid else CommandResult(argv, 1, "", "")
+
+    def _app_running(self, package: str) -> list[int]:
+        """Пользователи, у которых процесс приложения жив: установлено и не остановлено."""
+        item = self.packages.get(package)
+        if item is None or item.system:
+            return []
+        return [user for user, state in item.items() if state.installed and not state.stopped]
+
+    def _app_pid(self, package: str, user: int) -> int:
+        return 20_000 + (self.packages[package].uid % 1000) * 10 + user + self.boots * 1000
+
+    def _file_or_font(self, path: str) -> bytes | None:
+        name = path.rsplit("/", 1)[-1]
+        if path.startswith("/system/fonts/") and name in self.font_files:
+            return self.font_files[name]
+        return self.files.get(path)
+
+    def _stat(self, argv: tuple[str, ...]) -> CommandResult:
+        data = self._file_or_font(argv[-1])
+        if data is None:
+            return self._err(argv, f"stat: {argv[-1]}: No such file or directory", 1)
+        return self._ok(argv, f"{len(data)}\n")
+
+    def _base64(self, argv: tuple[str, ...]) -> CommandResult:
+        data = self._file_or_font(argv[-1])
+        if data is None:
+            return self._err(argv, f"base64: {argv[-1]}: No such file or directory", 1)
+        encoded = base64.b64encode(data).decode()
+        lines = [encoded[index : index + 76] for index in range(0, len(encoded), 76)]
+        return self._ok(argv, "\n".join(lines) + "\n")
+
+    def _mv(self, argv: tuple[str, ...]) -> CommandResult:
+        source, target = [arg for arg in argv[1:] if not arg.startswith("-")]
+        if source not in self.files:
+            return self._err(argv, f"mv: {source}: No such file or directory", 1)
+        self.files[target] = self.files.pop(source)
+        return self._ok(argv)
+
+    def _cp(self, argv: tuple[str, ...]) -> CommandResult:
+        source, target = [arg for arg in argv[1:] if not arg.startswith("-")]
+        if source not in self.files:
+            return self._err(argv, f"cp: {source}: No such file or directory", 1)
+        self.files[target] = self.files[source]
+        return self._ok(argv)
+
+    def _ime(self, argv: tuple[str, ...]) -> CommandResult:
+        if argv[1] != "list":
+            return self._err(argv, f"Unknown command: {argv[1]}")
+        return self._ok(argv, "".join(f"{item}\n" for item in self.imes))
+
+    def boot_id(self) -> str:
+        return f"{self.boots:08x}-0000-4000-8000-{self.serial.encode().hex()[:12]:0>12}"
 
     def _svc(self, argv: tuple[str, ...]) -> CommandResult:
         if argv[1:3] != ("power", "stayon"):
@@ -950,6 +1054,18 @@ class FakeCar:
             state = self._state(package, user)
             head = f"Broadcasting: Intent {{ flg=0x20 cmp={component} }}\n"
             if (
+                component == f"{ASSISTANT_PACKAGE}/.ConfigReceiver"
+                and self.config_receiver
+                and state is not None
+                and state.installed
+                and "--es" in rest
+            ):
+                token = rest[rest.index("--es") + 2].encode()
+                state.token_sha = sha256(token)
+                state.stopped = False
+                answer = json.dumps({"ok": True, "sha": state.token_sha})
+                return self._ok(argv, head + f'Broadcast completed: result=-1, data="{answer}"\n')
+            if (
                 component != f"{ASSISTANT_PACKAGE}/.StatusReceiver"
                 or state is None
                 or not state.installed
@@ -1031,12 +1147,19 @@ class FakeCar:
             return self._err(argv, f"cmd: Can't find service: {service}", 20)
         rest = argv[2:]
         if service == "overlay":
+            return self._overlay(argv, list(rest))
+        if service == "alarm":
             if rest[0] == "help":
-                extra = "  fabricate --target PACKAGE ...\n" if self.sdk >= 31 else ""
+                extra = "  set-timezone TZ\n    Set the system timezone to TZ.\n"
                 return self._ok(
-                    argv, "Overlay manager (overlay) commands:\n  list\n  enable\n" + extra
+                    argv,
+                    "Alarm manager service (alarm) commands:\n  set-time TIME\n"
+                    + (extra if self.timezone_command else ""),
                 )
-            return self._ok(argv, "android\n[x] com.android.systemui.auto_generated_rro_vendor__\n")
+            if rest[0] == "set-timezone" and self.timezone_command:
+                self.props["persist.sys.timezone"] = rest[1]
+                return self._ok(argv)
+            return self._err(argv, f"Unknown command: {rest[0]}", 255)
         if service == "deviceidle":
             if len(rest) == 1:
                 lines = [
@@ -1134,6 +1257,37 @@ class FakeCar:
 
     # --- dumpsys -------------------------------------------------------------------------
 
+    def _overlay(self, argv: tuple[str, ...], rest: list[str]) -> CommandResult:
+        if rest[0] == "help":
+            extra = "  fabricate --target PACKAGE ...\n" if self.sdk >= 31 else ""
+            return self._ok(
+                argv, "Overlay manager (overlay) commands:\n  list\n  enable\n  dump\n" + extra
+            )
+        _user, args = self._user_arg(rest[1:], self.current_user)
+        verb = rest[0]
+        if verb == "list":
+            lines = ["android"] + [
+                f"{'[x]' if enabled else '[ ]'} {name}" for name, enabled in self.overlays.items()
+            ]
+            return self._ok(argv, "\n".join(lines) + "\n")
+        if verb in {"enable", "disable"}:
+            name = args[-1]
+            if name not in self.overlays:
+                return self._err(argv, f"Error: Unable to update target package for {name}", 1)
+            self.overlays[name] = verb == "enable"
+            return self._ok(argv)
+        if verb == "dump":
+            name = args[-1]
+            if not self.overlay_dump_state:
+                return self._ok(argv, "OverlayManagerService dump\n")
+            if name not in self.overlays:
+                return self._ok(argv, "")
+            state = "STATE_ENABLED" if self.overlays[name] else "STATE_DISABLED"
+            return self._ok(argv, f"{state}\n")
+        if verb == "fabricate":
+            return self._err(argv, "Error: must be root to fabricate overlays through the shell", 1)
+        return self._err(argv, f"Unknown command: {verb}", 255)
+
     def _dumpsys(self, argv: tuple[str, ...]) -> CommandResult:
         service = argv[1]
         if service == "package":
@@ -1162,6 +1316,8 @@ class FakeCar:
                 for p in self.recording
             ]
             return self._ok(argv, "\n".join(lines) + "\n")
+        if service == "activity" and len(argv) > 2 and argv[2] == "processes":
+            return self._ok(argv, self._processes_dump(argv[3] if len(argv) > 3 else ""))
         if service == "activity":
             lines = []
             for display, components in sorted(self.activities.items()):
@@ -1172,6 +1328,17 @@ class FakeCar:
                 ]
             return self._ok(argv, "\n".join(lines) + "\n")
         return self._ok(argv, f"Can't find service: {service}\n")
+
+    def _processes_dump(self, package: str) -> str:
+        lines = ["ACTIVITY MANAGER RUNNING PROCESSES (dumpsys activity processes)"]
+        for name in [package] if package else sorted(self.packages):
+            if name not in self.packages:
+                continue
+            uid = self.packages[name].uid
+            for user in self._app_running(name):
+                record = f"{self._app_pid(name, user)}:{name}/u{user}a{uid % 100_000 - 10_000}"
+                lines.append(f"  *APP* UID {uid} ProcessRecord{{1a2b {record}}}")
+        return "\n".join(lines) + "\n"
 
     def _dumpsys_package(self, argv: tuple[str, ...], name: str) -> CommandResult:
         if name == "com.android.shell":
@@ -1298,12 +1465,18 @@ def _is_write(command: tuple[str, ...]) -> bool:
         return command[1] in _WRITE_PM
     if head == "settings":
         return "put" in command or "delete" in command
-    if head in {"svc", "mkdir", "rm", "push", "reboot"}:
+    if head in {"svc", "mkdir", "rm", "push", "reboot", "mv", "cp"}:
         return True
     if head == "appops":
         return command[1] in {"set", "write-settings"}
     if head == "am":
+        if command[1] == "broadcast":
+            return any(part.endswith("/.ConfigReceiver") for part in command)
         return command[1] in {"start", "force-stop"}
+    if head == "cmd" and len(command) > 2 and command[1] == "overlay":
+        return command[2] in {"enable", "disable", "fabricate"}
+    if head == "cmd" and len(command) > 2 and command[1] == "alarm":
+        return command[2] == "set-timezone"
     if head == "cmd" and len(command) > 3 and command[1] == "deviceidle":
         return True
     return head == "cmd" and command[1] == "notification"
