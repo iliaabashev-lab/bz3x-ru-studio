@@ -95,19 +95,22 @@ def test_one_button_android11_with_reboot_check(
     assert visit_statuses(bundle) == ["completed"], "пустое нажатие не открывает визит"
 
 
-def test_android14_cluster_bridge_and_voice(
+def test_android14_cluster_untouched_and_voice(
     bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    car = FakeCar.android14(vin=VIN_A)
+    """Приборка-дисплей Android: Той ставится, на приборку не выводится ничего."""
+    car = FakeCar.android14(vin=VIN_A, private_display_launch=True)
     attach(monkeypatch, car)
     code = main(["run", "--yes", "--answers", answers(tmp_path), "--only", "cluster,voice"])
     assert code == 0
     report = last_report(bundle)
     assert "сценарий A" in report
-    assert "запустить ru.bz3x.assistant/.cluster.ClusterActivity на дисплее 2" in report
-    assert "пропущен" in report, "закрытый дисплей приборки: запуск пропущен, не сбой"
-    listeners = car.settings[("secure", DRIVER, "enabled_notification_listeners")]
-    assert ASSISTANT in listeners
+    assert "спидометр" in report
+    assert "ClusterActivity" not in report
+    assert car.packages[ASSISTANT][DRIVER].installed
+    assert not any("ClusterActivity" in name for name in car.activities.get(2, []))
+    listeners = car.settings.get(("secure", DRIVER, "enabled_notification_listeners")) or ""
+    assert "NavListener" not in listeners
     assert car.locale(DRIVER) != "ru-RU,en-US", "--only: модуль 1 не запускался"
 
 
@@ -168,6 +171,32 @@ def test_persistence_failure_is_reported(
     assert "Визит в реестре: закрыт: откачен" in report
     assert visit_statuses(bundle) == ["rolled_back"]
     assert not car.packages[HIDDEN][DRIVER].hidden, "откат вернул скрытое приложение"
+
+
+def test_failed_acceptance_rolls_back_and_reboots_again(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Приёмка не прошла: откат и вторая перезагрузка, магнитола снова как до визита."""
+    car = FakeCar.android11()
+    attach(monkeypatch, car)
+    factory = car.locale(DRIVER)
+    original = car.reboot
+
+    def first_reboot_loses_locale() -> object:
+        result = original()
+        if car.boots == 1:
+            car.settings[("system", DRIVER, "system_locales")] = "zh-CN"
+        return result
+
+    monkeypatch.setattr(car, "reboot", first_reboot_loses_locale)
+    assert main(["run", "--yes", "--answers", answers(tmp_path), "--only", "center"]) == 2
+    report = last_report(bundle)
+    assert "Автооткат:" in report
+    assert car.boots == 2, "после автоотката магнитола перезагружена ещё раз"
+    assert "После автоотката магнитола перезагружена ещё раз" in report
+    assert car.locale(DRIVER) == factory
+    assert not car.packages[HIDDEN][DRIVER].hidden
+    assert visit_statuses(bundle) == ["rolled_back"]
 
 
 def test_apps_command_lists_catalog(

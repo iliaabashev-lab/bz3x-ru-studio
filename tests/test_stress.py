@@ -80,8 +80,9 @@ def assert_complete(car: FakeCar, profile: str) -> None:
     navi = {name for name, on in car.packages[NAVI][DRIVER].granted.items() if on}
     assert navi == {FINE, COARSE, MIC} | ({NOTIFY} if car.sdk >= 33 else set())
     if profile == "android14":
-        listeners = car.settings[("secure", DRIVER, "enabled_notification_listeners")]
-        assert ASSISTANT in listeners
+        listeners = car.settings.get(("secure", DRIVER, "enabled_notification_listeners")) or ""
+        assert "NavListener" not in listeners, "на приборку программа ничего не выводит"
+        assert not any("ClusterActivity" in name for name in car.activities.get(2, []))
     assert_session_closed(car)
 
 
@@ -119,8 +120,8 @@ CUTS = [
     ("android11", "reboot"),
     ("android14", "settings --user 10 put system system_locales"),
     ("android14", "pm install-create"),
-    ("android14", "cmd notification allow_listener"),
-    ("android14", "am start -W --user 10 --display 2"),
+    ("android14", "pm grant --user 10 ru.bz3x.assistant"),
+    ("android14", "reboot"),
     ("android14", "appops set --user 10 ru.bz3x.assistant"),
     ("android14", "pm grant --user 10 ru.yandex.yandexnavi android.permission.POST_NOTIFICATIONS"),
     ("android14", "cmd deviceidle whitelist +ru.yandex.yandexnavi"),
@@ -277,7 +278,7 @@ def test_idempotent_second_press(
     report = finish(bundle, tmp_path, car, profile)
     assert set(car.writes()) <= SESSION_WRITES
     assert car.boots == 1
-    assert report.count("менять нечего") == (5 if profile == "android14" else 4)
+    assert report.count("менять нечего") == 4, "приборка только смотрит: шагов у неё нет"
     assert car.writes() == [], "нажатие без изменений не пишет в машину ничего"
 
 
@@ -510,8 +511,9 @@ def test_full_rollback_returns_factory_state(
     (vehicle_dir,) = (bundle / "vehicles").iterdir()
     runs = list_runs(vehicle_dir)
     modules = [load_run(directory)[1].module for directory in runs]
-    expected = ["localization.center", "cluster", "voice", "apps", "autonomy"]
-    assert modules == (expected if profile == "android14" else expected[:1] + expected[2:])
+    assert modules == ["localization.center", "voice", "apps", "autonomy"], (
+        "приборке нечего записать"
+    )
     zone_before = "Asia/Shanghai"
     assert car.props["persist.sys.timezone"] == "Europe/Moscow"
     for directory in reversed(runs):

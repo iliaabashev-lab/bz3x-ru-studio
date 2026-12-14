@@ -266,7 +266,7 @@ def plan_module(
     assistant = catalog.assistant
     if module == "cluster":
         state = read_cluster_state(device, profile, assistant)
-        return plan_cluster(profile, state, assistant, can_hash=can_hash, planned=planned)
+        return plan_cluster(profile, state)
     if module == "voice":
         voice = read_voice_state(device, profile, assistant)
         return plan_voice(
@@ -954,12 +954,18 @@ def _reboot_and_verify(
             timeout_s=timeout_s,
         )
 
+    def judged(results: list[InvariantResult]) -> str:
+        verdict = _judge(context, ctx, results, directories)
+        if verdict == "rolled_back":
+            _reboot_after_rollback(context, driver)
+        return verdict
+
     if not wrote and locale_problem(ctx, directories) is None:
         # В этот раз ничего не записано, язык уже применён: перезагрузка не нужна,
         # приёмка проходит на месте одним проходом.
         report.reboot = "не нужна: в этот раз ничего не записано, язык уже применён."
         report.persistence_title = "Проверка записанного раньше"
-        return _judge(context, ctx, accept(0.0), directories)
+        return judged(accept(0.0))
     later = "Язык экрана сменится после перезапуска магнитолы."
     if args.no_reboot:
         report.reboot = f"не выполнялась (--no-reboot). {later}"
@@ -1004,7 +1010,53 @@ def _reboot_and_verify(
         return "open"
     report.reboot = "выполнена, магнитола загрузилась, на экране водитель."
     base._print(f"Приёмка: 5 проверок, до {INVARIANTS_TIMEOUT_S:.0f} с ...")
-    return _judge(context, ctx, accept(INVARIANTS_TIMEOUT_S), directories)
+    return judged(accept(INVARIANTS_TIMEOUT_S))
+
+
+def _reboot_after_rollback(context: _Context, driver: int) -> None:
+    """Автооткат после неудачной приёмки: ещё одна перезагрузка возвращает прежний язык.
+
+    Без неё откаченные настройки ждали бы следующего перезапуска магнитолы, а машина
+    со сном (STR) может не перезапускать её неделями.
+    """
+    args, device, report = context.args, context.device, context.report
+    later = "Прежний язык и настройки вернутся после перезапуска магнитолы."
+    if args.no_reboot or not isinstance(device, Rebootable):
+        report.warnings.append(f"Записанное откачено, перезагрузка не выполнялась. {later}")
+        return
+    if not base._confirm(UNDO_REBOOT_QUESTION, assume_yes=args.yes):
+        report.warnings.append(f"Записанное откачено, от перезагрузки оператор отказался. {later}")
+        return
+
+    def bring_driver() -> str | None:
+        try:
+            ensure_driver_profile(device, preferred=driver, sleep=base.SLEEP, notify=base._print)
+        except DeviceLost:
+            raise
+        except (DriverProfileError, ActionError) as exc:
+            return str(exc)
+        return None
+
+    base._print("Перезагружаю магнитолу ещё раз: откаченное вступит в силу ...")
+    hooks = context.hooks
+    problem = wait_until_booted(
+        device,
+        device,
+        driver_user_id=driver,
+        sleep=base.SLEEP,
+        notify=base._print,
+        bring_driver=bring_driver,
+        restore_link=None if hooks is None else lambda: hooks.restore_link(context),
+    )
+    if problem is not None:
+        report.warnings.append(
+            f"Записанное откачено, но после второй перезагрузки: {problem}. Если экран магнитолы "
+            "не ожил за 5 минут, выключите машину, закройте её на минуту и включите снова."
+        )
+        return
+    report.reboot = (
+        report.reboot or "выполнена."
+    ) + " После автоотката магнитола перезагружена ещё раз и загрузилась."
 
 
 def _judge(

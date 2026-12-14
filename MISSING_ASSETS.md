@@ -86,7 +86,7 @@ APK с другим ключом подписи поверх уже стояще
 
 Внутри: отклик на имя «Той» (sherpa-onnx 1.13.8, потоковая модель Vosk small
 ru), распознавание фразы GigaAM v3, голос Piper ruslan, служба кнопок машины
-CarUi ([docs/CARUI.md](docs/CARUI.md)), мост приборки. Модели скачивает
+CarUi ([docs/CARUI.md](docs/CARUI.md)). Модели скачивает
 `android/fetch.sh` во время сборки, адреса и SHA-256 печатаются в журнал сборки.
 
 Ключ облака (ответы на вопросы, поиск в интернете) лежит в
@@ -103,9 +103,9 @@ CarUi ([docs/CARUI.md](docs/CARUI.md)), мост приборки. Модели 
   подписка на включение экрана и состояние питания CarPowerManager: после сна
   события загрузки нет;
 - экран запуска `ru.bz3x.assistant/.MainActivity`;
-- для моста приборки: служба уведомлений `ru.bz3x.assistant/.cluster.NavListener`
-  и экран `ru.bz3x.assistant/.cluster.ClusterActivity`, который сам находит
-  дисплей приборки через `CarOccupantZoneManager`.
+- компоненты моста приборки (`.cluster.NavListener`, `.cluster.ClusterActivity`)
+  в APK есть, но программа их не включает: на приборку она ничего не выводит
+  (SPEC_DECISIONS, решение 42).
 
 Ещё не сделано: пак записей дикторского голоса (`voicepack/<фраза>/*.wav` в
 папке приложения). Пока его нет, Той говорит голосом Piper ruslan.

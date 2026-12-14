@@ -1,18 +1,13 @@
-"""Модуль 2: приборка.
+"""Модуль 2: приборка. Только смотрит, в приборку ничего не пишет.
 
-Номер дисплея приборки берётся из паспорта (dumpsys display и зоны
-CarOccupantZoneService) и перед записью сверяется с машиной заново.
+На приборке спидометр, передача, READY и контрольные лампы. Окно поверх них
+закрыло бы их водителю, поэтому программа не открывает на дисплее приборки
+ничего (SPEC_DECISIONS, решение 42). Язык на приборке-дисплее Android меняет
+модуль 1: конфигурация Android общая для всех дисплеев. Приборку в QNX
+(сценарий B) меняет только прошивка.
 
-Сценарий A (приборка — дисплей Android). Язык на ней меняет модуль 1:
-конфигурация Android общая для всех дисплеев. Мост подсказок навигатора даёт
-приложение ассистента: служба уведомлений `.cluster.NavListener` получает доступ к
-уведомлениям водителя, экран `.cluster.ClusterActivity` один раз запускается на
-дисплее приборки. Дальше приложение после каждой загрузки само находит дисплей
-через CarOccupantZoneManager. Запуск на закрытом (FLAG_PRIVATE) дисплее система
-может не разрешить shell: тогда шаг пропускается и это видно в отчёте.
-
-Сценарий B (приборку рисует QNX) и неопределённый: запись запрещена, модуль
-пишет в отчёт интерфейсы, связанные с машиной и приборкой, которые видны из Android.
+Модуль пишет в отчёт дисплеи, зоны CarOccupantZoneService и службы Android,
+связанные с машиной и приборкой.
 """
 
 from __future__ import annotations
@@ -22,22 +17,13 @@ from dataclasses import dataclass
 
 from bz3x_studio.apps.catalog import CatalogApp
 from bz3x_studio.car.parsers import DisplayDetail, parse_display_details, parse_occupant_displays
-from bz3x_studio.contracts.rollback_manifest import (
-    AppForceStop,
-    AppLaunch,
-    NotificationListenerSet,
-    expand_component,
-)
 from bz3x_studio.contracts.vehicle_profile import ClusterScenario, DisplayRole, VehicleProfile
 from bz3x_studio.modules import MODULE_TITLES, ModulePlan
 from bz3x_studio.modules.packages import (
     InstalledApp,
-    install_plan,
     read_free_bytes,
     read_installed,
     read_quiet,
-    space_problem,
-    with_canary,
 )
 from bz3x_studio.orchestrator.actions import (
     DeviceShell,
@@ -45,7 +31,6 @@ from bz3x_studio.orchestrator.actions import (
     read_listeners,
     run_checked,
 )
-from bz3x_studio.orchestrator.plan import PlannedStep
 
 MODULE = "cluster"
 TITLE = MODULE_TITLES[MODULE]
@@ -133,129 +118,33 @@ def qnx_report(state: ClusterState) -> list[str]:
     return lines
 
 
-def plan_cluster(
-    profile: VehicleProfile,
-    state: ClusterState,
-    app: CatalogApp | None,
-    *,
-    can_hash: bool,
-    planned: frozenset[str] = frozenset(),
-) -> ModulePlan:
+def plan_cluster(profile: VehicleProfile, state: ClusterState) -> ModulePlan:
+    """Приборка: только отчёт. Шагов записи нет ни в одном сценарии."""
+    notes = qnx_report(state)
     scenario = profile.displays.scenario
     if scenario is ClusterScenario.B_QNX_ISOLATED:
-        return ModulePlan(
-            MODULE,
-            TITLE,
-            notes=tuple(qnx_report(state)),
-            skipped=(
-                "приборку рисует QNX: из Android в неё писать нечем, язык приборки задаёт "
-                "прошивка QNX (сценарий B)"
-            ),
+        why = (
+            "приборку рисует QNX: из Android в неё писать нечем, язык приборки задаёт "
+            "прошивка QNX (сценарий B)"
         )
-    if scenario is ClusterScenario.UNKNOWN:
-        return ModulePlan(
-            MODULE,
-            TITLE,
-            notes=tuple(qnx_report(state)),
-            skipped="домен приборки не определён по паспорту: запись в приборку запрещена",
-        )
-    cluster = _cluster_display(profile)
-    if cluster is None:
-        return ModulePlan(MODULE, TITLE, problems=("в паспорте сценарий A без дисплея приборки",))
-    info = next(d for d in profile.displays.android_displays if d.display_id == cluster)
-    notes = [
-        f"Приборка: дисплей Android {cluster} ({info.width_px}×{info.height_px}). "
-        "Язык на ней меняет модуль 1: конфигурация Android общая для всех дисплеев."
-    ]
-    live = {display.display_id for display in state.displays}
-    problems: list[str] = []
-    if cluster not in live:
-        problems.append(
-            f"дисплея приборки {cluster} из паспорта сейчас нет в dumpsys display: "
-            "снимите паспорт заново"
-        )
-    elif state.zones and state.zones.get(cluster) != CLUSTER_ZONE:
-        problems.append(
-            f"дисплей {cluster} в зонах CarOccupantZoneService сейчас "
-            f"{state.zones.get(cluster, 'не указан')}, а не приборка: снимите паспорт заново"
-        )
-    if problems:
-        return ModulePlan(MODULE, TITLE, notes=tuple(notes), problems=tuple(problems))
-    if app is None:
-        return ModulePlan(
-            MODULE,
-            TITLE,
-            notes=tuple(notes),
-            skipped=(
-                "нет приложения ассистента ru.bz3x.assistant в оффлайн-репозитории "
-                "(MISSING_ASSETS.md, раздел 2): мост подсказок навигатора не ставится"
-            ),
-        )
-    if app.listener is None or app.cluster_activity is None:
-        return ModulePlan(
-            MODULE,
-            TITLE,
-            notes=tuple(notes),
-            skipped="в APK ассистента нет компонентов моста приборки (.cluster.NavListener, "
-            ".cluster.ClusterActivity)",
-        )
-    driver = profile.users.driver_user_id
-    current = state.assistant or InstalledApp(known=False)
-    install = install_plan(
-        app,
-        current,
-        profile,
-        module=MODULE,
-        prefix="cluster-assistant",
-        can_hash=can_hash,
-        planned=planned,
-    )
-    if install.refused is not None:
-        return ModulePlan(
-            MODULE, TITLE, notes=tuple(notes), skipped=f"ассистент не ставится: {install.refused}"
-        )
-    notes += install.notes
-    space = space_problem(state.free_bytes, install.payload_bytes)
-    if space is not None:
-        return ModulePlan(MODULE, TITLE, notes=tuple(notes), problems=(space,))
-    steps: list[PlannedStep] = list(install.steps)
-    if expand_component(app.listener) in state.listeners:
-        notes.append("Доступ к уведомлениям у моста приборки уже есть.")
+    elif scenario is ClusterScenario.UNKNOWN:
+        why = "домен приборки не определён по паспорту: в приборку программа не пишет"
     else:
-        steps.append(
-            PlannedStep(
-                step_id="cluster-listener",
-                module=MODULE,
-                action=NotificationListenerSet(
-                    component=app.listener, user_id=driver, allowed=True
-                ),
-                compensation=NotificationListenerSet(
-                    component=app.listener, user_id=driver, allowed=False
-                ),
-                optional=True,
+        cluster = _cluster_display(profile)
+        if cluster is not None:
+            info = next(d for d in profile.displays.android_displays if d.display_id == cluster)
+            notes.insert(
+                0,
+                f"Приборка: дисплей Android {cluster} ({info.width_px}×{info.height_px}). "
+                "Язык на ней меняет модуль 1: конфигурация Android общая для всех дисплеев.",
             )
+        why = (
+            "на дисплей приборки программа ничего не выводит: там спидометр, передача и "
+            "контрольные лампы, закрывать их нельзя"
         )
     if state.on_cluster:
-        notes.append("Экран моста уже открыт на приборке.")
-    elif not install.steps:
-        # Запуск из shell только сразу после установки: приложение ещё «остановлено», и
-        # откат (force-stop) возвращает ровно исходное состояние. У работающего
-        # ассистента откат запуска остановил бы и голос; экран на приборке он
-        # открывает сам (PLAN.md, решение 20).
         notes.append(
-            "Экран моста на приборке открывает само приложение ассистента: оно уже "
-            "установлено, запуск из shell не нужен."
+            "На приборке открыт экран Той от прошлой версии программы: после перезагрузки "
+            "магнитолы он закроется."
         )
-    else:
-        steps.append(
-            PlannedStep(
-                step_id="cluster-launch",
-                module=MODULE,
-                action=AppLaunch(
-                    component=app.cluster_activity, user_id=driver, display_id=cluster
-                ),
-                compensation=AppForceStop(package=app.package, user_id=driver),
-                optional=True,
-            )
-        )
-    return ModulePlan(MODULE, TITLE, steps=with_canary(steps), notes=tuple(notes))
+    return ModulePlan(MODULE, TITLE, notes=tuple(notes), skipped=why)

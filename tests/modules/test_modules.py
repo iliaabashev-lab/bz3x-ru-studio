@@ -7,10 +7,8 @@ from pathlib import Path
 from bz3x_studio.apps.catalog import AppCatalog, add_app, asset_resolver, load_catalog
 from bz3x_studio.contracts.common import sha256_hex
 from bz3x_studio.contracts.rollback_manifest import (
-    AppLaunch,
     FactoryOriginalRef,
     InstallPackage,
-    NotificationListenerSet,
     PermissionGrant,
 )
 from bz3x_studio.contracts.vehicle_profile import VehicleProfile
@@ -99,7 +97,7 @@ def test_cluster_on_qnx_only_reports_interfaces(tmp_path: Path) -> None:
     _repo, catalog = repo_with(tmp_path, (assistant_apk(), True))
     profile = profile_of(car)
     state = read_cluster_state(car, profile, catalog.assistant)
-    plan = plan_cluster(profile, state, catalog.assistant, can_hash=True)
+    plan = plan_cluster(profile, state)
     assert plan.steps == ()
     assert plan.skipped is not None
     assert "QNX" in plan.skipped
@@ -110,70 +108,24 @@ def test_cluster_on_qnx_only_reports_interfaces(tmp_path: Path) -> None:
     assert car.writes() == []
 
 
-def test_cluster_bridge_on_android_display(tmp_path: Path) -> None:
-    car = FakeCar.android14()
-    repo, catalog = repo_with(tmp_path, (assistant_apk(), True))
-    profile = profile_of(car)
-    app = catalog.assistant
-    plan = plan_cluster(profile, read_cluster_state(car, profile, app), app, can_hash=True)
-    assert kinds(plan) == ["install_package", "notification_listener", "app_launch"]
-    assert plan.steps[0].canary
-    launch = plan.steps[2].action
-    assert isinstance(launch, AppLaunch)
-    assert launch.display_id == 2, "номер дисплея приборки из паспорта, не 0"
-    result = run(car, plan, profile, repo, tmp_path)
-    assert result.outcome == "applied"
-    assert [seq for seq, _detail in result.skipped] == [3], "закрытый дисплей: шаг пропущен"
-    assert car.packages[ASSISTANT][DRIVER].installed
-    assert not car.packages[ASSISTANT][0].installed, "только водителю"
-    listeners = car.settings[("secure", DRIVER, "enabled_notification_listeners")]
-    assert listeners == f"{ASSISTANT}/{ASSISTANT}.cluster.NavListener"
-
-    again = plan_cluster(profile, read_cluster_state(car, profile, app), app, can_hash=True)
-    assert again.steps == (), "ассистент уже стоит: запуск из shell не планируется"
-    assert any("открывает само приложение ассистента" in note for note in again.notes)
-
-
-def test_cluster_launch_where_system_allows_it(tmp_path: Path) -> None:
+def test_cluster_writes_nothing_even_on_android_display(tmp_path: Path) -> None:
+    """Приборка: спидометр и лампы ничем не закрываются, даже где система пустила бы."""
     car = FakeCar.android14(private_display_launch=True)
-    profile = profile_of(car)
-    repo, catalog = repo_with(tmp_path, (assistant_apk(), True))
-    app = catalog.assistant
-    assert app is not None
-    plan = plan_cluster(profile, read_cluster_state(car, profile, app), app, can_hash=True)
-    result = run(car, plan, profile, repo, tmp_path)
-    assert result.outcome == "applied"
-    assert not result.skipped
-    assert f"{ASSISTANT}/.cluster.ClusterActivity" in car.activities[2]
-    last = plan_cluster(profile, read_cluster_state(car, profile, app), app, can_hash=True)
-    assert last.steps == ()
-
-
-def test_cluster_refuses_stale_passport_and_missing_assistant(tmp_path: Path) -> None:
-    car = FakeCar.android14()
-    profile = profile_of(car)
     _repo, catalog = repo_with(tmp_path, (assistant_apk(), True))
+    profile = profile_of(car)
+    app = catalog.assistant
+    plan = plan_cluster(profile, read_cluster_state(car, profile, app))
+    assert plan.steps == ()
+    assert not plan.problems
+    assert plan.skipped is not None
+    assert "спидометр" in plan.skipped
+    assert plan.notes[0].startswith("Приборка: дисплей Android 2")
     car.zones = {0: 1, 2: 5}
-    stale = plan_cluster(
-        profile,
-        read_cluster_state(car, profile, catalog.assistant),
-        catalog.assistant,
-        can_hash=True,
-    )
-    assert stale.problems
-    assert "AUXILIARY" in stale.problems[0]
-    car.zones = {0: 1, 2: 2}
-    none = plan_cluster(profile, read_cluster_state(car, profile, None), None, can_hash=True)
-    assert none.skipped is not None
-    assert "MISSING_ASSETS" in none.skipped
-    no_hash = plan_cluster(
-        profile,
-        read_cluster_state(car, profile, catalog.assistant),
-        catalog.assistant,
-        can_hash=False,
-    )
-    assert no_hash.skipped is not None
-    assert "sha256sum" in no_hash.skipped
+    stale = plan_cluster(profile, read_cluster_state(car, profile, None))
+    assert stale.steps == ()
+    assert not stale.problems, "в приборку не пишем: старый паспорт записи не мешает"
+    assert car.writes() == []
+    assert not any("ClusterActivity" in name for name in car.activities.get(2, []))
 
 
 # --- модуль 3, голос --------------------------------------------------------------------
@@ -405,15 +357,3 @@ def test_space_reserve_blocks_module(tmp_path: Path) -> None:
     assert space_problem(10 * GIB, 1 * GIB) is None
     assert space_problem(None, 1) is not None
     assert space_problem(None, 0) is None
-
-
-def test_listener_step_targets_driver(tmp_path: Path) -> None:
-    car = FakeCar.android14()
-    repo, catalog = repo_with(tmp_path, (assistant_apk(), True))
-    profile = profile_of(car)
-    app = catalog.assistant
-    plan = plan_cluster(profile, read_cluster_state(car, profile, app), app, can_hash=True)
-    listener = plan.steps[1].action
-    assert isinstance(listener, NotificationListenerSet)
-    assert listener.user_id == profile.users.driver_user_id == DRIVER
-    assert repo.is_dir()
