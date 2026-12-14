@@ -176,31 +176,37 @@ jobs:
           D dumpsys activity services "$PKG" > "$OUT/toy-services.txt" || true
           check "служба голоса запущена" 'grep -q "VoiceService" "$OUT/toy-services.txt"'
           # Клавиатура на экране: поиск в Настройках, его поле ввода получает фокус.
-          # Пока мягкая проверка: предупреждение, а не падение прогона.
-          kb_on_screen() {
-            D am start --user "$U" -W -a android.settings.SETTINGS > /dev/null || return 1
-            sleep 4
-            D uiautomator dump /data/local/tmp/ui.xml > /dev/null 2>&1 || { sleep 3; D uiautomator dump /data/local/tmp/ui.xml > /dev/null 2>&1; } || return 1
-            D cat /data/local/tmp/ui.xml > "$OUT/settings-ui.xml" || return 1
-            python3 - "$OUT/settings-ui.xml" > "$OUT/search-tap.txt" <<'PY' || return 1
-          import re, sys, xml.etree.ElementTree as ET
-          root = ET.parse(sys.argv[1]).getroot()
-          for node in root.iter("node"):
-              words = " ".join(node.get(k, "") for k in ("resource-id", "content-desc", "text")).lower()
-              if "search" in words or "поиск" in words:
-                  x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
-                  print((x1 + x2) // 2, (y1 + y2) // 2)
-                  break
-          else:
-              sys.exit(1)
-          PY
-            D input tap $(cat "$OUT/search-tap.txt") || return 1
-            sleep 4
+          # Пока мягкая проверка: предупреждение, а не падение прогона. Каждый этап
+          # пишет в журнал, что увидел.
+          ui_tap() {
+            D uiautomator dump /data/local/tmp/ui.xml > /dev/null 2>&1 \
+              || { sleep 3; D uiautomator dump /data/local/tmp/ui.xml > /dev/null 2>&1; } \
+              || { echo "  клавиатура: uiautomator не снял экран"; return 1; }
+            D cat /data/local/tmp/ui.xml > "$OUT/ui-$2.xml"
+            xy=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ui_find.py" "$OUT/ui-$2.xml" "$1" 2>&1) \
+              || { echo "  клавиатура: $xy"; return 1; }
+            echo "  клавиатура: нажимаю /$1/ в точке $xy"
+            D input tap $xy
+          }
+          ime_shown() {
             D dumpsys input_method > "$OUT/ime-shown.txt"
-            timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p > "$OUT/keyboard-on-screen.png" || true
+            grep -E "mInputShown|mCurMethodId|mCurFocusedWindowClient|mServedView=" "$OUT/ime-shown.txt" \
+              | head -6 | sed 's/^ */  клавиатура: /'
             grep -q "mInputShown=true" "$OUT/ime-shown.txt" && grep -q "mCurMethodId=$KB_IME" "$OUT/ime-shown.txt"
           }
+          kb_on_screen() {
+            D am start --user "$U" -W -a android.settings.SETTINGS > /dev/null \
+              || { echo "  клавиатура: Настройки не открылись"; return 1; }
+            sleep 4
+            ui_tap "search|поиск" settings || return 1
+            sleep 4
+            ime_shown && return 0
+            ui_tap "EditText" search || return 1
+            sleep 4
+            ime_shown
+          }
           if kb_on_screen; then
+            timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p > "$OUT/keyboard-on-screen.png" || true
             echo "ДА  HeliBoard открывается на экране (поле поиска в Настройках)"
           else
             echo "::warning::HeliBoard на экране не подтверждена (поиск в Настройках): см. ime-shown.txt и settings-ui.xml"
