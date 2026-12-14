@@ -198,7 +198,21 @@ jobs:
           U="$DRIVER"
           check "Тои у водителя нет" '! D pm list packages --user "$U" "$PKG" | grep -qx "package:$PKG"'
           check "языки как до визита" '[ "$(D settings --user "$U" get system system_locales)" = "$(cat "$OUT/locales-before.txt")" ]'
-          check "спецвозможности как до визита" '[ "$(D settings --user "$U" get secure enabled_accessibility_services)" = "$(cat "$OUT/a11y-before.txt")" ]'
+          # Android сам вписывает свои службы (CarSafety, Rotary) в настройку нового водителя,
+          # иногда уже после снимка «до визита» (прогон 13: до визита null). Программа
+          # возвращает значение, которое было перед её записью, поэтому проверка такая:
+          # службы Тои нет, а всё, что стояло до визита, на месте.
+          a11y_ok() {
+            a=$(D settings --user "$U" get secure enabled_accessibility_services)
+            b=$(cat "$OUT/a11y-before.txt")
+            echo "    до визита: $b; после отката: $a"
+            case ":$a:" in *":$PKG/"*) return 1 ;; esac
+            if [ "$b" = "null" ] || [ -z "$b" ]; then return 0; fi
+            for s in $(printf '%s' "$b" | tr ':' ' '); do
+              printf '%s\n' "$a" | tr ':' '\n' | grep -qxF "$s" || return 1
+            done
+          }
+          check "спецвозможности: службы Тои нет, прежние на месте" a11y_ok
           timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" logcat -d -b crash > "$OUT/crash-final.txt" 2>&1 || true
           exit $fail
 
