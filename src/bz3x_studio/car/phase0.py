@@ -386,7 +386,7 @@ def _stderr(probes: dict[str, Probe], name: str) -> str:
 
 
 _CAPABILITY_LABELS = (
-    ("can_write_settings", "запись настроек (язык, приборка)"),
+    ("can_write_settings", "запись настроек (язык и разрешения)"),
     ("can_hide", "скрытие приложений (pm hide)"),
     ("can_disable_user", "отключение приложений для водителя (pm disable-user)"),
     ("can_install", "установка APK по сессии (pm install-create)"),
