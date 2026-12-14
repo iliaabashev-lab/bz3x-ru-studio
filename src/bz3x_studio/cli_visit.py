@@ -72,6 +72,7 @@ from bz3x_studio.orchestrator.actions import (
     ActionContext,
     ActionError,
     Device,
+    DeviceLost,
     describe_action,
 )
 from bz3x_studio.orchestrator.invariants import (
@@ -435,12 +436,15 @@ def _bring_driver(context: _Context) -> str | None:
             sleep=base.SLEEP,
             notify=base._print,
         )
-    except DriverProfileError as exc:
+    except DeviceLost:
+        raise
+    except (DriverProfileError, ActionError) as exc:
         saved = save_diagnostics(context.device, context.directory)
-        context.report.retry = (
-            "Выведите на экран ГУ постоянный профиль водителя (если у него пароль, его вводит "
-            "владелец) или запустите с ключом --driver-user N."
-        )
+        if getattr(exc, "fixable", True):
+            context.report.retry = (
+                "Выведите на экран ГУ постоянный профиль водителя (если у него пароль, его "
+                "вводит владелец) и нажмите Enter."
+            )
         return f"{exc} Сырой вывод о пользователях магнитолы: {saved}."
     context.report.preflight.extend(result.lines)
     return None
@@ -833,7 +837,9 @@ def _reboot_and_verify(
     def bring_driver() -> str | None:
         try:
             ensure_driver_profile(device, preferred=driver, sleep=base.SLEEP, notify=base._print)
-        except DriverProfileError as exc:
+        except DeviceLost:
+            raise
+        except (DriverProfileError, ActionError) as exc:
             saved = save_diagnostics(device, context.directory)
             return f"{exc} Сырой вывод: {saved}."
         return None

@@ -111,6 +111,19 @@ def _adb_visible(args: argparse.Namespace, bound: str | None, vin: str) -> bool:
 
 
 ADB_VISIBLE: Callable[[argparse.Namespace, str | None, str], bool] = _adb_visible
+
+
+def _adb_states(args: argparse.Namespace) -> dict[str, str]:
+    """Серийник → состояние adb (device, unauthorized, offline) для всех USB-устройств."""
+    link = CarLink(base._bundle_adb(), port=args.adb_port, notify=lambda _text: None)
+    link.start()
+    try:
+        return {item.serial: item.state for item in link.devices() if not item.is_emulator}
+    finally:
+        link.stop()
+
+
+ADB_STATES: Callable[[argparse.Namespace], dict[str, str]] = _adb_states
 PROMPT: Callable[[str], str] = input
 
 
@@ -261,6 +274,8 @@ class AutopilotHooks:
     bound_serial: str | None
     lines: list[str] = field(default_factory=list)
     report: VisitReport | None = None
+    # Отказ ГУ в служебной процедуре (NRC 0x33/35/36/37): больше её в этом запуске не слать.
+    refused: str | None = None
     _base_warnings: list[str] | None = None
 
     def reset(self) -> None:
@@ -315,16 +330,43 @@ class AutopilotHooks:
         return None
 
     def restore_link(self, context: cli_visit._Context) -> str | None:
-        if self.usb_procedure is None:
-            return "отладку USB включал не автопилот, включить её снова через ELS27 нечем"
+        problem = self.reenable_usb(context.serial)
+        if problem is None:
+            self.lines.append("После перезагрузки USB-отладка включена снова через ELS27.")
+        return problem
+
+    def reenable_usb(self, serial: str | None) -> str | None:
+        """adb ГУ пропал: снова включить служебный режим USB через ELS27; текст: неудача.
+
+        Режим USB от процедуры не постоянный: его закрывает перезагрузка ГУ, в том числе
+        когда процедуру отправило прошлое нажатие кнопки. Процедура не шлётся, если ГУ уже
+        видно (ждёт «Разрешить» или уже подключено), если adb идёт по Wi-Fi и если ГУ
+        в этом запуске уже отказало в доступе: повтор только продлил бы блокировку ЭБУ.
+        """
+        if self.args.adb_address:
+            return "adb идёт по Wi-Fi (--adb-address): служебный режим USB его не вернёт"
+        if self.refused is not None:
+            return f"ГУ уже отказало в служебной процедуре: {self.refused}"
+        if serial is not None:
+            state = ADB_STATES(self.args).get(serial)
+            if state == "device":
+                return None
+            if state == "unauthorized":
+                return (
+                    "ГУ видно по USB, но отладка не разрешена: на экране ГУ отметьте «Всегда "
+                    "разрешать» и нажмите «Разрешить»"
+                )
+        try:
+            voltage = remeasure_voltage(self.session)
+        except ObdError as exc:
+            return f"ATRV не прочитан, служебная процедура не отправлена: {exc}"
+        if not voltage.write_allowed:
+            return voltage.text()
         procedure = run_procedure(
-            self.session,
-            "prepare_usb_service",
-            dry_run=False,
-            sleep=base.SLEEP,
-            notify=base._print,
+            self.session, "prepare_usb_service", dry_run=False, sleep=base.SLEEP, notify=base._print
         )
-        self.lines.append(f"После перезагрузки USB-отладка включена снова: {procedure.message}.")
+        if procedure.outcome == "refused":
+            self.refused = procedure.message
         return None if procedure.outcome == "ok" else procedure.message
 
     def after_visit(self, context: cli_visit._Context) -> None:
@@ -507,9 +549,15 @@ def _visit_until_done(args: argparse.Namespace, vehicle: Vehicle, hooks: Autopil
         try:
             code = cli_visit.run_visit(args, vehicle, hooks)
         except CarConnectError as exc:
-            if again(args, str(exc), adb_advice(str(exc))):
-                continue
-            raise
+            if not again(args, str(exc), adb_advice(str(exc))):
+                raise
+            # Пока оператор ставил драйвер или менял кабель, ГУ могло закрыть служебный
+            # режим USB: без новой процедуры повтор ждал бы adb впустую.
+            if not args.adb_address and not ADB_VISIBLE(args, hooks.bound_serial, hooks.vin):
+                problem = hooks.reenable_usb(hooks.bound_serial)
+                if problem is not None:
+                    base._print(f"USB-отладка через ELS27 не включена снова: {problem}")
+            continue
         report = hooks.report
         if code != 2 or report is None or report.retry is None:
             return code

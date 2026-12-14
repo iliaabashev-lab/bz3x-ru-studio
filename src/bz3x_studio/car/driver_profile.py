@@ -55,7 +55,15 @@ _NO_CREDENTIAL = {"-1", "none"}
 
 
 class DriverProfileError(Exception):
-    """Профиль водителя на экран не вывести: запись остановлена до связи с модулями."""
+    """Профиль водителя на экран не вывести: запись остановлена до связи с модулями.
+
+    fixable=False: у машины это не исправить (нужен другой ключ --driver-user), повтор
+    по Enter дал бы ту же ошибку.
+    """
+
+    def __init__(self, message: str, *, fixable: bool = True) -> None:
+        super().__init__(message)
+        self.fixable = fixable
 
 
 DIAGNOSTICS_DIR = "driver-profile"
@@ -165,7 +173,8 @@ def _choose(users: list[ParsedUser], preferred: int | None, *, headless: bool) -
             known = ", ".join(f"{u.user_id} «{u.name}»" for u in candidates) or "нет"
             raise DriverProfileError(
                 f"Профиль {preferred} не постоянный профиль водителя или его нет "
-                f"(постоянные: {known})."
+                f"(постоянные: {known}). Запустите заново с верным ключом --driver-user.",
+                fixable=False,
             )
         return chosen
     ready = [user for user in candidates if _flags(user) & FLAG_INITIALIZED] or candidates
@@ -180,7 +189,9 @@ def _choose(users: list[ParsedUser], preferred: int | None, *, headless: bool) -
             return admins[0]
         names = ", ".join(f"{u.user_id} «{u.name}»" for u in ready)
         raise DriverProfileError(
-            f"Постоянных профилей несколько ({names}): укажите нужный ключом --driver-user."
+            f"Постоянных профилей несколько ({names}): запустите заново с ключом "
+            "--driver-user и номером профиля водителя.",
+            fixable=False,
         )
     return ready[0]
 
@@ -217,6 +228,16 @@ def _switch_back(
         notify(f"Вернуть профиль {previous} не удалось: {exc}")
 
 
+def _unlocked(shell: DeviceShell, user_id: int) -> DriverProfile:
+    """Профиль уже на экране; на экране блокировки (пароль после перезагрузки) — стоп."""
+    if "RUNNING_LOCKED" in _state(shell, user_id):
+        raise DriverProfileError(
+            f"Профиль водителя ({user_id}) на экране блокировки: хранилище Android закрыто до "
+            "ввода пароля. Пусть владелец введёт пароль на экране, затем нажмите Enter."
+        )
+    return DriverProfile(user_id)
+
+
 def ensure_driver_profile(
     shell: DeviceShell,
     *,
@@ -232,13 +253,13 @@ def ensure_driver_profile(
     """
     current = _current(shell)
     if preferred is not None and current == preferred:
-        return DriverProfile(current)
+        return _unlocked(shell, current)
     users = parse_user_list(run_checked(shell, "pm", "list", "users"))
     headless = run_checked(shell, "getprop", HEADLESS_PROP).strip() == "true"
     by_id = {user.user_id: user for user in users}
     on_screen = by_id.get(current)
     if preferred is None and on_screen is not None and is_persistent(on_screen, headless=headless):
-        return DriverProfile(current)
+        return _unlocked(shell, current)
     target = _choose(users, preferred, headless=headless)
     if target.user_id == current:
         return DriverProfile(current)
@@ -295,7 +316,12 @@ def ensure_driver_profile(
         )
     for _attempt in range(int(STABLE_S // POLL_S)):
         sleep(POLL_S)
-        now = _current(shell)
+        try:
+            now = _current(shell)
+        except DeviceLost:
+            raise
+        except ActionError:
+            continue  # служба ответила не числом: следующий опрос
         if now != target.user_id:
             raise DriverProfileError(
                 f"Магнитола вернула на экран пользователя {now} через несколько секунд после "

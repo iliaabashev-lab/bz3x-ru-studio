@@ -87,6 +87,7 @@ from bz3x_studio.orchestrator.actions import (
     ActionContext,
     ActionError,
     Device,
+    DeviceLost,
     DeviceShell,
     describe_action,
     run_checked,
@@ -891,7 +892,11 @@ def _confirm(question: str, *, assume_yes: bool) -> bool:
 
 
 def _require_same_car(
-    shell: DeviceShell, profile: VehicleProfile, diagnostics: Path | None = None
+    shell: DeviceShell,
+    profile: VehicleProfile,
+    diagnostics: Path | None = None,
+    *,
+    switch: bool = True,
 ) -> None:
     problems = check_live_identity(
         shell,
@@ -903,19 +908,30 @@ def _require_same_car(
     )
     if problems:
         raise CliError("Машина не совпадает с паспортом. " + " ".join(problems))
-    _driver_on_screen(shell, profile.users.driver_user_id, diagnostics)
+    _driver_on_screen(shell, profile.users.driver_user_id, diagnostics, switch=switch)
 
 
-def _driver_on_screen(shell: DeviceShell, driver_user_id: int, diagnostics: Path | None) -> None:
-    """Машина та же: гость на экране переключается на водителя, иначе остановка до записи."""
+def _driver_on_screen(
+    shell: DeviceShell, driver_user_id: int, diagnostics: Path | None, *, switch: bool = True
+) -> None:
+    """Машина та же: гость на экране переключается на водителя, иначе остановка до записи.
+
+    switch=False (команды только чтения): ничего не переключать, а сказать, что будет.
+    """
     try:
-        ensure_driver_profile(shell, preferred=driver_user_id, sleep=SLEEP, notify=_print)
-    except DriverProfileError as exc:
+        result = ensure_driver_profile(
+            shell, preferred=driver_user_id, switch=switch, sleep=SLEEP, notify=_print
+        )
+    except DeviceLost:
+        raise
+    except (DriverProfileError, ActionError) as exc:
         text = str(exc)
         if diagnostics is not None:
             saved = save_diagnostics(shell, diagnostics)
             text += f" Сырой вывод о пользователях: {saved}."
         raise CliError(text) from exc
+    for line in result.lines:
+        _print(line)
 
 
 def _watchdog(shell: DeviceShell, driver_user_id: int) -> Watchdog:
@@ -957,7 +973,7 @@ def _print_center_plan(plan: CenterPlan) -> None:
 def _loc_plan(args: argparse.Namespace) -> int:
     profile = _load_profile(args.profile)
     with _car_device(args) as shell:
-        _require_same_car(shell, profile)
+        _require_same_car(shell, profile, switch=False)
         plan = plan_center(
             profile, read_center_state(shell, profile), level=LocalizationLevel(args.level)
         )

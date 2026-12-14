@@ -32,6 +32,7 @@ def plug(
     monkeypatch.setattr(
         cli_autopilot, "ADB_VISIBLE", lambda _args, _bound, _vin: adb_ready or fake.unit.usb_enabled
     )
+    monkeypatch.setattr(cli_autopilot, "ADB_STATES", lambda _args: {})
 
 
 def autopilot(tmp_path: Path, *extra: str) -> int:

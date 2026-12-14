@@ -468,3 +468,143 @@ def test_selinux_denial_in_autonomy_keeps_russian(
     assert "Слой автономности: записан, проверено шагов: 2, пропущено: 1" in report
     assert "1. язык ru-RU: в норме" in report
     assert visit_statuses(bundle) == ["completed"]
+
+
+# --- регрессии третьего аудита ------------------------------------------------------------
+
+
+def _usb_closed_by_reboot(monkeypatch: pytest.MonkeyPatch, car: FakeCar, fake: FakeELS27) -> None:
+    reboot, wait = car.reboot, car.wait_for_device
+
+    def reboot_closes_usb() -> CommandResult:
+        fake.unit.usb_enabled = False
+        return reboot()
+
+    def wait_needs_usb(timeout_s: float) -> CommandResult:
+        if not fake.unit.usb_enabled:
+            return CommandResult(("wait-for-device",), 1, "", "timeout")
+        return wait(timeout_s)
+
+    monkeypatch.setattr(car, "reboot", reboot_closes_usb)
+    monkeypatch.setattr(car, "wait_for_device", wait_needs_usb)
+
+
+def test_repeat_press_restores_usb_after_reboot(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ГУ уже видно после прошлого нажатия: процедуры нет, но перезагрузка закрыла режим USB."""
+    car = FakeCar.android14(vin=VIN_A)
+    attach(monkeypatch, car)
+    fake = FakeELS27(HeadUnit(vin=VIN_A))
+    fake.unit.usb_enabled = True
+    plug(monkeypatch, fake)
+    _usb_closed_by_reboot(monkeypatch, car, fake)
+    never_asked(monkeypatch)
+    assert autopilot(tmp_path, "--only", "center") == 0
+    assert fake.commands.count("3101AE65") == 1, "только после перезагрузки"
+    assert "После перезагрузки USB-отладка включена снова" in last_report(bundle)
+    assert visit_statuses(bundle) == ["completed"]
+
+
+class _Unauthorized(dict[str, str]):
+    def get(self, key: str, default: str | None = None) -> str:  # type: ignore[override]
+        return "unauthorized"
+
+
+def test_unauthorized_after_reboot_sends_no_procedure(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ГУ видно, но ждёт «Разрешить»: служебная процедура по CAN не нужна."""
+    car = FakeCar.android14(vin=VIN_A)
+    attach(monkeypatch, car)
+    fake = FakeELS27(HeadUnit(vin=VIN_A))
+    fake.unit.usb_enabled = True
+    plug(monkeypatch, fake)
+    monkeypatch.setattr(cli_autopilot, "ADB_STATES", lambda _args: _Unauthorized())
+    _usb_closed_by_reboot(monkeypatch, car, fake)
+    never_asked(monkeypatch)
+    autopilot(tmp_path, "--only", "center")
+    assert "3101AE65" not in fake.commands
+    assert "Разрешить" in last_report(bundle)
+
+
+def test_connect_retry_sends_usb_procedure_again(
+    bundle: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Пока оператор ставил драйвер, ГУ закрыло режим USB: после Enter процедура снова."""
+    car = FakeCar.android14(vin=VIN_A)
+    fake = FakeELS27(HeadUnit(vin=VIN_A))
+    plug(monkeypatch, fake)
+    driver = [False]
+
+    @contextlib.contextmanager
+    def session(_: argparse.Namespace, log: DebugLog | None) -> Iterator[tuple[Device, str]]:
+        if not driver[0] or not fake.unit.usb_enabled:
+            raise CarConnectError("Машина не подключилась за 120 с. Драйвер USB не установлен.")
+        yield car, "CAR1"
+
+    monkeypatch.setattr(cli, "_car_session", session)
+    monkeypatch.setattr(cli, "SLEEP", car.sleep)
+
+    def install_driver() -> None:
+        driver[0] = True
+        fake.unit.usb_enabled = False  # режим USB закрылся по таймеру ГУ
+
+    operator(monkeypatch, install_driver)
+    assert autopilot(tmp_path, "--only", "center") == 0
+    assert fake.commands.count("3101AE65") == 2
+    assert visit_statuses(bundle) == ["completed"]
+
+
+def test_loc_plan_on_guest_switches_nothing(
+    data_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Регрессия аудита: loc plan только читает и не уводит магнитолу с гостя."""
+    from tests.test_cli_loc import LOCALE, MEDIA, write_profile
+
+    monkeypatch.setenv(ENV_DATA_ROOT, str(data_home))
+    car = FakeCar()
+    car.settings[LOCALE] = "zh-CN"
+    car.install(MEDIA, 0, 11)
+    guest = car.add_guest()
+
+    @contextlib.contextmanager
+    def fake_device(_: argparse.Namespace) -> Iterator[Device]:
+        yield car
+
+    monkeypatch.setattr(cli, "_car_device", fake_device)
+    monkeypatch.setattr(cli, "SLEEP", car.sleep)
+    profile = write_profile(tmp_path / "p.json")
+    assert main(["loc", "plan", "--profile", profile]) == 0
+    assert car.current_user == guest
+    assert switches(car) == []
+    assert car.writes() == []
+    assert "переключит магнитолу" in capsys.readouterr().out
+
+
+def test_adb_failure_while_switching_saves_diagnostics(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Регрессия аудита: сбой adb при выводе водителя — остановка с диагностикой, не трассировка."""
+    from bz3x_studio import cli_visit
+    from bz3x_studio.orchestrator.actions import ActionError
+
+    car = FakeCar.android11()
+    car.add_guest()
+    attach(monkeypatch, car)
+
+    def broken(*_args: object, **_kwargs: object) -> object:
+        raise ActionError("pm list users: нет ответа")
+
+    monkeypatch.setattr(cli_visit, "ensure_driver_profile", broken)
+    assert main(["run", "--yes", "--answers", answers(tmp_path)]) == 2
+    report = last_report(bundle)
+    assert "pm list users: нет ответа" in report
+    assert "Сырой вывод о пользователях магнитолы" in report
+    assert car.writes() == []
