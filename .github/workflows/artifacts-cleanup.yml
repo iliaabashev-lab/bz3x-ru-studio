@@ -2,10 +2,15 @@ name: artifacts-cleanup
 
 # Освобождает место под артефакты Actions: удаляет копии APK, которые двойник
 # (twin-visit) выгружал себе до перехода на кэш, и печатает, что осталось.
-# Сборки Тоя по ветке и тегу (toy-apk) не трогает. Квоту GitHub пересчитывает
-# через 6–12 часов после удаления.
+# Сборки Тоя по ветке (toy-apk) удаляются только с галочкой toy_apk, сборки по
+# тегу toy-v* не удаляются никогда. Квоту GitHub пересчитывает через 6–12 часов.
 on:
   workflow_dispatch:
+    inputs:
+      toy_apk:
+        description: Удалить и сборки Тоя по ветке (toy-apk), кроме сборок по тегу toy-v*
+        type: boolean
+        default: false
 
 permissions:
   actions: write
@@ -16,17 +21,20 @@ jobs:
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
+      TOY_APK: ${{ inputs.toy_apk }}
     steps:
       - name: Удалить копии APK двойника
         run: |
           list() {
             gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
-              --jq '.artifacts[] | select(.expired | not) | [.id, .name, .size_in_bytes, .created_at] | @tsv'
+              --jq '.artifacts[] | select(.expired | not)
+                | [.id, .name, .size_in_bytes, .created_at, (.workflow_run.head_branch // "")] | @tsv'
           }
           list > all.tsv
-          awk -F '\t' '$2 == "toy-apk-twin"' all.tsv > twin.tsv
+          awk -F '\t' -v toy="$TOY_APK" '$2 == "toy-apk-twin" ||
+            (toy == "true" && $2 == "toy-apk" && $5 !~ /^toy-v/)' all.tsv > twin.tsv
           freed=0
-          while IFS=$'\t' read -r id name size created; do
+          while IFS=$'\t' read -r id name size created _branch; do
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
             echo "удалён $name №$id от $created: $((size / 1048576)) МБ"
             freed=$((freed + size))
