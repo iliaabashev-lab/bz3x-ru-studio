@@ -87,6 +87,9 @@ def cmd_drivers(args: argparse.Namespace) -> int:
             "ставить нечего."
         )
         return 0
+    if drivers.windows_on_arm():
+        base._print("СТОП: " + drivers.ARM_LAPTOP)
+        return 1
     if args.action == "status":
         states = _print_status(root)
         return 1 if any(state.needs_install for state in states) else 0

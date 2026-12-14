@@ -41,6 +41,12 @@ PNPUTIL_TIMEOUT_S = 180
 # Пакет без подписи WHQL: Windows спрашивает «Установить программное обеспечение …?»,
 # pnputil ждёт ответа оператора.
 PROMPT_TIMEOUT_S = 600
+IMAGE_FILE_MACHINE_ARM64 = 0xAA64
+ARM_LAPTOP = (
+    "Ноутбук на процессоре ARM (например, Snapdragon): драйверы адаптера ELS27 (FTDI) и "
+    "отладки USB магнитолы в папке переноса сделаны для процессоров Intel и AMD, в этой "
+    "Windows они не встанут. Возьмите к машине ноутбук с процессором Intel или AMD."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +133,43 @@ def check(root: Path, listing: frozenset[str] | None) -> list[DriverState]:
         staged = listing is not None and all(is_staged(inf, listing) for inf in package.infs)
         states.append(DriverState(package, missing, staged))
     return states
+
+
+def _native_machine() -> int | None:
+    """Процессор самой Windows (IsWow64Process2); None, если узнать нельзя.
+
+    Программа x64 на ноутбуке с ARM идёт в эмуляции и по platform.machine() видит AMD64.
+    """
+    try:
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.IsWow64Process2.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_ushort),
+            ctypes.POINTER(ctypes.c_ushort),
+        ]
+        process, native = ctypes.c_ushort(0), ctypes.c_ushort(0)
+        if kernel32.IsWow64Process2(
+            kernel32.GetCurrentProcess(), ctypes.byref(process), ctypes.byref(native)
+        ):
+            return native.value
+    except (AttributeError, OSError):
+        pass
+    return None
+
+
+NATIVE_MACHINE: Callable[[], int | None] = _native_machine
+
+
+def windows_on_arm() -> bool:
+    """Windows на процессоре ARM64: драйверы из папки переноса (amd64) в ней не встают."""
+    if sys.platform != "win32":
+        return False
+    machine = NATIVE_MACHINE()
+    if machine is not None:
+        return machine == IMAGE_FILE_MACHINE_ARM64
+    arch = os.environ.get("PROCESSOR_ARCHITEW6432") or os.environ.get("PROCESSOR_ARCHITECTURE", "")
+    return arch.upper() == "ARM64"
 
 
 def pending(root: Path) -> list[DriverState]:

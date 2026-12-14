@@ -249,3 +249,28 @@ def test_cli_drivers_outside_windows(
 def test_run_elevated_is_windows_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     assert drivers.run_elevated(["cmd"], tmp_path, 1) is None
+
+
+def test_arm_laptop_is_stopped_at_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ноутбук на ARM: ДРАЙВЕРЫ говорят об этом дома, автопилот не пытается ставить amd64."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(drivers, "NATIVE_MACHINE", lambda: drivers.IMAGE_FILE_MACHINE_ARM64)
+    assert drivers.windows_on_arm()
+    args = argparse.Namespace(action="install", dest=None, elevated=False, log=None)
+    assert cli_drivers.cmd_drivers(args) == 1
+    assert "Intel или AMD" in capsys.readouterr().out
+    called: list[Path] = []
+    monkeypatch.setattr(cli_autopilot, "DRIVERS_INSTALL", lambda bundle: called.append(bundle.root))
+    cli_autopilot.drivers_before_car(argparse.Namespace(non_interactive=False))
+    assert called == []
+    assert "ВНИМАНИЕ: Ноутбук на процессоре ARM" in capsys.readouterr().out
+    monkeypatch.setattr(drivers, "NATIVE_MACHINE", lambda: 0x8664)
+    assert not drivers.windows_on_arm()
+
+
+def test_native_machine_on_this_windows() -> None:
+    if sys.platform != "win32":
+        pytest.skip("только Windows")
+    assert drivers.NATIVE_MACHINE() in {0x8664, drivers.IMAGE_FILE_MACHINE_ARM64}

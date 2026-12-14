@@ -200,6 +200,9 @@ def adb_advice(problem: str) -> str:
 
 def drivers_before_car(args: argparse.Namespace) -> None:
     """Драйверы ELS27 и отладки USB из папки переноса, если Windows их ещё не знает."""
+    if windows_drivers.windows_on_arm():
+        base._print("ВНИМАНИЕ: " + windows_drivers.ARM_LAPTOP)
+        return
     bundle = find_bundle()
     todo = DRIVERS_PENDING(bundle.root)
     if not todo:
