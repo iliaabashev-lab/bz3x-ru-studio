@@ -523,7 +523,7 @@ def _visit(context: _Context) -> int:
     audit = run_audit(probes, profile, context.directory)
     report.sections.append(
         (
-            "Аудит локализации (только чтение)",
+            "Аудит локализации: как было до визита (только чтение)",
             [
                 *audit.findings,
                 f"Файлы: {audit.audit_path.name}, {audit.review_path.name} в папке Фазы 0.",
