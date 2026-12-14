@@ -16,12 +16,14 @@ GRANDCHILD = (
     "import subprocess, sys, time; "
     "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], "
     "stdout=sys.stdout, stderr=sys.stderr); "
-    "print('начал', flush=True); time.sleep(60)"
+    "print('started', flush=True); time.sleep(60)"
 )
 
 
 def test_output_and_code() -> None:
-    done = proc.run_bounded([sys.executable, "-c", "print('привет'); raise SystemExit(3)"], 30)
+    # -X utf8: в CI Windows без него дочерний Python пишет в трубу в cp1252.
+    code = "print('привет'); raise SystemExit(3)"
+    done = proc.run_bounded([sys.executable, "-X", "utf8", "-c", code], 30)
     assert done.returncode == 3
     assert done.stdout.strip() == "привет"
 
