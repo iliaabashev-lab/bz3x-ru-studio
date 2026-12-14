@@ -73,6 +73,13 @@ class VoiceService : Service(), Ear.Listener {
     override fun onCreate() {
         super.onCreate()
         startForeground(1, note(State.LOADING))
+        if (!Prefs.enabled) {
+            // Систему подняла службу заново или её позвали в обход start(), а водитель Тоя выключил.
+            Journal.w("toy", "выключен водителем: служба не запускается")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
         car = CarApi(this)
         brain = Brain(this)
         mouth = Mouth(this)
@@ -94,6 +101,7 @@ class VoiceService : Service(), Ear.Listener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!::ear.isInitialized) return START_NOT_STICKY
         when (intent?.action) {
             ACTION_TALK -> talk()
             ACTION_SAY -> intent.getStringExtra("text")?.let { t -> work.execute { speak(t); idle() } }
@@ -132,6 +140,21 @@ class VoiceService : Service(), Ear.Listener {
     private fun sleep(on: Boolean) {
         asleep = on
         if (on) { ear.off(); mouth.stop(); set(State.SLEEP) } else if (running) idle()
+    }
+
+    /**
+     * Водитель выключил Тоя: микрофон закрывается, кнопка поверх экрана и уведомление пропадают, служба
+     * останавливается и не стартует с машиной, пока Тоя не включат на его экране.
+     */
+    fun turnOff(why: String) {
+        Prefs.enabled = false
+        Prefs.learnUntil = 0
+        Journal.w("toy", "выключен: $why")
+        running = false
+        main.post {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     /** Настройка отклика на имя изменилась: в покое применить сразу. */
@@ -202,6 +225,12 @@ class VoiceService : Service(), Ear.Listener {
         var dialog = true
         when (val hit = Router.parse(text)) {
             is Router.Hit.Cancel -> { CarUi.self?.teachCancel(); speak("Хорошо."); dialog = false }
+            is Router.Hit.Off -> {
+                CarUi.self?.teachCancel()
+                speak("Выключаюсь. Включить меня снова можно на экране приложения Той.")
+                turnOff("голосом")
+                return
+            }
             is Router.Hit.Teach -> { speak(teach(hit.action)); dialog = false }
             is Router.Hit.TeachDone -> { speak(taught()); dialog = false }
             is Router.Hit.Say -> speak(hit.text)
@@ -393,6 +422,7 @@ class VoiceService : Service(), Ear.Listener {
         val lines = ArrayDeque<String>()
 
         fun start(ctx: Context) {
+            if (!Prefs.enabled) return
             ctx.startForegroundService(Intent(ctx, VoiceService::class.java))
         }
 

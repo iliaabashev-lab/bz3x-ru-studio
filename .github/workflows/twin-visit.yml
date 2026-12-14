@@ -235,6 +235,55 @@ jobs:
           [ -n "$log" ] || { echo "журнал Тои не забран"; exit 1; }
           echo "журнал Тои: $log"; tail -40 "$log"
 
+      - name: Выключатель Тои (переключатель на экране Той, перезагрузка)
+        run: |
+          D() { timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell "$@" | tr -d '\r'; }
+          fail=0
+          check() { if eval "$2"; then echo "ДА  $1"; else echo "НЕТ $1"; fail=1; fi; }
+          U="$DRIVER"
+          status() { D am broadcast --user "$U" -f 32 -n "$PKG/.StatusReceiver"; }
+          # Служба голоса держит микрофон, кнопку поверх экрана и уведомление: нет службы — нет и их.
+          voice() { D dumpsys activity services "$PKG" | grep -q "VoiceService"; }
+          # Водитель открывает экран Той и нажимает «Той включён», как пальцем.
+          press() {
+            D am start --user "$U" -W -n "$PKG/.MainActivity" > /dev/null || return 1
+            sleep 4
+            D uiautomator dump /data/local/tmp/ui.xml > /dev/null 2>&1 \
+              || { sleep 3; D uiautomator dump /data/local/tmp/ui.xml > /dev/null 2>&1; } \
+              || { echo "  uiautomator не снял экран Той"; return 1; }
+            D cat /data/local/tmp/ui.xml > "$OUT/ui-toy-$1.xml"
+            xy=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ui_find.py" "$OUT/ui-toy-$1.xml" "Switch.*Той включён") \
+              || { echo "  $xy"; return 1; }
+            echo "  нажимаю «Той включён» в точке $xy"
+            D input tap $xy
+            sleep 5
+          }
+          check "до выключения служба голоса работает" voice
+          check "переключатель нажат (выключить)" 'press off'
+          status | tee "$OUT/toy-status-off.txt"
+          check "Той сам говорит: выключен (on=0)" 'grep -q "on=0" "$OUT/toy-status-off.txt"'
+          check "служба голоса остановлена" '! voice'
+          # После перезагрузки выключенный Той не стартует сам.
+          "$ADB" -P "$ADB_PORT" -s "$SERIAL" reboot
+          timeout 300 "$ADB" -P "$ADB_PORT" -s "$SERIAL" wait-for-device
+          for i in $(seq 1 120); do [ "$(D getprop sys.boot_completed)" = 1 ] && break; sleep 2; done
+          for i in $(seq 1 45); do [ "$(D am get-current-user)" = "$U" ] && break; sleep 2; done
+          [ "$(D am get-current-user)" = "$U" ] || D am switch-user "$U"
+          for i in $(seq 1 60); do D dumpsys user | grep -A3 "UserInfo{$U:" | grep -q RUNNING_UNLOCKED && break; sleep 2; done
+          echo "водитель на экране: $(D am get-current-user); жду 60 с, не запустится ли Той сам"
+          sleep 60
+          check "после перезагрузки служба голоса не запущена" '! voice'
+          status | tee "$OUT/toy-status-boot.txt"
+          check "после перезагрузки Той выключен (on=0)" 'grep -q "on=0" "$OUT/toy-status-boot.txt"'
+          check "переключатель нажат (включить)" 'press on'
+          sleep 10
+          status | tee "$OUT/toy-status-on.txt"
+          check "Той сам говорит: включён (on=1)" 'grep -q "on=1" "$OUT/toy-status-on.txt"'
+          check "служба голоса снова работает" voice
+          timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" logcat -d -b crash > "$OUT/crash-switch.txt" 2>&1 || true
+          check "падений Тои нет (буфер crash)" '! grep -q "$PKG" "$OUT/crash-switch.txt"'
+          exit $fail
+
       - name: Кнопка ОТКАТ (все прогоны одним нажатием, перезагрузка)
         run: |
           uv run --no-sync bz3x-studio loc status | tee "$OUT/status.txt"

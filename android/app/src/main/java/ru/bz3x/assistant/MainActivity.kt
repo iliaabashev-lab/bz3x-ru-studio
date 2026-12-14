@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var checks: TextView
     private lateinit var log: TextView
     private lateinit var learn: Button
+    private lateinit var power: Switch
     private var cloud = "не проверено"
 
     private val bgColor = 0xFF0E1418.toInt()
@@ -87,6 +88,18 @@ class MainActivity : Activity() {
             setTextColor(this@MainActivity.text)
         })
         status = label(18f, acc).also { root.addView(it) }
+        power = Switch(this).apply {
+            this.text = "Той включён"
+            textSize = 19f
+            setTextColor(this@MainActivity.text)
+            isChecked = Prefs.enabled
+            minHeight = dp(64)
+            setOnCheckedChangeListener { _, v -> enable(v) }
+        }
+        root.addView(power)
+        root.addView(label(15f, mute).apply {
+            this.text = "Выключенный Той не слушает микрофон, его кнопка и уведомление пропадают, после включения машины он не запускается. Включить его снова можно этим же переключателем. Фраза «Той, выключись» тоже выключает."
+        })
         root.addView(label(15f, mute).apply { this.text = "Скажите «Той» и команду, как водителю. Кнопка в правом верхнем углу экрана тоже включает слух." })
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(16), 0, dp(8)) }
@@ -156,24 +169,49 @@ class MainActivity : Activity() {
 
     private fun learning() = System.currentTimeMillis() < Prefs.learnUntil
 
+    /** Переключатель «Той включён». */
+    private fun enable(on: Boolean) {
+        if (on == Prefs.enabled) return
+        if (on) {
+            Prefs.enabled = true
+            Journal.w("toy", "включён на экране")
+            VoiceService.start(this)
+        } else {
+            val service = VoiceService.self
+            if (service != null) service.turnOff("на экране") else {
+                Prefs.enabled = false
+                Prefs.learnUntil = 0
+                Journal.w("toy", "выключен на экране")
+            }
+            stopService(Intent(this, VoiceService::class.java))
+        }
+        tick(false)
+    }
+
     private fun restart() {
         stopService(Intent(this, VoiceService::class.java))
         ui.postDelayed({ VoiceService.start(this) }, 500)
     }
 
     private fun say(t: String) {
+        if (!Prefs.enabled) return
         startService(Intent(this, VoiceService::class.java).setAction(VoiceService.ACTION_SAY).putExtra("text", t))
     }
 
     private fun tick(loop: Boolean = true) {
         if (!::status.isInitialized) return
-        status.text = VoiceService.state.title + if (VoiceService.partial.isNotBlank() && VoiceService.state == VoiceService.State.LISTENING) ": " + VoiceService.partial else ""
+        // Той мог выключиться голосом, пока экран открыт: переключатель показывает то, что сохранено.
+        if (power.isChecked != Prefs.enabled) power.isChecked = Prefs.enabled
+        status.put(
+            if (!Prefs.enabled) "Выключен"
+            else VoiceService.state.title + if (VoiceService.partial.isNotBlank() && VoiceService.state == VoiceService.State.LISTENING) ": " + VoiceService.partial else ""
+        )
         fun mark(ok: Boolean, s: String) = (if (ok) "✓ " else "✗ ") + s
         val acs = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
         val nls = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
         val car = ComponentName(this, CarUi::class.java).flattenToString()
         val nav = ComponentName(this, ru.bz3x.assistant.cluster.NavListener::class.java).flattenToString()
-        checks.text = listOf(
+        checks.put(listOf(
             mark(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED, "микрофон"),
             mark(Settings.canDrawOverlays(this), "кнопка поверх экрана"),
             mark(acs.contains(car), "кнопки машины (спецвозможности)"),
@@ -182,13 +220,21 @@ class MainActivity : Activity() {
             mark(Prefs.token.isNotBlank(), "ключ облака"),
             "• " + cloud,
             "• " + VoiceService.info(),
-        ).joinToString("\n")
-        learn.text = if (learning()) "Обучение идёт, осталось ${(Prefs.learnUntil - System.currentTimeMillis()) / 60_000 + 1} мин. Остановить" else "Начать обучение на 15 минут"
-        log.text = synchronized(VoiceService.lines) { VoiceService.lines.toList().takeLast(12).joinToString("\n") }.ifBlank { "Пока тихо." }
+        ).joinToString("\n"))
+        learn.put(if (learning()) "Обучение идёт, осталось ${(Prefs.learnUntil - System.currentTimeMillis()) / 60_000 + 1} мин. Остановить" else "Начать обучение на 15 минут")
+        log.put(synchronized(VoiceService.lines) { VoiceService.lines.toList().takeLast(12).joinToString("\n") }.ifBlank { "Пока тихо." })
         if (loop) ui.postDelayed({ tick() }, 700)
     }
 
     // ---------- элементы ----------
+
+    /**
+     * Текст меняется, только если стал другим: экран обновляется каждые 0,7 с, и без этого каждая перерисовка шла
+     * в спецвозможности (uiautomator не мог снять экран, магнитола зря тратила процессор).
+     */
+    private fun TextView.put(s: CharSequence) {
+        if (this.text.toString() != s.toString()) this.text = s
+    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 

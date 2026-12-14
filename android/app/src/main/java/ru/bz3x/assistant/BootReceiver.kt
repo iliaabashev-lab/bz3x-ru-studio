@@ -21,6 +21,10 @@ class BootReceiver : BroadcastReceiver() {
             Log.i("Toy", "boot: $action до разблокировки водителя, жду BOOT_COMPLETED")
             return
         }
+        if (!Prefs.enabled) {
+            Journal.w("boot", "$action: Той выключен водителем, не запускаю")
+            return
+        }
         if (VoiceService.self != null && action != Intent.ACTION_MY_PACKAGE_REPLACED) {
             Journal.w("boot", "$action: служба уже работает")
             return

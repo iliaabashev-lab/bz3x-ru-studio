@@ -114,6 +114,12 @@ object Prefs {
     var work: String get() = s("work"); set(v) = put("work", v.trim())
     var navigator: String get() = s("navigator", "yandex"); set(v) = put("navigator", v)
     var wake: Boolean get() = sp.getBoolean("wake", true); set(v) = sp.edit().putBoolean("wake", v).apply()
+    /**
+     * Той включён. Водитель выключает его переключателем на экране Той или фразой «Той, выключись»: служба голоса
+     * останавливается и не стартует с машиной, пока его не включат на том же экране. Пишется сразу (commit):
+     * служба останавливается следом.
+     */
+    var enabled: Boolean get() = sp.getBoolean("enabled", true); set(v) { sp.edit().putBoolean("enabled", v).commit() }
     var speed: Float get() = sp.getFloat("speed", 1.0f); set(v) = sp.edit().putFloat("speed", v).apply()
     var mic: Int get() = sp.getInt("mic", 6); set(v) = sp.edit().putInt("mic", v).apply()
     var learnUntil: Long get() = sp.getLong("learn", 0); set(v) = sp.edit().putLong("learn", v).apply()
