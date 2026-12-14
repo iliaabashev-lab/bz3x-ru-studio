@@ -62,6 +62,7 @@ from bz3x_studio.orchestrator.actions import (
     TMP_DIR,
     ActionError,
     Device,
+    DeviceLost,
     push_checked,
     run_checked,
 )
@@ -147,6 +148,11 @@ ADVICE_ADAPTER = (
 ADVICE_READY = (
     "Включите READY: нога на тормозе, кнопка START, на приборке READY. Селектор в P, "
     "стояночный тормоз затянут, двери закрыты."
+)
+ADVICE_SLOW = (
+    "Подождите минуту: магнитола могла задуматься (обновляет приложения после включения). "
+    "Проверьте, что экран магнитолы работает и кабель USB к ней на месте, и нажмите Enter: "
+    "программа продолжит с того же места, записанное не пропадёт."
 )
 
 
@@ -586,15 +592,19 @@ def _visit_until_done(args: argparse.Namespace, vehicle: Vehicle, hooks: Autopil
         hooks.reset()
         try:
             code = cli_visit.run_visit(args, vehicle, hooks)
-        except CarConnectError as exc:
-            if not again(args, str(exc), adb_advice(str(exc))):
+        except (CarConnectError, DeviceLost) as exc:
+            if isinstance(exc, DeviceLost):
+                problem, advice = f"магнитола не ответила вовремя: {exc}", ADVICE_SLOW
+            else:
+                problem, advice = str(exc), adb_advice(str(exc))
+            if not again(args, problem, advice):
                 raise
             # Пока оператор ставил драйвер или менял кабель, ГУ могло закрыть служебный
             # режим USB: без новой процедуры повтор ждал бы adb впустую.
             if not args.adb_address and not ADB_VISIBLE(args, hooks.bound_serial, hooks.vin):
-                problem = hooks.reenable_usb(hooks.bound_serial)
-                if problem is not None:
-                    base._print(f"USB-отладка через ELS27 не включена снова: {problem}")
+                failed = hooks.reenable_usb(hooks.bound_serial)
+                if failed is not None:
+                    base._print(f"USB-отладка через ELS27 не включена снова: {failed}")
             continue
         report = hooks.report
         if code != 2 or report is None or report.retry is None:

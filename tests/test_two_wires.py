@@ -18,7 +18,7 @@ from bz3x_studio import cli, cli_autopilot, cli_obd
 from bz3x_studio.car.connect import CarConnectError
 from bz3x_studio.car.device import DebugLog
 from bz3x_studio.cli import main
-from bz3x_studio.orchestrator.actions import Device
+from bz3x_studio.orchestrator.actions import Device, DeviceLost
 from bz3x_studio.paths import ENV_DATA_ROOT
 from bz3x_studio.registry import VehicleRegistry
 from bz3x_studio.twin.runner import CommandResult
@@ -556,6 +556,39 @@ def test_connect_retry_sends_usb_procedure_again(
     operator(monkeypatch, install_driver)
     assert autopilot(tmp_path, "--only", "center") == 0
     assert fake.commands.count("3101AE65") == 2
+    assert visit_statuses(bundle) == ["completed"]
+
+
+def test_slow_head_unit_gets_enter_not_error(
+    bundle: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Магнитола не ответила за 60 с: СТОП и Enter, второй проход доводит визит до конца."""
+    car = FakeCar.android14(vin=VIN_A)
+    fake = FakeELS27(HeadUnit(vin=VIN_A))
+    plug(monkeypatch, fake)
+    slow = [True]
+
+    @contextlib.contextmanager
+    def session(_: argparse.Namespace, log: DebugLog | None) -> Iterator[tuple[Device, str]]:
+        if slow[0]:
+            raise DeviceLost("am get-current-user: машина не ответила за 60 с")
+        yield car, "CAR1"
+
+    monkeypatch.setattr(cli, "_car_session", session)
+    monkeypatch.setattr(cli, "SLEEP", car.sleep)
+
+    def wait_a_minute() -> None:
+        slow[0] = False
+
+    operator(monkeypatch, wait_a_minute)
+    assert autopilot(tmp_path, "--only", "center") == 0
+    out = capsys.readouterr().out
+    assert "СТОП: магнитола не ответила вовремя" in out
+    assert "продолжит с того же места" in out
+    assert "Ошибка:" not in out
     assert visit_statuses(bundle) == ["completed"]
 
 
