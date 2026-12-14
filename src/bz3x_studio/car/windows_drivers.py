@@ -226,7 +226,7 @@ def install(
 class _ShellExecuteInfo(ctypes.Structure):
     _fields_ = [  # раскладка SHELLEXECUTEINFOW из Windows SDK
         ("cbSize", ctypes.c_uint32),
-        ("fMask", ctypes.c_ulong),
+        ("fMask", ctypes.c_uint32),  # ULONG в Windows всегда 32 бита
         ("hwnd", ctypes.c_void_p),
         ("lpVerb", ctypes.c_wchar_p),
         ("lpFile", ctypes.c_wchar_p),
