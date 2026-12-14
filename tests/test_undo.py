@@ -42,12 +42,17 @@ def visited(
 
 
 def test_autopilot_undo_returns_car_to_state_before_visit(
-    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    bundle: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     car, _fake, before = visited(monkeypatch, tmp_path)
+    capsys.readouterr()
     reboots = car.log.count(("reboot",))
     assert autopilot(tmp_path, "--undo") == 0
     report = last_report(bundle)
+    assert "hide-packages" not in capsys.readouterr().out
     assert "Режим: откат всего, что программа записала в машину." in report
     assert "Что вернётся, новое первым:" in report
     assert "ИТОГ: машина возвращена в состояние до программы." in report

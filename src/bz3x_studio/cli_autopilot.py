@@ -216,7 +216,12 @@ def drivers_before_car(args: argparse.Namespace) -> None:
 
 
 def preflight(args: argparse.Namespace) -> list[str]:
-    """Предупреждения до работы: каталог (навигатор, музыка, клавиатура) и список скрытия."""
+    """Предупреждения до работы: каталог (навигатор, музыка, клавиатура) и список скрытия.
+
+    Кнопке ОТКАТ они не нужны: она не ставит и не скрывает, а возвращает записанное.
+    """
+    if getattr(args, "undo", False):
+        return []
     warnings: list[str] = []
     repo = cli_visit._repo(args)
     try:
