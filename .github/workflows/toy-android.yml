@@ -55,10 +55,27 @@ jobs:
           KEY_PASS: ${{ secrets.TOY_KEY_PASS }}
         run: |
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
-            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/toy.jks"
-            export TOY_KEYSTORE="$RUNNER_TEMP/toy.jks" TOY_KEYSTORE_PASS="$KEYSTORE_PASS"
-            export TOY_KEY_ALIAS="${KEY_ALIAS:-toy}" TOY_KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}"
-            echo "Подпись постоянным ключом из секретов репозитория."
+            # Пробелы и переводы строк при вставке в форму секрета не ломают ключ.
+            B64=$(printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]')
+            PASS=$(printf '%s' "$KEYSTORE_PASS" | tr -d '\r\n')
+            # О секретах в журнал идут только длины и признак начала «MII» (у base64 от PKCS12).
+            MII=$([ "${B64:0:3}" = MII ] && echo да || echo нет)
+            if ! printf '%s' "$B64" | base64 -d > "$RUNNER_TEMP/toy.jks" 2>/dev/null; then
+              echo "::error::TOY_KEYSTORE_B64 не base64 (длина ${#B64} знаков, начало MII: $MII): вставьте содержимое TOY_KEYSTORE_B64.txt целиком."
+              exit 1
+            fi
+            export TOY_KEYSTORE="$RUNNER_TEMP/toy.jks" TOY_KEYSTORE_PASS="$PASS"
+            export TOY_KEY_ALIAS="${KEY_ALIAS:-toy}" TOY_KEY_PASS="${KEY_PASS:-$PASS}"
+            # Ключ проверяется до Gradle: иначе сбой виден только как исключение упаковки APK.
+            if ! keytool -list -keystore "$TOY_KEYSTORE" -storetype PKCS12 -storepass "$PASS" -alias "$TOY_KEY_ALIAS" > "$RUNNER_TEMP/keytool.txt" 2>&1; then
+              SIZE=$(stat -c%s "$TOY_KEYSTORE"); HEAD=$(head -c 2 "$TOY_KEYSTORE" | od -An -tx1 | tr -d ' ')
+              echo "Хранилище: ${SIZE} байт, начало ${HEAD} (у PKCS12 30 82), TOY_KEYSTORE_B64 ${#B64} знаков, начало MII: $MII, пароль ${#PASS} знаков."
+              sed 's/^/keytool: /' "$RUNNER_TEMP/keytool.txt" | head -3
+              echo "::error::Постоянный ключ подписи не читается: в TOY_KEYSTORE_B64 должно быть содержимое TOY_KEYSTORE_B64.txt (около 5700 знаков, начало MII), в TOY_KEYSTORE_PASS содержимое TOY_KEYSTORE_PASS.txt."
+              rm -f "$TOY_KEYSTORE"
+              exit 1
+            fi
+            echo "Подпись постоянным ключом из секретов репозитория (alias $TOY_KEY_ALIAS)."
           else
             if [ "$GITHUB_REF_TYPE" = tag ]; then
               echo "::error::Релиз $GITHUB_REF_NAME без постоянного ключа подписи запрещён: APK с разовым ключом не встанет поверх уже установленного Тоя. Добавьте секреты TOY_KEYSTORE_B64 и TOY_KEYSTORE_PASS."
