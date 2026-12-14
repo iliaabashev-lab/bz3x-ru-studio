@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from bz3x_studio.car.attest import OperatorAnswers, load_answers
+from bz3x_studio.car.attest import OperatorAnswers, ask_answers, load_answers
 from bz3x_studio.car.parsers import (
     parse_audio,
     parse_display_details,
@@ -196,6 +197,38 @@ def test_answers_round_trip(tmp_path: Path) -> None:
     path = tmp_path / "answers.json"
     path.write_text(ANSWERS.to_json(), encoding="utf-8")
     assert load_answers(path) == ANSWERS
+
+
+def test_unchecked_owner_data_warns_but_allows_writing(tmp_path: Path) -> None:
+    """Без входа в профиль владельца: «не проверить» не блокирует, «нет» блокирует."""
+    unchecked = replace(ANSWERS, seat_memory_ok=None, face_id_ok=None, keys_ok=None)
+    built = passport(FakeCar.android11(), answers=unchecked)
+    assert "owner_data" not in {b.code for b in built.profile.write_blockers()}
+    assert built.profile.attestation("att-face").result.value == "unchecked"
+    assert any("не смог проверить" in note and "Face ID" in note for note in built.notes)
+    path = tmp_path / "answers.json"
+    path.write_text(unchecked.to_json(), encoding="utf-8")
+    assert load_answers(path) == unchecked
+    failed = passport(FakeCar.android11(), answers=replace(ANSWERS, face_id_ok=False))
+    assert "owner_data" in {b.code for b in failed.profile.write_blockers()}
+
+
+def test_critical_answers_have_no_unchecked(tmp_path: Path) -> None:
+    """READY и OTA: только да/нет; null в файле ответов — ошибка, а не «нет»."""
+    path = tmp_path / "answers.json"
+    data = json.loads(ANSWERS.to_json())
+    data["ota_auto_update_off"] = None
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="ota_auto_update_off"):
+        load_answers(path)
+    replies = iter(["не проверить", "да", "не проверить", "нп", "нет", "?", "да", "да", ""])
+    said: list[str] = []
+    answers = ask_answers(lambda _q: next(replies), said.append, "оп")
+    assert answers.ready is True
+    assert (answers.seat_memory_ok, answers.face_id_ok, answers.keys_ok) == (None, None, False)
+    assert answers.ota_auto_update_off is True
+    assert answers.no_pending_update is True
+    assert said.count("Ответьте «да» или «нет».") == 2, "READY и OTA без «не проверить»"
 
 
 # --- разборщики на обоих форматах ---------------------------------------------------

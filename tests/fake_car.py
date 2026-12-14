@@ -191,6 +191,8 @@ class FakeUser:
     name: str
     flags_hex: str
     running: bool = True
+    # Пароль Android у профиля: am switch-user открывает экран блокировки (RUNNING_LOCKED).
+    credential: bool = False
 
 
 def _default_users() -> list[FakeUser]:
@@ -279,6 +281,15 @@ class FakeCar:
     corrupt_push: set[str] = field(default_factory=set)
     # Обратная дорога кабеля портит файлы (тест кабеля автопилота: push → pull → SHA-256).
     corrupt_pull: bool = False
+    # Программа машины через пару опросов возвращает прежний профиль после am switch-user.
+    revert_switch: bool = False
+    # Система машины молча игнорирует am switch-user; переключает только cmd car_service.
+    am_switch_ignored: bool = False
+    # После перезагрузки машина без входа в аккаунт открывает новый гостевой профиль.
+    boot_guest: bool = False
+    # dumpsys lock_settings не читается: есть ли пароль у профиля, не понять.
+    lock_settings_dump: bool = True
+    _revert: tuple[int, int] | None = None
     # Префикс -> событие в машине перед первой такой командой (сон, перезагрузка,
     # падение процесса). Срабатывает один раз; за одну команду не больше одного.
     hooks: list[tuple[str, Callable[[FakeCar], None]]] = field(default_factory=list)
@@ -454,7 +465,16 @@ class FakeCar:
         self.activities.clear()
         self.processes = {name: pid + 10_000 for name, pid in self.processes.items()}
         self.wakefulness = "Awake"
+        if self.boot_guest:
+            self.current_user = self.add_guest()
         return self._ok(argv)
+
+    def add_guest(self) -> int:
+        """Новый гость (GUEST | EPHEMERAL | INITIALIZED) на экране, как после входа без аккаунта."""
+        guest = max(user.user_id for user in self.users) + 1
+        self.users.append(FakeUser(guest, "Guest", "114"))
+        self.current_user = guest
+        return guest
 
     def sleep(self, seconds: float) -> None:
         """Программа ждёт: у машины идёт время, отложенные записи ложатся на диск."""
@@ -1026,7 +1046,26 @@ class FakeCar:
     def _am(self, argv: tuple[str, ...]) -> CommandResult:
         verb = argv[1]
         if verb == "get-current-user":
+            if self._revert is not None:
+                user, left = self._revert
+                self._revert = (user, left - 1) if left > 1 else None
+                if left <= 1:
+                    self.current_user = user
             return self._ok(argv, f"{self.current_user}\n")
+        if verb == "switch-user":
+            wanted = int(argv[2])
+            if not any(item.user_id == wanted for item in self.users):
+                return CommandResult(argv, 255, "", f"Error: user {wanted} does not exist\n")
+            if self.am_switch_ignored:
+                return self._ok(argv)
+            return self._switch_user(argv, wanted)
+        if verb == "get-started-user-state":
+            wanted = int(argv[2])
+            started = next((item for item in self.users if item.user_id == wanted), None)
+            if started is None or (wanted != self.current_user and not started.running):
+                return self._ok(argv, f"User is not started: {wanted}\n")
+            lock = "RUNNING_LOCKED" if started.credential else "RUNNING_UNLOCKED"
+            return self._ok(argv, lock + "\n")
         if verb == "get-config":
             locales = (self.config_locale or self.locale() or "en-US").split(",")
             tags = ",".join(tag.replace("-", "-r", 1) for tag in locales)
@@ -1213,7 +1252,23 @@ class FakeCar:
         item = self.packages.get(package)
         return item.uid if item else 1000
 
+    def _switch_user(self, argv: tuple[str, ...], wanted: int) -> CommandResult:
+        if self.revert_switch:
+            self._revert = (self.current_user, 2)
+        previous = next((u for u in self.users if u.user_id == self.current_user), None)
+        self.current_user = wanted
+        if previous is not None and int(previous.flags_hex, 16) & 0x100:
+            # Временный профиль (гость) Android удаляет, как только с него ушли.
+            self.users.remove(previous)
+        return self._ok(argv)
+
     def _vhal(self, argv: tuple[str, ...], rest: tuple[str, ...]) -> CommandResult:
+        if rest[0] == "switch-user":
+            wanted = int(rest[1])
+            if not any(item.user_id == wanted for item in self.users):
+                return self._ok(argv, "UserSwitchResult: status=STATUS_INVALID_REQUEST\n")
+            self._switch_user(argv, wanted)
+            return self._ok(argv, "UserSwitchResult: status=STATUS_SUCCESSFUL\n")
         if rest[0] != "get-property-value":
             return self._err(argv, f"Unknown command: {rest[0]}")
         prop = int(rest[1], 0)
@@ -1290,6 +1345,23 @@ class FakeCar:
 
     def _dumpsys(self, argv: tuple[str, ...]) -> CommandResult:
         service = argv[1]
+        if service == "user":
+            lines = ["Users:"]
+            for item in self.users:
+                state = "RUNNING_UNLOCKED" if item.user_id == self.current_user else "-1"
+                lines.append(f"  UserInfo{{{item.user_id}:{item.name}:{item.flags_hex}}} {state}")
+            lines.append(f"  Current user: {self.current_user}")
+            return self._ok(argv, "\n".join(lines) + "\n")
+        if service == "lock_settings":
+            if not self.lock_settings_dump:
+                return CommandResult(argv, 255, "", "Can't find service: lock_settings\n")
+            lines = ["Current lock settings service state:", "", "User State:"]
+            for item in self.users:
+                kind = "2" if item.credential else "-1"
+                sid = "5a3c9e1f0b2d4c6e" if item.credential else "0"
+                lines += [f"  User {item.user_id}", f"    SID: {sid}", "    Quality: 0"]
+                lines += [f"    CredentialType: {kind}", "    SeparateChallenge: false"]
+            return self._ok(argv, "\n".join(lines) + "\n")
         if service == "package":
             return self._dumpsys_package(argv, argv[2])
         if service == "display":
@@ -1472,7 +1544,7 @@ def _is_write(command: tuple[str, ...]) -> bool:
     if head == "am":
         if command[1] == "broadcast":
             return any(part.endswith("/.ConfigReceiver") for part in command)
-        return command[1] in {"start", "force-stop"}
+        return command[1] in {"start", "force-stop", "switch-user"}
     if head == "cmd" and len(command) > 2 and command[1] == "overlay":
         return command[2] in {"enable", "disable", "fabricate"}
     if head == "cmd" and len(command) > 2 and command[1] == "alarm":

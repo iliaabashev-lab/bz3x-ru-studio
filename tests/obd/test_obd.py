@@ -182,6 +182,9 @@ def test_session_falls_back_to_ms_can_on_stn() -> None:
     assert session.vin == VIN_A
     assert "STP53" in fake.commands
     assert "STPBR500000" in fake.commands
+    # Регрессия аудита: фильтры HS-CAN чистятся до адресов MS-CAN («шина → фильтры»).
+    tail = fake.commands[len(fake.commands) - fake.commands[::-1].index("STPBR500000") :]
+    assert tail.index("STFAC") < tail.index("ATCRA7AB")
 
 
 def test_session_ms_can_unit_with_plain_elm_is_unreachable() -> None:
@@ -265,7 +268,8 @@ def test_pending_prompt_uses_filtered_monitor(stn: bool) -> None:
     assert not fake.violations, fake.violations
     assert not fake.monitoring
     if stn:
-        start = fake.commands.index("STFAC")
+        # Первый STFAC теперь даёт настройка шины («шина → фильтры»); монитор свой.
+        start = fake.commands.index("STFPA7AB,7FF") - 1
         assert fake.commands[start : start + 3] == ["STFAC", "STFPA7AB,7FF", "STM"]
         assert fake.filters == [], "фильтры очищены в finally"
     else:
@@ -380,6 +384,15 @@ def test_laptop_power_rules(tmp_path: Path) -> None:
     assert power._linux_power(tmp_path) == power.LaptopPower(63, False)
     with power.keep_awake() as _held:
         pass
+
+
+def test_keep_awake_release_clears_continuous_request() -> None:
+    """Регрессия аудита: прежнее состояние без ES_CONTINUOUS не снимало запрет сна."""
+    assert power.restore_state(0) == power.ES_CONTINUOUS
+    assert power.restore_state(power.ES_SYSTEM_REQUIRED) == power.ES_CONTINUOUS
+    assert power.restore_state(-2147483648) == power.ES_CONTINUOUS, "знаковое чтение DWORD"
+    held = power.ES_CONTINUOUS | power.ES_DISPLAY_REQUIRED
+    assert power.restore_state(held) == held, "чужой постоянный запрет возвращается"
 
 
 # --- импорт журнала -----------------------------------------------------------------------

@@ -20,6 +20,7 @@ def check_live_identity(
     fingerprint: str,
     driver_user_id: int,
     head_unit: HeadUnitFacts | None = None,
+    check_user: bool = True,
 ) -> list[str]:
     """Расхождения машины с паспортом или манифестом; пустой список, если всё совпало.
 
@@ -44,6 +45,9 @@ def check_live_identity(
         )
     if head_unit is not None:
         problems += _head_unit_problems(shell, head_unit)
+    if not check_user:
+        # Профиль на экране сверяет и при необходимости переключает car/driver_profile.py.
+        return problems
     current = run_checked(shell, "am", "get-current-user").strip()
     if current != str(driver_user_id):
         problems.append(

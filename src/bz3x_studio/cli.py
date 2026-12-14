@@ -34,6 +34,11 @@ from bz3x_studio.bundle import (
 from bz3x_studio.car.attest import OperatorAnswers, ask_answers, load_answers
 from bz3x_studio.car.connect import CAR_ADB_PORT, CarConnectError, CarLink
 from bz3x_studio.car.device import AdbCar, DebugLog
+from bz3x_studio.car.driver_profile import (
+    DriverProfileError,
+    ensure_driver_profile,
+    save_diagnostics,
+)
 from bz3x_studio.car.parsers import parse_vhal_value
 from bz3x_studio.car.phase0 import (
     Capabilities,
@@ -885,16 +890,32 @@ def _confirm(question: str, *, assume_yes: bool) -> bool:
     return input(f"{question} [да/нет]: ").strip().lower() in {"да", "д", "yes", "y"}
 
 
-def _require_same_car(shell: DeviceShell, profile: VehicleProfile) -> None:
+def _require_same_car(
+    shell: DeviceShell, profile: VehicleProfile, diagnostics: Path | None = None
+) -> None:
     problems = check_live_identity(
         shell,
         device_serial=profile.identity.device_serial,
         fingerprint=profile.build.fingerprint,
         driver_user_id=profile.users.driver_user_id,
         head_unit=profile.head_unit,
+        check_user=False,
     )
     if problems:
         raise CliError("Машина не совпадает с паспортом. " + " ".join(problems))
+    _driver_on_screen(shell, profile.users.driver_user_id, diagnostics)
+
+
+def _driver_on_screen(shell: DeviceShell, driver_user_id: int, diagnostics: Path | None) -> None:
+    """Машина та же: гость на экране переключается на водителя, иначе остановка до записи."""
+    try:
+        ensure_driver_profile(shell, preferred=driver_user_id, sleep=SLEEP, notify=_print)
+    except DriverProfileError as exc:
+        text = str(exc)
+        if diagnostics is not None:
+            saved = save_diagnostics(shell, diagnostics)
+            text += f" Сырой вывод о пользователях: {saved}."
+        raise CliError(text) from exc
 
 
 def _watchdog(shell: DeviceShell, driver_user_id: int) -> Watchdog:
@@ -1056,9 +1077,11 @@ def _loc_continue(args: argparse.Namespace, *, rollback: bool) -> int:
             device_serial=vehicle.device_serial,
             fingerprint=manifest.build_fingerprint,
             driver_user_id=manifest.driver_user_id,
+            check_user=False,
         )
         if problems:
             raise CliError("Машина не совпадает с прогоном. " + " ".join(problems))
+        _driver_on_screen(shell, manifest.driver_user_id, directory)
         journal = WalJournal(directory / WAL_FILE, manifest)
         repo = find_bundle().offline_repo
         ctx = ActionContext(

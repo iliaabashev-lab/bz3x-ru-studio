@@ -42,6 +42,9 @@ class VisitReport:
     persistence_title: str = "Проверка после перезагрузки"
     reboot: str | None = None
     stop: str | None = None
+    # Остановка до записи, которую оператор может устранить у машины (READY, кабель, профиль):
+    # что сделать. Автопилот показывает это и ждёт Enter для повтора.
+    retry: str | None = None
     debug_log: Path | None = None
     visit_id: str | None = None
     # Папка отчёта визита (vehicles/<машина>/visits/<визит>/<время>); None: папка Фазы 0.

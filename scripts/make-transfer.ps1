@@ -66,6 +66,7 @@ if (-not (Test-Path -LiteralPath $hide)) {
     Copy-Item (Join-Path $project "docs\hide-packages.example.txt") $hide
 }
 Copy-Item (Join-Path $project "docs\TRANSFER.md") (Join-Path $Destination "ПРОЧТИ.txt") -Force
+Copy-Item (Join-Path $project "docs\VISIT.txt") (Join-Path $Destination "ИНСТРУКЦИЯ-НА-ВИЗИТ.txt") -Force
 $checklist = Join-Path $project "CHECKLIST_OPERATOR.md"
 if (Test-Path -LiteralPath $checklist) {
     Copy-Item $checklist (Join-Path $Destination "ПАМЯТКА-ОПЕРАТОРА.txt") -Force

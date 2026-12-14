@@ -30,7 +30,7 @@ def plug(
     monkeypatch.setattr(cli_obd, "CLOCK", fake.clock)
     monkeypatch.setattr(cli_obd, "LAPTOP", lambda: laptop or LaptopPower(80, True))
     monkeypatch.setattr(
-        cli_autopilot, "ADB_VISIBLE", lambda _args: adb_ready or fake.unit.usb_enabled
+        cli_autopilot, "ADB_VISIBLE", lambda _args, _bound, _vin: adb_ready or fake.unit.usb_enabled
     )
 
 
@@ -68,7 +68,7 @@ def test_autopilot_full_visit(
     assert "/data/local/tmp/bz3x/cable-test.bin" not in car.files, "уборка теста кабеля"
 
 
-def test_autopilot_refused_usb_gives_two_paths(
+def test_autopilot_refused_usb_wifi_path_only(
     bundle: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -81,7 +81,7 @@ def test_autopilot_refused_usb_gives_two_paths(
     assert autopilot(tmp_path) == 2
     out = capsys.readouterr().out
     assert "--adb-address" in out
-    assert "0-ФЛЕШКА" in out
+    assert "флешк" not in out, "у машины только ноутбук и два провода"
     assert fake.commands.count("3101AE65") == 1, "отказ доступа: ни одного повтора"
     assert "1001" in fake.commands
     assert not car.log, "к машине по adb не обращались"

@@ -13,7 +13,6 @@ import re
 from dataclasses import dataclass
 
 _ID_UID = re.compile(r"\buid=(\d+)")
-_ID_CONTEXT = re.compile(r"\bcontext=(\S+)")
 _PERMISSION = re.compile(r"\b([a-z][\w.]*\.permission\.[A-Z0-9_]+)(?:: granted=(true|false))?")
 _WAKEFULNESS = re.compile(r"\bmWakefulness=(\w+)")
 _CPMS_STATE = re.compile(
@@ -56,11 +55,6 @@ ZONE_DISPLAY_TYPES = {
 def parse_uid(text: str) -> int | None:
     match = _ID_UID.search(text)
     return int(match.group(1)) if match else None
-
-
-def parse_selinux_context(text: str) -> str | None:
-    match = _ID_CONTEXT.search(text)
-    return match.group(1) if match else None
 
 
 def parse_granted_permissions(text: str) -> frozenset[str] | None:
@@ -169,10 +163,6 @@ class DisplayDetail:
     @property
     def physical(self) -> bool:
         return self.kind in PHYSICAL_TYPES
-
-    @property
-    def private(self) -> bool:
-        return "FLAG_PRIVATE" in self.flags
 
     @property
     def diagonal_in(self) -> float | None:

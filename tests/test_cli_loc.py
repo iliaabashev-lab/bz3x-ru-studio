@@ -145,8 +145,7 @@ def test_other_car_or_build_is_refused(
     assert main(["loc", "apply", "--profile", profile, "--yes"]) == 2
     out = capsys.readouterr().out
     assert "другая машина" in out
-    assert "войдите в профиль водителя" in out
-    assert car.writes() == []
+    assert car.writes() == [], "на чужой машине профиль на экране не переключается"
 
 
 def test_closed_hide_falls_back_to_disable_user(

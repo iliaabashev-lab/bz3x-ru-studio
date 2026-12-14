@@ -37,10 +37,6 @@ _SKIP_NAMES = frozenset({"__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_c
 _SKIP_SUFFIXES = (".pyc", ".pyo")
 
 
-class BundleError(RuntimeError):
-    """Папка переноса неполная или изменена."""
-
-
 def platform_tag(system: str | None = None, machine: str | None = None) -> str:
     system = (system or sys.platform).lower()
     machine = (machine or platform.machine()).lower()

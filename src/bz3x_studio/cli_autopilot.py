@@ -4,14 +4,21 @@
 1. ноутбук: заряд от 50 % или сеть, запрет сна на всё время; каталог и список скрытия;
 2. ELS27: порт, скорость, STN, кабель 40 запросами, ATRV и зона, шина HS-CAN → MS-CAN;
 3. ГУ: VIN (22F190), серийник MCU (22F18C), снимок кодов (1902FF);
-4. adb: по Wi-Fi (--adb-address) или USB-отладка служебной процедурой ГУ
+4. adb: если ГУ уже видно по USB (серийник этой машины или устройство с признаком
+   автомобиля), процедура не шлётся; иначе USB-отладка служебной процедурой ГУ
    (1003 → ATAT0 + ATSTFF → 3101AE65). Отказ доступа: без повторов, 1001, отчёт
-   obd_probe_report.json и два запасных пути (Wi-Fi или флешка 0-ФЛЕШКА);
+   obd_probe_report.json; запасной путь только отладка по Wi-Fi (--adb-address);
 5. ожидание adb до --wait секунд с подсказками по состоянию и драйверу, привязка к
    серийнику adb этой машины, тест кабеля 1 МБ: push → pull → SHA-256;
-6. визит кнопки 3 (Фаза 0, аудит, FACTORY_ORIGINAL, модули, перезагрузка, 5 проверок,
-   автооткат), с ATRV вместо мультиметра и жёсткой остановкой при VIN CAN ≠ VIN Android;
+6. визит кнопки 3 (гость на экране → профиль водителя, Фаза 0, аудит, FACTORY_ORIGINAL,
+   модули, перезагрузка, 5 проверок, автооткат), с ATRV вместо мультиметра и жёсткой
+   остановкой при VIN CAN ≠ VIN Android;
 7. коды «до/после», стирание 14FFFFFF только с --clear-dtc, по --hard-reset перезапуск ГУ.
+
+Всё, что оператор может устранить у машины (адаптер не найден или занят, нет READY или P,
+NRC 0x22, нет драйвера USB, не нажато «Разрешить», лишний телефон, плохой кабель, гость
+без доступа к профилю водителя), не обрывает работу: программа пишет, что сделать, и ждёт
+Enter для повтора. --non-interactive (тесты, CI) вместо ожидания завершает с кодом 2.
 """
 
 from __future__ import annotations
@@ -20,6 +27,7 @@ import argparse
 import hashlib
 import os
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -30,7 +38,7 @@ from bz3x_studio import cli as base
 from bz3x_studio import cli_obd, cli_visit
 from bz3x_studio.apps.catalog import CatalogError, load_catalog
 from bz3x_studio.bundle import find_bundle
-from bz3x_studio.car.connect import CAR_ADB_PORT, CarLink
+from bz3x_studio.car.connect import CAR_ADB_PORT, CarConnectError, CarLink
 from bz3x_studio.car.phase0 import Probe, capabilities
 from bz3x_studio.identity import mask_vin
 from bz3x_studio.introspector.profile_builder import CYRILLIC_IME_PACKAGES
@@ -43,6 +51,7 @@ from bz3x_studio.obd.session import (
     clear_dtcs,
     probe_report,
     read_dtcs,
+    remeasure_voltage,
     run_procedure,
     write_probe_report,
 )
@@ -54,8 +63,9 @@ from bz3x_studio.orchestrator.actions import (
     push_checked,
     run_checked,
 )
+from bz3x_studio.orchestrator.report import VisitReport
 from bz3x_studio.registry import Vehicle
-from bz3x_studio.twin.runner import CommandResult
+from bz3x_studio.twin.runner import AdbRunner, CommandResult, TwinCommandError
 
 DEFAULT_MODEL = "Toyota bZ3X"
 CABLE_TEST_BYTES = 1024**2
@@ -67,17 +77,100 @@ class Pullable(Protocol):
     def pull(self, remote: str, local: Path, timeout_s: float) -> CommandResult: ...
 
 
-def _adb_visible(args: argparse.Namespace) -> bool:
-    """Машина уже видна по adb (отладка включена раньше): служебная процедура не нужна."""
-    link = CarLink(base._bundle_adb(), port=args.adb_port, notify=lambda _text: None)
+AUTOMOTIVE_FEATURE = "android.hardware.type.automotive"
+
+
+def _adb_visible(args: argparse.Namespace, bound: str | None, vin: str) -> bool:
+    """ГУ этой машины уже видно по adb (отладка включена раньше): процедура не нужна.
+
+    Телефон оператора на зарядке от ноутбука тоже виден по adb; за ГУ он не принимается:
+    нужен серийник этой машины из реестра или, при первом визите, признак автомобиля
+    (android.hardware.type.automotive) либо VIN Android, равный VIN по CAN.
+    """
+    adb = base._bundle_adb()
+    link = CarLink(adb, port=args.adb_port, notify=lambda _text: None)
     link.start()
     try:
-        return any(item.state == "device" and not item.is_emulator for item in link.devices())
+        ready = [d.serial for d in link.devices() if d.state == "device" and not d.is_emulator]
+        if bound is not None:
+            return bound in ready
+        for serial in ready:
+            runner = AdbRunner(adb, server_port=args.adb_port, serial=serial)
+            try:
+                features = runner.shell("pm", "list", "features", timeout=20, check=False)
+                prop_vin = runner.shell(
+                    "getprop", "persist.sys.vehicle.vin", timeout=20, check=False
+                )
+            except (TwinCommandError, subprocess.TimeoutExpired):
+                continue
+            if AUTOMOTIVE_FEATURE in features or prop_vin.strip().upper() == vin:
+                return True
+        return False
     finally:
         link.stop()
 
 
-ADB_VISIBLE: Callable[[argparse.Namespace], bool] = _adb_visible
+ADB_VISIBLE: Callable[[argparse.Namespace, str | None, str], bool] = _adb_visible
+PROMPT: Callable[[str], str] = input
+
+
+def _stdin_tty() -> bool:
+    return sys.stdin.isatty()
+
+
+STDIN_TTY: Callable[[], bool] = _stdin_tty
+DRIVER_INF = Path("runtime") / "windows-x86_64" / "usb_driver" / "android_winusb.inf"
+ADVICE_ADAPTER = (
+    "Проверьте ELS27: вставлен в разъём OBD до упора, кабель адаптера в USB ноутбука, "
+    "READY включён. Закройте программы, которые держат COM-порт (Car Scanner, ELM-утилиты, "
+    "другое окно автопилота). Если в Диспетчере устройств нет «USB Serial Port (COMn)», "
+    "Windows не поставила драйвер адаптера: на минуту подключите ноутбук к интернету "
+    "(раздача с телефона) и переподключите кабель ELS27."
+)
+ADVICE_READY = (
+    "Включите READY: нога на тормозе, кнопка START, на приборке READY. Селектор в P, "
+    "стояночный тормоз затянут, двери закрыты."
+)
+
+
+class _Retry(Exception):
+    """Оператор устранил причину у машины и нажал Enter: шаг повторяется."""
+
+
+def _interactive(args: argparse.Namespace) -> bool:
+    return not getattr(args, "non_interactive", False) and STDIN_TTY()
+
+
+def again(args: argparse.Namespace, problem: str, advice: str) -> bool:
+    """Проблема и что сделать; True, если оператор нажал Enter для повтора."""
+    base._print(f"СТОП: {problem}")
+    base._print(f"Что сделать: {advice}")
+    if not _interactive(args):
+        return False
+    try:
+        answer = PROMPT("Исправьте и нажмите Enter для повтора (q и Enter: выход): ")
+    except EOFError:
+        return False
+    return answer.strip().lower() not in {"q", "й", "выход", "exit"}
+
+
+def adb_advice(problem: str) -> str:
+    """Совет по сбою подключения adb: лишнее устройство, «Разрешить», драйвер, кабель."""
+    if "несколько устройств" in problem or "другое устройство" in problem:
+        return (
+            "Отключите от ноутбука телефон и другие устройства Android: остаётся только "
+            "кабель USB к ГУ."
+        )
+    if "не разрешила отладку" in problem or "Разрешить" in problem:
+        return (
+            "На экране ГУ в окне «Разрешить отладку?» отметьте «Всегда разрешать с этого "
+            "компьютера» и нажмите «Разрешить»."
+        )
+    driver = find_bundle().root / DRIVER_INF
+    return (
+        "Проверьте кабель USB в разъёме ГУ (нужен кабель с передачей данных). Если Windows "
+        f"не видит ГУ, поставьте драйвер: правый клик по {driver} → «Установить»."
+    )
 
 
 def preflight(args: argparse.Namespace) -> list[str]:
@@ -167,8 +260,19 @@ class AutopilotHooks:
     usb_procedure: ProcedureResult | None
     bound_serial: str | None
     lines: list[str] = field(default_factory=list)
+    report: VisitReport | None = None
+    _base_warnings: list[str] | None = None
+
+    def reset(self) -> None:
+        """Новая попытка визита после Enter: строки и предупреждения прошлой не тянутся."""
+        if self._base_warnings is None:
+            self._base_warnings = list(self.warnings)
+        self.warnings = list(self._base_warnings)
+        self.lines = []
+        self.report = None
 
     def on_connected(self, context: cli_visit._Context) -> str | None:
+        self.report = context.report
         if self.bound_serial:
             self.lines.append(f"adb: ГУ {context.serial}, серийник из реестра этой машины.")
         else:
@@ -178,6 +282,10 @@ class AutopilotHooks:
         try:
             self.lines.append(cable_test(context.device))
         except ActionError as exc:
+            context.report.retry = (
+                "Замените кабель USB к ГУ (короткий, с передачей данных) или порт ноутбука: "
+                "лучше порт на корпусе, без разветвителя."
+            )
             return str(exc)
         return None
 
@@ -206,8 +314,22 @@ class AutopilotHooks:
             )
         return None
 
+    def restore_link(self, context: cli_visit._Context) -> str | None:
+        if self.usb_procedure is None:
+            return "отладку USB включал не автопилот, включить её снова через ELS27 нечем"
+        procedure = run_procedure(
+            self.session,
+            "prepare_usb_service",
+            dry_run=False,
+            sleep=base.SLEEP,
+            notify=base._print,
+        )
+        self.lines.append(f"После перезагрузки USB-отладка включена снова: {procedure.message}.")
+        return None if procedure.outcome == "ok" else procedure.message
+
     def after_visit(self, context: cli_visit._Context) -> None:
         report = context.report
+        self.report = report
         session = self.session
         after: tuple[Dtc, ...] | None = None
         cleared = False
@@ -285,18 +407,38 @@ def cmd_autopilot(args: argparse.Namespace) -> int:
     for line in warnings:
         base._print(f"ВНИМАНИЕ: {line}")
     with power.keep_awake():
-        session = cli_obd.open_obd(args.obd_port, args.voltage_offset, base._layout())
+        while True:
+            session = _open_adapter(args)
+            try:
+                return _autopilot(args, session, list(warnings))
+            except _Retry:
+                base._print("Повторяю с адаптера ELS27 ...")
+                continue
+            finally:
+                session.close()
+
+
+def _open_adapter(args: argparse.Namespace) -> ObdSession:
+    """ELS27: порт, скорость, чип, аттестация; не найден или занят — совет и Enter."""
+    while True:
         try:
-            return _autopilot(args, session, warnings)
-        finally:
-            session.close()
+            return cli_obd.open_obd(args.obd_port, args.voltage_offset, base._layout())
+        except ObdError as exc:
+            if not again(args, str(exc), ADVICE_ADAPTER):
+                raise
 
 
 def _autopilot(args: argparse.Namespace, session: ObdSession, warnings: list[str]) -> int:
     layout = base._layout()
     cli_obd.print_session(session)
     if session.voltage.zone == "red" or session.vin is None:
-        return _stop(session, layout.root / "obd", session.voltage.text())
+        text = session.voltage.text()
+        if session.voltage.zone != "red":
+            text = "ГУ не сообщило VIN по CAN."
+        advice = ADVICE_READY if session.voltage.zone == "red" else ADVICE_ADAPTER
+        if again(args, text, advice):
+            raise _Retry
+        return _stop(session, layout.root / "obd", text)
     vin = session.vin
     serial, codes, problems = cli_obd.read_snapshot(session)
     warnings += session.warnings + problems
@@ -306,7 +448,8 @@ def _autopilot(args: argparse.Namespace, session: ObdSession, warnings: list[str
     vehicle_obd = layout.vehicle_dir(vehicle.vehicle_key) / "obd"
     procedure: ProcedureResult | None = None
     args.address = args.adb_address
-    if not args.adb_address and not ADB_VISIBLE(args):
+    bound = vehicle.device_serial
+    if not args.adb_address and not ADB_VISIBLE(args, bound, vin):
         if args.dry_run:
             dry = run_procedure(session, "prepare_usb_service", dry_run=True)
             return _stop(
@@ -317,21 +460,28 @@ def _autopilot(args: argparse.Namespace, session: ObdSession, warnings: list[str
                 code=0,
             )
         if not session.voltage.write_allowed:
+            if again(args, session.voltage.text(), ADVICE_READY):
+                raise _Retry
             return _stop(session, vehicle_obd, session.voltage.text())
         procedure = run_procedure(
             session, "prepare_usb_service", dry_run=False, sleep=base.SLEEP, notify=base._print
         )
         cli_obd.print_procedure(procedure)
+        # NRC 0x22 или молчание ГУ: условия устранимы на месте. Отказ доступа
+        # (0x33/35/36/37) сюда не попадает: повтор только продлил бы блокировку ЭБУ.
+        fixable = procedure.outcome in {"conditions", "no_response"}
+        if fixable and again(args, procedure.message, ADVICE_READY):
+            raise _Retry
         if procedure.outcome != "ok":
             return _stop(
                 session,
                 vehicle_obd,
-                "USB-отладка не включилась. Дальше один из двух путей:\n"
-                "  1. отладка по Wi-Fi: autopilot --adb-address IP-машины:5039;\n"
-                "  2. прошивка флешкой: кнопка 0-ФЛЕШКА, затем autopilot ещё раз.",
+                "USB-отладка не включилась, служебная процедура не повторяется. Запасной "
+                "путь: включите «Отладку по USB» в меню ГУ (Параметры разработчика) и "
+                "запустите автопилот ещё раз: увидев ГУ по кабелю, он процедуру не "
+                "отправит. Или отладка по Wi-Fi: autopilot --adb-address IP-машины:5039.",
                 procedure=procedure.to_json(),
             )
-    bound = vehicle.device_serial
     if bound and not args.adb_address:
         # Ждать только ГУ этой машины: телефон оператора или чужое ГУ не подхватятся.
         args.serial = bound
@@ -347,7 +497,29 @@ def _autopilot(args: argparse.Namespace, session: ObdSession, warnings: list[str
         bound_serial=bound,
     )
     hooks.warnings += warnings
-    return cli_visit.run_visit(args, vehicle, hooks)
+    return _visit_until_done(args, vehicle, hooks)
+
+
+def _visit_until_done(args: argparse.Namespace, vehicle: Vehicle, hooks: AutopilotHooks) -> int:
+    """Визит; остановка до записи, устранимая у машины, — совет и Enter для повтора."""
+    while True:
+        hooks.reset()
+        try:
+            code = cli_visit.run_visit(args, vehicle, hooks)
+        except CarConnectError as exc:
+            if again(args, str(exc), adb_advice(str(exc))):
+                continue
+            raise
+        report = hooks.report
+        if code != 2 or report is None or report.retry is None:
+            return code
+        if not again(args, report.stop or "запись остановлена", report.retry):
+            return code
+        try:
+            args.atrv_voltage = remeasure_voltage(hooks.session).volts
+        except ObdError as exc:
+            base._print(f"ATRV не прочитан повторно ({exc}): напряжение прежнее.")
+        base._print(hooks.session.voltage.text())
 
 
 def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -366,6 +538,11 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
         "--clear-dtc", action="store_true", help="стереть коды ГУ (14FFFFFF) после визита"
     )
     auto.add_argument("--yes", action="store_true", help="без вопросов перед записью")
+    auto.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help="не ждать Enter для повтора у машины: сразу код 2 (тесты, CI)",
+    )
     auto.add_argument("--answers", help="ответы оператора из JSON вместо вопросов")
     auto.add_argument("--no-questions", action="store_true", help="не задавать вопросов")
     auto.add_argument("--operator", default="оператор", help="имя оператора для реестра")

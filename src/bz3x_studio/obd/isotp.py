@@ -131,11 +131,3 @@ def assemble(frames: list[Frame]) -> list[bytes]:
         got, expected = reassembler.pending
         raise IsoTpError(f"сообщение оборвано: получено {got} из {expected} байт")
     return messages
-
-
-def first_frame_length(frames: list[Frame]) -> int | None:
-    """Длина многокадрового сообщения, если среди кадров есть первый кадр без продолжения."""
-    for frame in frames:
-        if frame.data and frame.data[0] >> 4 == 1:
-            return ((frame.data[0] & 0x0F) << 8) | frame.data[1]
-    return None

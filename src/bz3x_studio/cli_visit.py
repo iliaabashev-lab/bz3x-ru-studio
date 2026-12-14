@@ -35,6 +35,11 @@ from bz3x_studio.backup.factory import ensure_snapshot
 from bz3x_studio.bundle import find_bundle
 from bz3x_studio.car.connect import CAR_ADB_PORT, CarConnectError
 from bz3x_studio.car.device import DebugLog
+from bz3x_studio.car.driver_profile import (
+    DriverProfileError,
+    ensure_driver_profile,
+    save_diagnostics,
+)
 from bz3x_studio.car.phase0 import (
     Capabilities,
     Probe,
@@ -303,6 +308,10 @@ class VisitHooks(Protocol):
         """Коды «до/после», отчёт ELS27 и разделы отчёта визита."""
         ...
 
+    def restore_link(self, context: _Context) -> str | None:
+        """adb пропал после перезагрузки: вернуть служебный режим USB; текст: неудача."""
+        ...
+
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class _Context:
@@ -397,6 +406,46 @@ def run_visit(args: argparse.Namespace, vehicle: Vehicle, hooks: VisitHooks | No
     return code
 
 
+# Запреты записи, которые оператор устраняет у машины сам (READY, P, тормоз, меню OTA).
+FIXABLE_BLOCKERS = frozenset(
+    {
+        "not_ready",
+        "voltage_low",
+        "voltage_high",
+        "gear_not_park",
+        "parking_brake_off",
+        "ota_auto_update",
+        "ota_pending",
+        "inactive_slot",
+    }
+)
+
+
+def _bring_driver(context: _Context) -> str | None:
+    """Гость на экране: до Фазы 0 переключить магнитолу на постоянный профиль водителя.
+
+    Сухой прогон ничего не переключает и только пишет, что будет сделано.
+    """
+    args = context.args
+    try:
+        result = ensure_driver_profile(
+            context.device,
+            preferred=getattr(args, "driver_user", None),
+            switch=not args.dry_run,
+            sleep=base.SLEEP,
+            notify=base._print,
+        )
+    except DriverProfileError as exc:
+        saved = save_diagnostics(context.device, context.directory)
+        context.report.retry = (
+            "Выведите на экран ГУ постоянный профиль водителя (если у него пароль, его вводит "
+            "владелец) или запустите с ключом --driver-user N."
+        )
+        return f"{exc} Сырой вывод о пользователях магнитолы: {saved}."
+    context.report.preflight.extend(result.lines)
+    return None
+
+
 def _visit(context: _Context) -> int:
     args, device, report = context.args, context.device, context.report
     base._print(
@@ -407,6 +456,10 @@ def _visit(context: _Context) -> int:
         if problem is not None:
             report.stop = problem
             return 2
+    problem = _bring_driver(context)
+    if problem is not None:
+        report.stop = problem
+        return 2
     probes = run_phase0(device)
     if not probes["getprop"].ok:
         raise CarConnectError(
@@ -478,6 +531,8 @@ def _visit(context: _Context) -> int:
         report.warnings.append("Проба cmd alarm help не ответила: часовой пояс не меняется.")
     if blockers:
         report.stop = "Запись в машину запрещена, пока причины выше не устранены."
+        if {blocker.code for blocker in blockers} <= FIXABLE_BLOCKERS:
+            report.retry = "Устраните у машины: " + " ".join(b.message for b in blockers)
         return 2
     return _write(context, profile, caps, facts=analyze(outputs(probes)), emulator=emulator)
 
@@ -774,12 +829,24 @@ def _reboot_and_verify(
     if not base._confirm(question, assume_yes=args.yes):
         report.reboot = f"оператор отказался. {later}"
         return "open"
+
+    def bring_driver() -> str | None:
+        try:
+            ensure_driver_profile(device, preferred=driver, sleep=base.SLEEP, notify=base._print)
+        except DriverProfileError as exc:
+            saved = save_diagnostics(device, context.directory)
+            return f"{exc} Сырой вывод: {saved}."
+        return None
+
+    hooks = context.hooks
     problem = wait_until_booted(
         device,
         device,
         driver_user_id=driver,
         sleep=base.SLEEP,
         notify=base._print,
+        bring_driver=bring_driver,
+        restore_link=None if hooks is None else lambda: hooks.restore_link(context),
     )
     if problem is not None:
         report.reboot = problem
@@ -897,4 +964,9 @@ def add_visit_options(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=0.0,
         help="поправка ATRV к мультиметру, от -0,5 до +0,5 В",
+    )
+    parser.add_argument(
+        "--driver-user",
+        type=int,
+        help="номер профиля водителя Android, если на экране гость и программа не выбрала сама",
     )

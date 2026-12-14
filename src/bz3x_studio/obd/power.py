@@ -95,20 +95,34 @@ def _read(path: Path) -> str | None:
         return None
 
 
+def restore_state(previous: int) -> int:
+    """Что вернуть в SetThreadExecutionState после работы.
+
+    Прежнее состояние без ES_CONTINUOUS нельзя передавать как есть: такой вызов только
+    сбрасывает таймер простоя один раз, а наш постоянный запрет сна остаётся до конца
+    процесса. Поэтому возвращается ES_CONTINUOUS с прежними постоянными флагами или без них.
+    """
+    previous &= 0xFFFFFFFF
+    if previous & ES_CONTINUOUS:
+        return ES_CONTINUOUS | (previous & (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED))
+    return ES_CONTINUOUS
+
+
 @contextmanager
 def keep_awake() -> Iterator[bool]:
     """Запрет сна Windows на время работы; после выхода прежний режим. True: запрет включён."""
     if sys.platform != "win32":
         yield False
         return
-    kernel = ctypes.windll.kernel32
-    previous = kernel.SetThreadExecutionState(
-        ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
-    )
+    function = ctypes.windll.kernel32.SetThreadExecutionState
+    # EXECUTION_STATE — беззнаковое 32-битное: без этого ES_CONTINUOUS читается как минус.
+    function.restype = ctypes.c_uint32
+    function.argtypes = [ctypes.c_uint32]
+    previous = int(function(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED))
     try:
         yield previous != 0
     finally:
-        kernel.SetThreadExecutionState(previous if previous else ES_CONTINUOUS)
+        function(restore_state(previous))
 
 
 @dataclass(frozen=True, slots=True)

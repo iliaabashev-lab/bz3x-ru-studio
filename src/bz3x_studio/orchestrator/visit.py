@@ -37,7 +37,6 @@ from bz3x_studio.orchestrator.actions import (
     ActionContext,
     ActionError,
     DeviceLost,
-    describe_action,
     read_package_user_state,
     run_checked,
     verify_action,
@@ -66,6 +65,8 @@ BOOT_POLL_S = 5.0
 BOOT_TIMEOUT_S = 300.0
 STABLE_POLLS = 3
 USER_TIMEOUT_S = 180.0
+# Столько система сама выводит после загрузки начальный профиль; дальше программа переключает сама.
+DRIVER_SETTLE_S = 60.0
 WAIT_DEVICE_TIMEOUT_S = 300.0
 # adb reboot идёт мимо штатного выключения Android, и system_server не дописывает на диск то,
 # что откладывает: разрешения до 2 с, белый список энергосбережения 5 с, состояние пакетов
@@ -238,8 +239,16 @@ def wait_until_booted(
     driver_user_id: int,
     sleep: Callable[[float], None],
     notify: Callable[[str], None],
+    bring_driver: Callable[[], str | None] | None = None,
+    restore_link: Callable[[], str | None] | None = None,
 ) -> str | None:
-    """Перезагрузка магнитолы и ожидание водителя на экране; None, если всё поднялось."""
+    """Перезагрузка магнитолы и ожидание водителя на экране; None, если всё поднялось.
+
+    bring_driver: если после загрузки на экране гость, а не водитель, программа сама
+    переключает магнитолу на водителя (car/driver_profile.py); вернёт текст проблемы или None.
+    restore_link: adb не вернулся после перезагрузки (служебный режим USB закрылся вместе с
+    ней): автопилот снова включает его через ELS27; вернёт текст проблемы или None.
+    """
     notify(f"Жду {FLUSH_BEFORE_REBOOT_S:.0f} с: Android сохраняет записанное на диск ...")
     try:
         run_checked(shell, "appops", "write-settings")
@@ -251,6 +260,12 @@ def wait_until_booted(
     notify("Перезагружаю магнитолу (обычная перезагрузка Android) ...")
     device.reboot()
     waited = device.wait_for_device(WAIT_DEVICE_TIMEOUT_S)
+    if waited.returncode != 0 and restore_link is not None:
+        notify("Магнитола не вернулась на связь по adb: снова включаю служебный режим USB ...")
+        problem = restore_link()
+        if problem is not None:
+            return f"машина не вернулась на связь после перезагрузки: {problem}"
+        waited = device.wait_for_device(WAIT_DEVICE_TIMEOUT_S)
     if waited.returncode != 0:
         return "машина не вернулась на связь после перезагрузки: " + (
             waited.stderr.strip() or "нет ответа"
@@ -262,19 +277,29 @@ def wait_until_booted(
     ):
         return f"магнитола не загрузилась за {BOOT_TIMEOUT_S:.0f} с"
     notify("Магнитола загрузилась, жду профиль водителя на экране ...")
+
+    def driver_on_screen() -> bool:
+        return run_checked(shell, "am", "get-current-user").strip() == str(driver_user_id)
+
     # Android 11 через секунды после загрузки перезапускает adbd, и связь на миг пропадает:
     # проверка записанного начинается, только когда водитель на экране STABLE_POLLS опросов подряд.
-    if not _poll(
-        lambda: run_checked(shell, "am", "get-current-user").strip() == str(driver_user_id),
-        USER_TIMEOUT_S,
-        sleep,
-        need=STABLE_POLLS,
-    ):
-        return (
-            f"после загрузки на экране не водитель (ждал {USER_TIMEOUT_S:.0f} с): "
-            "войдите в профиль водителя и нажмите кнопку ещё раз"
-        )
-    return None
+    first_wait = USER_TIMEOUT_S if bring_driver is None else DRIVER_SETTLE_S
+    if _poll(driver_on_screen, first_wait, sleep, need=STABLE_POLLS):
+        return None
+    if bring_driver is not None:
+        notify("После загрузки на экране не водитель: переключаю магнитолу на профиль водителя ...")
+        try:
+            problem = bring_driver()
+        except ActionError as exc:
+            problem = str(exc)
+        if problem is not None:
+            return f"после загрузки на экране не водитель, переключить не удалось: {problem}"
+        if _poll(driver_on_screen, USER_TIMEOUT_S, sleep, need=STABLE_POLLS):
+            return None
+    return (
+        f"после загрузки на экране не водитель (ждал {USER_TIMEOUT_S:.0f} с): "
+        "войдите в профиль водителя и нажмите кнопку ещё раз"
+    )
 
 
 def _poll(
@@ -297,14 +322,6 @@ def _poll(
             return True
         sleep(BOOT_POLL_S)
     return False
-
-
-def verify_persistence(ctx: ActionContext, directories: Sequence[Path]) -> list[str]:
-    """Повторная проверка проверенных шагов визита после перезагрузки."""
-    return [
-        f"{item.module}, шаг {item.seq} ({describe_action(item.action)}): {item.text}"
-        for item in persistence_mismatches(ctx, directories)
-    ]
 
 
 def persistence_mismatches(ctx: ActionContext, directories: Sequence[Path]) -> list[Mismatch]:

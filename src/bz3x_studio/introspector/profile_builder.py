@@ -121,12 +121,14 @@ def _settings_map(text: str) -> dict[str, str]:
 
 
 def _attestation(
-    attestation_id: str, statement: str, passed: bool, answers: OperatorAnswers
+    attestation_id: str, statement: str, passed: bool | None, answers: OperatorAnswers
 ) -> dict[str, Any]:
+    """passed=None: оператор ответил «не проверить» (только данные владельца)."""
+    result = "unchecked" if passed is None else "passed" if passed else "failed"
     return {
         "attestation_id": attestation_id,
         "statement": statement,
-        "result": "passed" if passed else "failed",
+        "result": result,
         "operator": answers.operator[:80] or "оператор",
         "at": answers.answered_at.isoformat(),
     }
@@ -613,6 +615,13 @@ def build_profile(
             answers,
         ),
     ]
+    unchecked = [item["statement"] for item in attestations if item["result"] == "unchecked"]
+    if unchecked:
+        notes.append(
+            "Оператор не смог проверить без входа в профиль владельца: "
+            + "; ".join(unchecked)
+            + ". Запись разрешена, после визита проверьте это вместе с владельцем."
+        )
     if vin_source == "operator_document":
         attestations.append(
             _attestation(ATT_VIN, f"VIN по документам: {mask_vin(registry_vin)}", True, answers)

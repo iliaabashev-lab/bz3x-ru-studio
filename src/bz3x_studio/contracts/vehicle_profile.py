@@ -81,6 +81,8 @@ class AttestationResult(StrEnum):
     PASSED = "passed"
     FAILED = "failed"
     NOT_APPLICABLE = "not_applicable"
+    # Оператор не смог проверить (данные владельца без входа в его профиль): только предупреждение.
+    UNCHECKED = "unchecked"
 
 
 class Attestation(Contract):

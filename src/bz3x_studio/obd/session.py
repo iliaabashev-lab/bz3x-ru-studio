@@ -269,8 +269,9 @@ class ProcedureResult:
 
 
 FALLBACK = (
-    "ГУ отказало в служебной процедуре. Запасной путь: включите отладку по Wi-Fi и "
-    "запустите с --adb-address IP:5039, или поставьте прошивку флешкой (кнопка 0-ФЛЕШКА)."
+    "ГУ отказало в служебной процедуре, повторять её нельзя: повторы продлевают блокировку "
+    "доступа ЭБУ. Запасной путь без лишних проводов: «Отладка по USB» в меню ГУ и автопилот "
+    "ещё раз (процедура не понадобится) или отладка по Wi-Fi и --adb-address IP:5039."
 )
 
 
@@ -323,10 +324,20 @@ def run_procedure(
     except NegativeResponse as exc:
         return _refused(session, name, exc, steps)
     except NoResponse as exc:
+        # ГУ могло остаться в расширенной сессии: вернуть 1001, не дожидаясь таймера S3.
+        _back_to_default(session, steps)
         return ProcedureResult(name, session.bus, "no_response", str(exc), steps)
     except ObdError as exc:
         _back_to_default(session, steps)
         return ProcedureResult(name, session.bus, "error", str(exc), steps)
+
+
+def remeasure_voltage(session: ObdSession) -> VoltageReading:
+    """Новый замер ATRV (оператор включил READY): зона и напряжение для паспорта."""
+    with session.client.lock:
+        raw = session.adapter.read_voltage()
+    session.voltage = classify_voltage(raw, session.voltage.offset_v)
+    return session.voltage
 
 
 def _prepare_usb(

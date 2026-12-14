@@ -5,8 +5,8 @@
 2. один ATZ, затем ATE0, ATL0, ATS0, ATH1, ATAL, ATCAF1, ATAT1;
 3. STI: STN, только если в ответе есть «STN» и нет «?» или ERROR;
 4. 40 локальных запросов (ATRV) без единой потери, иначе кабель не годится;
-5. шина и адреса: ATSP6 или STP 53 + STPBR, ATSH/ATCRA/ATFCSH/ATFCSD/ATFCSM, у STN ещё
-   STCFCPC и STCFCPA. При смене шины всё задаётся заново.
+5. шина и адреса: ATSP6 или STP 53 + STPBR, у STN затем STFAC, ATSH/ATCRA/ATFCSH/ATFCSD/
+   ATFCSM, у STN ещё STCFCPC и STCFCPA. При смене шины всё задаётся заново.
 """
 
 from __future__ import annotations
@@ -172,6 +172,10 @@ class ElmAdapter:
                 commands.append(f"STPBR {bus.stn_baud}")
         else:
             commands.append(f"ATSP{bus.elm_protocol}")
+        if self.is_stn:
+            # Порядок «шина → фильтры»: фильтры прошлой шины (HS-CAN) не должны пропускать
+            # или глушить кадры на новой (MS-CAN). STFAC чистит их до новых адресов.
+            commands.append("STFAC")
         commands += [
             f"ATSH{ecu.tx_id}",
             f"ATCRA{ecu.rx_id}",
