@@ -221,3 +221,4 @@ jobs:
             ${{ runner.temp }}/bz3x-data/logs/
             ${{ runner.temp }}/bz3x-data/vehicles/
           if-no-files-found: warn
+          retention-days: 7
