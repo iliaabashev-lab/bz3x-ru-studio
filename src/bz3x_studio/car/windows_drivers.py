@@ -140,6 +140,8 @@ def _native_machine() -> int | None:
 
     Программа x64 на ноутбуке с ARM идёт в эмуляции и по platform.machine() видит AMD64.
     """
+    if sys.platform != "win32":
+        return None
     try:
         kernel32 = ctypes.WinDLL("kernel32")
         kernel32.GetCurrentProcess.restype = ctypes.c_void_p
