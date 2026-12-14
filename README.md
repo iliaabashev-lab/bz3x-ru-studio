@@ -35,6 +35,7 @@ AAOS 14. На настоящей машине программа ещё не з�
 | Слой автономности | `modules/autonomy.py`, `localization/audit.py` | Сервер времени, часовой пояс, фон приложений; аудит русификации и ветки прошивки S273 |
 | Диагностика ELS27 | `src/bz3x_studio/obd/`, `cli_obd.py` | ELM327/STN через pyserial, ISO-TP, UDS с ожиданием `7F xx 78`, коды ошибок по-русски, напряжение бортсети, импорт журналов |
 | Автопилот | `cli_autopilot.py` | Визит одной кнопкой: ELS27 → служебный режим USB → тест кабеля → сверка VIN → кнопка 3 → коды после визита |
+| Кнопка ОТКАТ | `cli_visit._undo` | `autopilot --undo` и `run --undo`: все прогоны машины откатываются по журналам, новые первыми, затем перезагрузка |
 | Цифровой двойник | `src/bz3x_studio/twin/` | AAOS 14 в эмуляторе: экран и приборка, водитель не id 10, без root, SELinux enforcing, 10 искусственных сбоев |
 
 JSON Schema контрактов для Android-части лежат в `schemas/`. Тест в CI падает,
@@ -86,6 +87,8 @@ bz3x-studio run [--dry-run] [--only center,cluster,voice,apps] [--no-reboot]
 bz3x-studio autopilot [--dry-run] [--adb-address IP:5039] [--clear-dtc]
           [--hard-reset] [--wait 120] [--obd-port] [--voltage-offset]
                                                    АВТОПИЛОТ-ELS27: визит через ELS27
+bz3x-studio autopilot --undo [--dry-run]           ОТКАТ: вернуть всё записанное программой
+bz3x-studio run --undo                             то же без ELS27, по одному кабелю USB
 bz3x-studio obd check [--port COMx] [--voltage-offset В]
                                                    ELS27: кабель, напряжение, VIN, коды
 bz3x-studio obd service --procedure prepare_usb_service|ecu_hard_reset [--apply --yes]

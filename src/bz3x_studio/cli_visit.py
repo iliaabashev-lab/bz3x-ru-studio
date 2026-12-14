@@ -69,6 +69,7 @@ from bz3x_studio.modules.cluster import plan_cluster, read_cluster_state
 from bz3x_studio.modules.keyboard import KEYBOARD_IMES
 from bz3x_studio.modules.voice import plan_voice, read_voice_state
 from bz3x_studio.orchestrator.actions import (
+    DEFAULT_SDK,
     SESSION_LEDGER,
     ActionContext,
     ActionError,
@@ -84,8 +85,9 @@ from bz3x_studio.orchestrator.invariants import (
     failed_runs,
     take_baseline,
 )
+from bz3x_studio.orchestrator.plan import list_runs, load_run
 from bz3x_studio.orchestrator.preflight import factory_ref, open_visit
-from bz3x_studio.orchestrator.report import VisitReport, write_report
+from bz3x_studio.orchestrator.report import VisitReport, module_title, write_report
 from bz3x_studio.orchestrator.session import LEASE_FILE, write_session
 from bz3x_studio.orchestrator.visit import (
     ModuleOutcome,
@@ -99,6 +101,7 @@ from bz3x_studio.orchestrator.visit import (
     overlay_changes,
     persistence_mismatches,
     rollback_runs,
+    run_states,
     unfinished_runs,
     wait_until_booted,
 )
@@ -491,6 +494,8 @@ def _visit(context: _Context) -> int:
         if conflict is not None:
             report.stop = conflict
             return 2
+    if getattr(args, "undo", False):
+        return _undo(context, caps)
     answers = base._operator_answers(args)
     if answers is None:
         report.stop = (
@@ -542,6 +547,139 @@ def _visit(context: _Context) -> int:
             report.retry = "Устраните у машины: " + " ".join(b.message for b in blockers)
         return 2
     return _write(context, profile, caps, facts=analyze(outputs(probes)), emulator=emulator)
+
+
+UNDO_REBOOT_QUESTION = (
+    "Перезагрузить магнитолу, чтобы вернулся прежний язык? Если машина скачала обновление ПО "
+    "и ждёт его установки, ответьте «нет» и перезапустите машину позже"
+)
+
+
+def _undo(context: _Context, caps: Capabilities) -> int:
+    """Кнопка ОТКАТ: всё, что программа записала в эту машину, возвращается, новое первым.
+
+    Откат идёт по журналам прогонов (WAL), как автооткат визита: каждый шаг проверяется в
+    машине, обрыв связи продолжается следующим нажатием с того же шага. Затем перезагрузка,
+    чтобы вернулся прежний язык. Сухой прогон только перечисляет, что будет возвращено.
+    """
+    args, device, report = context.args, context.device, context.report
+    report.undo = True
+    report.excluded = []
+    vehicle = context.vehicle
+    vehicle_dir = base._layout().vehicle_dir(vehicle.vehicle_key)
+    pending: list[Path] = []
+    plan: list[str] = []
+    drivers: set[int] = set()
+    fingerprints: set[str] = set()
+    for directory in list_runs(vehicle_dir):
+        manifest, info = load_run(directory)
+        steps = manifest.rollback_plan(run_states(directory, manifest))
+        if not steps:
+            continue
+        pending.append(directory)
+        drivers.add(manifest.driver_user_id)
+        fingerprints.add(manifest.build_fingerprint)
+        stamp = manifest.created_at.strftime("%Y-%m-%d %H:%M UTC")
+        plan.append(f"{module_title(info.module)} ({stamp}): вернуть шагов {len(steps)}")
+    if not pending:
+        report.sections.append(
+            (
+                "Откат",
+                ["Откатывать нечего: записей программы в этой машине нет или они уже возвращены."],
+            )
+        )
+        return 0
+    report.sections.append(("Что вернётся, новое первым", list(reversed(plan))))
+    serial = caps.props.get("ro.serialno") or caps.props.get("ro.boot.serialno") or ""
+    if vehicle.device_serial is not None and serial != vehicle.device_serial:
+        report.stop = (
+            f"Подключена другая магнитола: серийный номер {serial or 'не прочитан'}, у этой "
+            f"машины {vehicle.device_serial}. Откат не начат."
+        )
+        return 2
+    live = caps.props.get("ro.build.fingerprint", "")
+    if fingerprints != {live}:
+        report.stop = (
+            f"ПО магнитолы сменилось после записи программы (сейчас {live or 'не прочитано'}). "
+            "Журнал отката рассчитан на прежнюю сборку, поэтому откат не начат и в машине "
+            "ничего не менялось."
+        )
+        return 2
+    if len(drivers) != 1:
+        report.stop = (
+            f"Программа писала в разные профили водителя ({sorted(drivers)}): откат по одному "
+            "нажатию не начат, нужен разбор по журналам (loc status)."
+        )
+        return 2
+    driver = drivers.pop()
+    report.driver_user_id = driver
+    if args.dry_run:
+        return 0
+    question = f"Вернуть машину в состояние до программы (прогонов: {len(pending)})?"
+    if not base._confirm(question, assume_yes=args.yes):
+        report.stop = "Оператор отказался от отката, в машине ничего не менялось."
+        return 2
+    base._driver_on_screen(device, driver, context.directory)
+    with base._open_registry() as registry:
+        visit = open_visit(registry, vehicle.vehicle_key)
+    ctx = ActionContext(
+        device,
+        assets=asset_resolver(context.repo, context.catalog),
+        sessions_file=vehicle_dir / SESSION_LEDGER,
+        secrets=secret_resolver(),
+        sdk=caps.sdk or DEFAULT_SDK,
+    )
+    with write_session(device, vehicle_dir / LEASE_FILE, base._print):
+        try:
+            done = rollback_runs(pending, ctx=ctx, notify=base._print)
+        except ActionError as exc:
+            report.stop = f"Откат прерван: {exc}"
+            report.retry = (
+                "Проверьте кабель USB к магнитоле и нажмите Enter: откат продолжится с того "
+                "же шага."
+            )
+            return 2
+    report.sections.append(("Откат", done))
+    if visit is not None:
+        with base._open_registry() as registry:
+            registry.finish_visit(visit.visit_id, status="rolled_back", pdi_status="failed")
+        report.visit_status = "закрыт: откачен"
+    later = "Прежний язык вернётся после перезапуска магнитолы."
+    if args.no_reboot or not isinstance(device, Rebootable):
+        report.reboot = f"не выполнялась. {later}"
+        return report.exit_code()
+    if not base._confirm(UNDO_REBOOT_QUESTION, assume_yes=args.yes):
+        report.reboot = f"оператор отказался. {later}"
+        return report.exit_code()
+
+    def bring_driver() -> str | None:
+        try:
+            ensure_driver_profile(device, preferred=driver, sleep=base.SLEEP, notify=base._print)
+        except DeviceLost:
+            raise
+        except (DriverProfileError, ActionError) as exc:
+            return str(exc)
+        return None
+
+    hooks = context.hooks
+    problem = wait_until_booted(
+        device,
+        device,
+        driver_user_id=driver,
+        sleep=base.SLEEP,
+        notify=base._print,
+        bring_driver=bring_driver,
+        restore_link=None if hooks is None else lambda: hooks.restore_link(context),
+    )
+    if problem is not None:
+        report.reboot = problem
+        report.warnings.append(
+            f"Откат записан, но после перезагрузки: {problem}. Если экран магнитолы не ожил "
+            "за 5 минут, выключите машину, закройте её на минуту и включите снова."
+        )
+        return 1
+    report.reboot = "выполнена, магнитола загрузилась, на экране водитель."
+    return report.exit_code()
 
 
 def _dry_run(context: _Context, profile: VehicleProfile, caps: Capabilities) -> int:
@@ -959,6 +1097,11 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
 
 def add_visit_options(parser: argparse.ArgumentParser) -> None:
     """Общие ключи визита для run и autopilot."""
+    parser.add_argument(
+        "--undo",
+        action="store_true",
+        help="кнопка ОТКАТ: вернуть всё, что программа записала в машину, и перезагрузить её",
+    )
     parser.add_argument(
         "--timezone",
         default=DEFAULT_TIMEZONE,

@@ -235,17 +235,27 @@ jobs:
           [ -n "$log" ] || { echo "журнал Тои не забран"; exit 1; }
           echo "журнал Тои: $log"; tail -40 "$log"
 
-      - name: Откат всех прогонов
+      - name: Кнопка ОТКАТ (все прогоны одним нажатием, перезагрузка)
         run: |
           uv run --no-sync bz3x-studio loc status | tee "$OUT/status.txt"
-          ids=$(sed -n 's/^Прогон \([^ ]*\) .*/\1/p' "$OUT/status.txt" | tac)
-          [ -n "$ids" ] || { echo "прогонов нет"; exit 1; }
-          for id in $ids; do
-            echo "== откат $id"
-            uv run --no-sync bz3x-studio loc rollback --run "$id" --yes --allow-emulator \
-              --serial "$SERIAL" --adb-port "$ADB_PORT" --wait 120
-          done
+          grep -q '^Прогон ' "$OUT/status.txt" || { echo "прогонов нет"; exit 1; }
+          set +e
+          uv run --no-sync bz3x-studio run --undo --allow-emulator --serial "$SERIAL" \
+            --adb-port "$ADB_PORT" --wait 300 --yes --operator ci 2>&1 | tee "$OUT/undo-1.txt"
+          code=${PIPESTATUS[0]}
+          echo "код выхода отката: $code"
+          [ "$code" -eq 0 ] || exit 1
+          grep -q "ИТОГ: машина возвращена в состояние до программы." "$OUT/undo-1.txt" || exit 1
+          grep -q "Перезагрузка: выполнена" "$OUT/undo-1.txt" || exit 1
           uv run --no-sync bz3x-studio loc status | tee "$OUT/status-after.txt"
+          if grep -E '^  [0-9]+\. (записан|проверен|пишется|откатывается) ' "$OUT/status-after.txt"; then
+            echo "после отката остались невозвращённые шаги"; exit 1
+          fi
+          # Второе нажатие: откатывать нечего, магнитола не перезагружается.
+          uv run --no-sync bz3x-studio run --undo --allow-emulator --serial "$SERIAL" \
+            --adb-port "$ADB_PORT" --wait 120 --yes --operator ci 2>&1 | tee "$OUT/undo-2.txt"
+          code=${PIPESTATUS[0]}
+          [ "$code" -eq 0 ] && grep -q "Откатывать нечего" "$OUT/undo-2.txt" || exit 1
 
       - name: Всё ли вернулось
         run: |

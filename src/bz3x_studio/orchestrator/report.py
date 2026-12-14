@@ -58,6 +58,8 @@ class VisitReport:
     warnings: list[str] = field(default_factory=list)
     # Дополнительные разделы (автопилот: ELS27, коды неисправностей до и после).
     sections: list[tuple[str, list[str]]] = field(default_factory=list)
+    # Кнопка ОТКАТ: визит не пишет новое, а возвращает всё записанное программой.
+    undo: bool = False
 
     @property
     def attention(self) -> list[str]:
@@ -81,6 +83,10 @@ class VisitReport:
                 "ИТОГ: работа не закончена. Устраните причину остановки и нажмите кнопку ещё раз."
             )
         attention = self.attention
+        if self.undo and not self.dry_run:
+            if attention:
+                return "ИТОГ: откат записан, но не всё проверено: " + "; ".join(attention) + "."
+            return "ИТОГ: машина возвращена в состояние до программы."
         if self.dry_run:
             head = "ИТОГ: сухой прогон закончен, в машину ничего не записано."
             return head + (" Помешает записи: " + "; ".join(attention) + "." if attention else "")
@@ -94,9 +100,7 @@ class VisitReport:
     def render(self) -> str:
         lines = [
             f"Отчёт визита {self.stamp}",
-            "Режим: сухой прогон, в машину ничего не записано."
-            if self.dry_run
-            else "Режим: запись в машину с журналом отката.",
+            _mode(dry_run=self.dry_run, undo=self.undo),
             f"Машина: {self.model}, VIN {self.vin_masked}",
         ]
         if self.serial:
@@ -145,6 +149,17 @@ class VisitReport:
         if self.debug_log is not None:
             lines += ["", f"Журнал команд adb: {self.debug_log}"]
         return "\n".join(lines) + "\n"
+
+
+def _mode(*, dry_run: bool, undo: bool) -> str:
+    if undo:
+        what = "откат всего, что программа записала в машину"
+        return f"Режим: {what}" + (
+            " (сухой прогон, в машину ничего не записано)." if dry_run else "."
+        )
+    if dry_run:
+        return "Режим: сухой прогон, в машину ничего не записано."
+    return "Режим: запись в машину с журналом отката."
 
 
 def module_title(module: str) -> str:
