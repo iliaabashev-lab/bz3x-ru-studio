@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from dataclasses import dataclass
 
 import serial
@@ -18,6 +19,8 @@ from bz3x_studio.obd.transport import ObdError
 # FTDI по умолчанию держит байты 16 мс: ответ ISO-TP приходит рывками.
 LATENCY_NORMAL_MS = (1, 2)
 LATENCY_WARN_ABOVE_MS = 4
+# Запись в адаптер: сколько ждать, пока байты уйдут из буфера порта.
+WRITE_TIMEOUT_S = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +64,9 @@ class SerialTransport:
 
     def __init__(self, device: str, baud: int = 115200) -> None:
         try:
-            self._port = serial.Serial(device, baudrate=baud, timeout=0.1, write_timeout=2.0)
+            self._port = serial.Serial(
+                device, baudrate=baud, timeout=0.1, write_timeout=WRITE_TIMEOUT_S
+            )
         except serial.SerialException as exc:
             raise ObdError(f"порт {device} не открылся: {exc}") from exc
         self._device = device
@@ -79,9 +84,30 @@ class SerialTransport:
     def write(self, data: bytes) -> None:
         try:
             self._port.write(data)
-            self._port.flush()
         except serial.SerialException as exc:
             raise ObdError(f"{self._device}: запись не прошла: {exc}") from exc
+        self._drain()
+
+    def _drain(self) -> None:
+        """Ждёт, пока байты уйдут в адаптер, не дольше WRITE_TIMEOUT_S.
+
+        serial.flush() ждёт без предела (цикл по out_waiting в Windows, tcdrain в Linux и
+        macOS): зависший адаптер остановил бы программу навсегда.
+        """
+        deadline = time.monotonic() + WRITE_TIMEOUT_S
+        while True:
+            try:
+                waiting = int(self._port.out_waiting)
+            except (OSError, serial.SerialException, ValueError):
+                return  # драйвер не сообщает очередь: запись уже прошла с write_timeout
+            if waiting <= 0:
+                return
+            if time.monotonic() >= deadline:
+                raise ObdError(
+                    f"{self._device}: адаптер не принимает данные {WRITE_TIMEOUT_S:.0f} с "
+                    "(кабель выдернут или адаптер завис)"
+                )
+            time.sleep(0.005)
 
     def read(self, size: int, timeout_s: float) -> bytes:
         try:

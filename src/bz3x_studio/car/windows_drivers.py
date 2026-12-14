@@ -30,6 +30,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from bz3x_studio.proc import run_bounded
+
 DRIVERS_DIR = "drivers"
 _CATALOG = "https://catalog.s.download.windowsupdate.com"
 # Коды pnputil: 0 готово, 259 нечего обновлять (устройства нет), 3010 и 1641 нужна перезагрузка.
@@ -173,15 +175,7 @@ def _run(argv: Sequence[str], timeout_s: float) -> tuple[int, str]:
     # pnputil пишет в кодировке консоли (cp866 в русской Windows).
     encoding = "oem" if sys.platform == "win32" else "utf-8"
     try:
-        done = subprocess.run(  # noqa: S603 (argv без оболочки, путь к pnputil из SystemRoot)
-            list(argv),
-            capture_output=True,
-            text=True,
-            encoding=encoding,
-            errors="replace",
-            timeout=timeout_s,
-            check=False,
-        )
+        done = run_bounded(argv, timeout_s, encoding=encoding)
     except subprocess.TimeoutExpired:
         return -1, f"pnputil не ответил за {timeout_s:.0f} с"
     except OSError as exc:

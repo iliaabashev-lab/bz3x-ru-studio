@@ -14,6 +14,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from bz3x_studio.proc import run_bounded
 from bz3x_studio.twin.parity import (
     PARITY_PROBES,
     ParityFacts,
@@ -73,15 +74,7 @@ def _remote_head(command: str) -> str:
 
 
 def subprocess_executor(argv: Sequence[str], timeout: float) -> CommandResult:
-    completed = subprocess.run(  # noqa: S603 (argv без оболочки, из своего кода)
-        list(argv),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        check=False,
-    )
+    completed = run_bounded(argv, timeout)
     return CommandResult(tuple(argv), completed.returncode, completed.stdout, completed.stderr)
 
 

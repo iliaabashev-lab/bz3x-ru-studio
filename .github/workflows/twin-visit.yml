@@ -175,6 +175,38 @@ jobs:
           check "падений Тои нет (буфер crash)" '! grep -q "$PKG" "$OUT/crash-after-run.txt"'
           D dumpsys activity services "$PKG" > "$OUT/toy-services.txt" || true
           check "служба голоса запущена" 'grep -q "VoiceService" "$OUT/toy-services.txt"'
+          # Клавиатура на экране: поиск в Настройках, его поле ввода получает фокус.
+          # Пока мягкая проверка: предупреждение, а не падение прогона.
+          kb_on_screen() {
+            D am start --user "$U" -W -a android.settings.SETTINGS > /dev/null || return 1
+            sleep 4
+            D uiautomator dump /data/local/tmp/ui.xml > /dev/null 2>&1 || { sleep 3; D uiautomator dump /data/local/tmp/ui.xml > /dev/null 2>&1; } || return 1
+            D cat /data/local/tmp/ui.xml > "$OUT/settings-ui.xml" || return 1
+            python3 - "$OUT/settings-ui.xml" > "$OUT/search-tap.txt" <<'PY' || return 1
+          import re, sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          for node in root.iter("node"):
+              words = " ".join(node.get(k, "") for k in ("resource-id", "content-desc", "text")).lower()
+              if "search" in words or "поиск" in words:
+                  x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
+                  print((x1 + x2) // 2, (y1 + y2) // 2)
+                  break
+          else:
+              sys.exit(1)
+          PY
+            D input tap $(cat "$OUT/search-tap.txt") || return 1
+            sleep 4
+            D dumpsys input_method > "$OUT/ime-shown.txt"
+            timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p > "$OUT/keyboard-on-screen.png" || true
+            grep -q "mInputShown=true" "$OUT/ime-shown.txt" && grep -q "mCurMethodId=$KB_IME" "$OUT/ime-shown.txt"
+          }
+          if kb_on_screen; then
+            echo "ДА  HeliBoard открывается на экране (поле поиска в Настройках)"
+          else
+            echo "::warning::HeliBoard на экране не подтверждена (поиск в Настройках): см. ime-shown.txt и settings-ui.xml"
+          fi
+          D input keyevent KEYCODE_BACK > /dev/null || true
+          D input keyevent KEYCODE_HOME > /dev/null || true
           timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p > "$OUT/screen-after-run.png" || true
           exit $fail
 
