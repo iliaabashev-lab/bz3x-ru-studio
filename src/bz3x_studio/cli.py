@@ -137,6 +137,7 @@ from bz3x_studio.twin.runner import (
     provision,
 )
 from bz3x_studio.twin.sdk import SdkInstallError, install_package
+from bz3x_studio.winconsole import disable_quick_edit
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 ENV_TWIN_HOME = "BZ3X_TWIN_HOME"
@@ -1429,8 +1430,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
+    # Щелчок мышью в окне cmd не должен останавливать работу с машиной.
+    disable_quick_edit()
     try:
         result: int = args.handler(args)
+    except KeyboardInterrupt:
+        _print(
+            "\nОстановлено оператором (Ctrl+C). Если шла запись в машину, нажмите ту же "
+            "кнопку ещё раз: визит допишет начатый прогон по журналу или откатит его."
+        )
+        return 130
     except (
         CliError,
         RegistryError,
