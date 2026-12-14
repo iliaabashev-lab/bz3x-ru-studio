@@ -27,10 +27,13 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     env:
-      BZ3X_BUNDLE: ${{ runner.temp }}\bundle
       PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v7
+
+      - name: Папка переноса во временной папке
+        shell: bash
+        run: echo "BZ3X_BUNDLE=${RUNNER_TEMP//\\//}/bundle" >> "$GITHUB_ENV"
 
       - uses: astral-sh/setup-uv@v7
         with:
