@@ -35,6 +35,10 @@ _CATALOG = "https://catalog.s.download.windowsupdate.com"
 # Коды pnputil: 0 готово, 259 нечего обновлять (устройства нет), 3010 и 1641 нужна перезагрузка.
 PNPUTIL_OK = frozenset({0, 259, 1641, 3010})
 ERROR_CANCELLED = 1223  # оператор нажал «Нет» в окне Windows
+PNPUTIL_TIMEOUT_S = 180
+# Пакет без подписи WHQL: Windows спрашивает «Установить программное обеспечение …?»,
+# pnputil ждёт ответа оператора.
+PROMPT_TIMEOUT_S = 600
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +50,7 @@ class DriverPackage:
     cab_url: str | None = None
     cab_sha256: str | None = None
     zip_prefix: str | None = None  # архив zip вместо CAB: папка внутри архива
+    publisher: str | None = None  # не WHQL: Windows спросит про этого издателя
 
     def path(self, root: Path) -> Path:
         return root.joinpath(*self.folder)
@@ -78,6 +83,7 @@ PACKAGES: tuple[DriverPackage, ...] = (
         "https://dl.google.com/android/repository/usb_driver_r13-windows.zip",
         "360b01d3dfb6c41621a3a64ae570dfac2c9a40cca1b5a1f136ae90d02f5e9e0b",
         "usb_driver/",
+        "Google LLC",
     ),
 )
 
@@ -183,19 +189,37 @@ def _run(argv: Sequence[str], timeout_s: float) -> tuple[int, str]:
     return done.returncode, (done.stdout or "") + (done.stderr or "")
 
 
-def install(root: Path, runner: Runner = _run) -> list[str]:
-    """Ставит пакеты, которых нет в Windows (нужны права администратора). Строки для журнала."""
+def install(
+    root: Path, runner: Runner = _run, notify: Callable[[str], None] | None = None
+) -> list[str]:
+    """Ставит пакеты, которых нет в Windows (нужны права администратора). Строки для журнала.
+
+    `notify` получает подсказку сразу, до окна Windows про издателя без WHQL.
+    """
     lines: list[str] = []
     for state in check(root, store_listing()):
         if state.staged or state.missing_files:
             continue
+        publisher = state.package.publisher
+        if publisher and notify is not None:
+            notify(
+                f"Сейчас Windows спросит, устанавливать ли программное обеспечение {publisher}: "
+                "нажмите «Установить»."
+            )
+        timeout_s = PROMPT_TIMEOUT_S if publisher else PNPUTIL_TIMEOUT_S
         for inf in state.package.infs:
             path = state.package.path(root) / inf
-            code, text = runner([pnputil(), "/add-driver", str(path), "/install"], 180)
+            code, text = runner([pnputil(), "/add-driver", str(path), "/install"], timeout_s)
             verdict = "готово" if code in PNPUTIL_OK else f"ошибка, код {code}"
             lines.append(f"{state.package.title}, {inf}: {verdict}")
             if code not in PNPUTIL_OK:
                 lines += ["    " + line for line in text.strip().splitlines()[-6:]]
+            if code == -1 and publisher:
+                lines.append(
+                    f"    Windows ждала ответа в окне про программное обеспечение {publisher} "
+                    "(оно могло открыться за другими окнами): запустите ДРАЙВЕРЫ.cmd ещё раз "
+                    "и нажмите «Установить»."
+                )
     return lines
 
 

@@ -17,7 +17,8 @@ from bz3x_studio import cli as base
 from bz3x_studio.bundle import Bundle, find_bundle
 from bz3x_studio.car import windows_drivers as drivers
 
-ELEVATED_TIMEOUT_S = 600
+# Запас на все пакеты, в том числе на ответ оператора в окне про издателя без WHQL.
+ELEVATED_TIMEOUT_S = 1200
 
 
 def _child_argv(bundle: Bundle, log: Path) -> list[str]:
@@ -42,7 +43,7 @@ def ensure_installed(bundle: Bundle) -> bool:
     if not drivers.pending(root):
         return True
     if drivers.is_admin():
-        for line in drivers.install(root):
+        for line in drivers.install(root, notify=base._print):
             base._print(line)
     else:
         base._print(
@@ -90,7 +91,7 @@ def cmd_drivers(args: argparse.Namespace) -> int:
         states = _print_status(root)
         return 1 if any(state.needs_install for state in states) else 0
     if args.elevated:
-        lines = drivers.install(root)
+        lines = drivers.install(root, notify=base._print)
         if args.log:
             Path(args.log).write_text("\n".join(lines) + "\n", encoding="utf-8")
         for line in lines:

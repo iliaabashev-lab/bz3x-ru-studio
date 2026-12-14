@@ -69,6 +69,21 @@ jobs:
           assert code == 7, code
           "
 
+      # На ноутбуке Windows спрашивает «Установить программное обеспечение Google LLC?»,
+      # оператор нажимает «Установить». В CI нажать некому: издатель из подписи самого
+      # пакета заранее добавлен в доверенные, только на этой машине CI.
+      - name: Только в CI — издатель Google LLC доверенный
+        shell: pwsh
+        run: |
+          $cat = Join-Path $env:BZ3X_BUNDLE 'runtime\windows-x86_64\usb_driver\androidwinusba64.cat'
+          $sig = Get-AuthenticodeSignature -FilePath $cat
+          if ($sig.Status -ne 'Valid') { throw "подпись каталога: $($sig.Status)" }
+          $sig.SignerCertificate.Subject
+          $cer = Join-Path $env:RUNNER_TEMP 'google-publisher.cer'
+          [IO.File]::WriteAllBytes($cer, $sig.SignerCertificate.Export('Cert'))
+          certutil -addstore TrustedPublisher $cer
+          if ($LASTEXITCODE -ne 0) { throw "certutil: $LASTEXITCODE" }
+
       - name: Установка тем же путём, что у оператора без прав администратора
         shell: bash
         run: |
@@ -80,6 +95,7 @@ jobs:
           windows_drivers.is_admin = lambda: False
           ok = cli_drivers.ensure_installed(find_bundle())
           print('итог', ok)
+          assert ok, 'не все драйверы встали'
           "
 
       - name: Что стоит в Windows
@@ -90,15 +106,12 @@ jobs:
           set -e
           grep -q "ДА   адаптер ELS27 (чип FTDI)" status.txt
           grep -q "ДА   клоны адаптера на чипе CH340" status.txt
+          grep -q "ДА   отладка USB головного устройства (Google)" status.txt
           ls /c/Windows/System32/DriverStore/FileRepository | grep -i -E "^(ftdibus|ftdiport|ch341ser|android_winusb)\.inf_"
-          if ! grep -q "ДА   отладка USB головного устройства" status.txt; then
-            echo "::warning::Google USB Driver подписан Google LLC, а не WHQL: без окна «Установить?» pnputil его не ставит. На ноутбуке Windows спросит, оператор нажмёт «Установить»."
-          fi
 
       - name: Повторный запуск ничего не ставит
         shell: bash
         run: |
-          if grep -q "ДА   отладка USB" status.txt; then
-            uv run --no-sync bz3x-studio drivers install | tee again.txt
-            grep -q "уже стоят в Windows" again.txt
-          fi
+          uv run --no-sync bz3x-studio drivers install | tee again.txt
+          grep -q "уже стоят в Windows" again.txt
+          uv run --no-sync bz3x-studio drivers status

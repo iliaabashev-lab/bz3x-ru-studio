@@ -67,6 +67,31 @@ def test_install_calls_pnputil_for_each_missing_inf(
     assert "Отказано в доступе." in lines[3]
 
 
+def test_google_prompt_waits_longer_and_explains_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lay_out(tmp_path)
+    monkeypatch.setattr(
+        drivers,
+        "store_listing",
+        lambda store=None: frozenset({"ftdibus.inf_x", "ftdiport.inf_x", "ch341ser.inf_x"}),
+    )
+    timeouts: list[float] = []
+    told: list[str] = []
+
+    def runner(argv: Sequence[str], timeout_s: float) -> tuple[int, str]:
+        timeouts.append(timeout_s)
+        return -1, f"pnputil не ответил за {timeout_s:.0f} с"
+
+    lines = drivers.install(tmp_path, runner, notify=told.append)
+    assert timeouts == [drivers.PROMPT_TIMEOUT_S], "окно Google ждёт оператора дольше"
+    assert len(told) == 1
+    assert "Google LLC" in told[0]
+    assert "«Установить»" in told[0]
+    assert "ошибка, код -1" in lines[0]
+    assert "запустите ДРАЙВЕРЫ.cmd ещё раз" in lines[-1]
+
+
 def test_pending_only_on_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lay_out(tmp_path)
     monkeypatch.setattr(drivers, "store_listing", lambda store=None: frozenset())
