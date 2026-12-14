@@ -81,10 +81,12 @@ jobs:
         continue-on-error: true
         run: uv run --no-sync bz3x-studio twin parity --profile "$PROFILE" --json "$OUT/parity.json"
 
-      - uses: actions/download-artifact@v4
+      - name: APK Тои из сборки apk (кэш Actions)
+        uses: actions/cache/restore@v4
         with:
-          name: toy-apk-twin
           path: ${{ runner.temp }}/apk
+          key: toy-apk-twin-${{ github.run_id }}
+          fail-on-cache-miss: true
 
       - name: Папка переноса двойника (каталог, пробный ключ, ответы оператора)
         run: |
@@ -214,6 +216,9 @@ jobs:
 
       - name: Отчёты и журналы
         if: always()
+        # Итог визита решают шаги выше; если место под артефакты занято, журналы
+        # не выгрузятся, но прогон от этого не краснеет.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: twin-visit

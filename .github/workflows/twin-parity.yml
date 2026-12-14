@@ -132,6 +132,8 @@ jobs:
 
       - name: Отчёт и журналы
         if: always()
+        # Итог решают шаги выше; занятое место под артефакты прогон не красит.
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: parity-${{ matrix.profile }}

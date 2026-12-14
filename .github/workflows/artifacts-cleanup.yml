@@ -1,0 +1,37 @@
+name: artifacts-cleanup
+
+# Освобождает место под артефакты Actions: удаляет копии APK, которые двойник
+# (twin-visit) выгружал себе до перехода на кэш, и печатает, что осталось.
+# Сборки Тоя по ветке и тегу (toy-apk) не трогает. Квоту GitHub пересчитывает
+# через 6–12 часов после удаления.
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Удалить копии APK двойника
+        run: |
+          list() {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
+              --jq '.artifacts[] | select(.expired | not) | [.id, .name, .size_in_bytes, .created_at] | @tsv'
+          }
+          list > all.tsv
+          awk -F '\t' '$2 == "toy-apk-twin"' all.tsv > twin.tsv
+          freed=0
+          while IFS=$'\t' read -r id name size created; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+            echo "удалён $name №$id от $created: $((size / 1048576)) МБ"
+            freed=$((freed + size))
+          done < twin.tsv
+          echo "Освобождено: $((freed / 1048576)) МБ"
+          echo "Осталось:"
+          list | awk -F '\t' '{ total += $3; printf "  %s №%s от %s: %d МБ\n", $2, $1, $4, $3 / 1048576 }
+            END { printf "Всего: %d МБ\n", total / 1048576 }'
