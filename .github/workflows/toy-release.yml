@@ -1,0 +1,56 @@
+name: toy-release
+
+# Выпуск Тоя для папки переноса: тег toy-v* (например toy-v1.0.9). Сборка подписывается
+# только постоянным ключом из секретов TOY_KEYSTORE_B64 и TOY_KEYSTORE_PASS (без них
+# toy-android.yml на теге останавливается). Готовый APK уходит в ветку toy-apk частями по
+# 90 МБ (git не принимает файлы больше 100 МБ) вместе с SHA-256 целого файла: место под
+# артефакты Actions он не занимает, а ноутбук забирает его обычным git fetch.
+on:
+  push:
+    tags: ['toy-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toy-release
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    uses: ./.github/workflows/toy-android.yml
+    with:
+      abis: arm64-v8a
+      artifact: toy-apk-release
+    secrets: inherit
+
+  deliver:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/apk
+          key: toy-apk-release-${{ github.run_id }}
+          fail-on-cache-miss: true
+
+      - name: APK в ветку toy-apk
+        working-directory: ${{ runner.temp }}/apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c ru.bz3x.assistant.apk.sha256
+          split -b 90m -d -a 2 ru.bz3x.assistant.apk ru.bz3x.assistant.apk.part
+          rm ru.bz3x.assistant.apk
+          printf '%s\n' "$GITHUB_REF_NAME" "$GITHUB_SHA" > release.txt
+          ls -la
+          git init -q -b toy-apk .
+          git add .
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Той $GITHUB_REF_NAME (сборка $GITHUB_SHA)"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/toy-apk
+          echo "::notice::APK $GITHUB_REF_NAME в ветке toy-apk: $(cut -d' ' -f1 ru.bz3x.assistant.apk.sha256)"

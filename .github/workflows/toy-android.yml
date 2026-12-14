@@ -1,24 +1,24 @@
 name: toy-android
 
 # Сборка приложения ассистента ru.bz3x.assistant. На основном ПК Gradle не запускается (8 ГБ памяти),
-# поэтому APK собирается здесь и скачивается из артефакта сборки.
+# поэтому APK собирается здесь. Сборка по ветке проверяет APK и выгружает его в артефакт, если
+# есть место. Выпуск для папки переноса (тег toy-v*) делает toy-release.yml: он вызывает эту
+# сборку и кладёт APK в ветку toy-apk, которая от места под артефакты не зависит.
 on:
   push:
-    # Ветки: только при правке приложения. Тег toy-v* (релиз) собирается всегда: фильтр paths
-    # к тегам не применяется, а без списка веток тег отключил бы сборку по веткам.
     branches: ['**']
-    tags: ['toy-v*']
     paths:
       - 'android/**'
       - '.github/workflows/toy-android.yml'
   workflow_dispatch:
-  # Двойник (twin-visit.yml) собирает себе ту же программу с библиотекой под x86_64.
+  # Двойник (twin-visit.yml) собирает себе ту же программу с библиотекой под x86_64,
+  # выпуск (toy-release.yml) под arm64-v8a.
   workflow_call:
     inputs:
       abis:
         type: string
         default: arm64-v8a
-      # Ключ кэша Actions, через который APK уходит двойнику (вместо артефакта).
+      # Ключ кэша Actions, через который APK уходит вызвавшему workflow (вместо артефакта).
       artifact:
         type: string
         default: ''
@@ -105,9 +105,9 @@ jobs:
           mv "$APK" ru.bz3x.assistant.apk
           sha256sum ru.bz3x.assistant.apk | tee ru.bz3x.assistant.apk.sha256
 
-      # Двойнику APK передаётся через кэш Actions: место под артефакты (500 МБ на
-      # бесплатном тарифе) он не тратит, а APK с двумя ABI весит почти 400 МБ.
-      - name: APK для двойника
+      # Двойнику и выпуску APK передаётся через кэш Actions: место под артефакты (500 МБ
+      # на бесплатном тарифе) он не тратит, а APK весит 350–400 МБ.
+      - name: APK в кэш Actions
         if: inputs.artifact
         run: |
           mkdir -p "$RUNNER_TEMP/apk"
@@ -124,20 +124,18 @@ jobs:
         if: ${{ !inputs.artifact }}
         uses: actions/upload-artifact@v4
         # По ветке главное — сборка и проверки APK; выгрузка удобство. Когда место под
-        # артефакты занято, прогон ветки не краснеет, но пишет предупреждение. Для тега
-        # APK обязателен: там сбой выгрузки — сбой прогона.
-        continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/toy-v') }}
+        # артефакты занято, прогон не краснеет, но пишет предупреждение.
+        continue-on-error: true
         with:
           name: toy-apk
           path: |
             android/app/build/outputs/apk/release/ru.bz3x.assistant.apk
             android/app/build/outputs/apk/release/ru.bz3x.assistant.apk.sha256
-          # APK весит сотни мегабайт, а место под артефакты общее и маленькое: сборка
-          # по тегу хранится 30 дней, по ветке 3 дня.
-          retention-days: ${{ startsWith(github.ref, 'refs/tags/toy-v') && 30 || 3 }}
+          # APK весит сотни мегабайт, а место под артефакты общее и маленькое.
+          retention-days: 3
           compression-level: 0
 
       - name: APK не выгружен
         if: steps.upload.outcome == 'failure'
         run: |
-          echo "::warning::APK собран и проверен, но не выгружен: место под артефакты Actions занято. Удалите старые артефакты в Actions и запустите сборку ещё раз."
+          echo "::warning::APK собран и проверен, но не выгружен: место под артефакты Actions занято. Для папки переноса APK выпускается тегом toy-v* (toy-release.yml) в ветку toy-apk."
