@@ -526,6 +526,15 @@ def cmd_setup(args: argparse.Namespace) -> int:
             say("Подготовка НЕ закончена: исправьте пункт «ОШИБКА» и нажмите кнопку 1 ещё раз.")
             return 1
         say("ГОТОВО. Ноутбук подготовлен. У машины нажмите кнопку 2.")
+        from bz3x_studio.car.windows_drivers import pending
+
+        missing = pending(Path(args.bundle).resolve())
+        if missing:
+            names = ", ".join(state.package.title for state in missing)
+            say(
+                f"Ещё дома: ДРАЙВЕРЫ.cmd ставит в Windows драйверы ({names}). Провода и "
+                "интернет не нужны, Windows спросит «Да»."
+            )
         return 0
 
 
