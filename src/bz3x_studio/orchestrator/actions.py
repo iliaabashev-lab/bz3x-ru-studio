@@ -409,6 +409,29 @@ def parse_listeners(value: str | None) -> set[str]:
     return {expand_component(item) for item in value.split(":") if "/" in item}
 
 
+ENABLED_IMES_KEY = "enabled_input_methods"
+
+
+def ime_ids(value: str | None) -> set[str]:
+    """Службы ввода из enabled_input_methods: `id;подтип;подтип:id2` → {полные id}."""
+    ids: set[str] = set()
+    for item in (value or "").split(":"):
+        ime = item.split(";", 1)[0].strip()
+        if "/" in ime:
+            ids.add(expand_component(ime))
+    return ids
+
+
+def _same_setting(key: str, expected: str | None, actual: str | None) -> bool:
+    """Совпадает ли настройка. Список клавиатур Android сам дополняет подтипами раскладок
+    (`id;хэш`), поэтому он сравнивается по набору служб ввода, а не по строке."""
+    if actual == expected:
+        return True
+    if key == ENABLED_IMES_KEY and expected is not None and actual is not None:
+        return ime_ids(actual) == ime_ids(expected)
+    return False
+
+
 def activity_displays(text: str, component: str) -> set[int]:
     """Номера дисплеев, в разделах которых `dumpsys activity activities` упоминает компонент."""
     full = expand_component(component)
@@ -1037,7 +1060,7 @@ def verify_action(ctx: ActionContext, action: Action) -> str | None:
         case SettingPut() | SettingRestore():
             expected = action.value if isinstance(action, SettingPut) else action.previous_value
             actual = read_setting(shell, action.namespace, action.key, action.user_id)
-            if actual == expected:
+            if _same_setting(action.key, expected, actual):
                 return None
             return (
                 f"настройка {action.namespace}/{action.key}: ожидалось {expected!r}, "

@@ -92,6 +92,7 @@ CYRILLIC_IME_PACKAGES = frozenset(
         "com.touchtype.swiftkey",
         "com.samsung.android.honeyboard",
         "org.futo.inputmethod.latin",
+        "helium314.keyboard",
     }
 )
 

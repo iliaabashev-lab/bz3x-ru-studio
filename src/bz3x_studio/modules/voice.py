@@ -37,7 +37,9 @@ from bz3x_studio.contracts.vehicle_profile import VehicleProfile
 from bz3x_studio.modules import MODULE_TITLES, ModulePlan
 from bz3x_studio.modules.packages import (
     BACKGROUND_OPS,
+    UNREADABLE,
     InstalledApp,
+    SecureSetting,
     appop_steps,
     deviceidle_step,
     grant_steps,
@@ -45,16 +47,14 @@ from bz3x_studio.modules.packages import (
     read_free_bytes,
     read_installed,
     read_quiet,
+    read_secure,
     space_problem,
     with_canary,
 )
 from bz3x_studio.orchestrator.actions import (
-    ActionError,
-    DeviceLost,
     DeviceShell,
     parse_deviceidle,
     read_config_marker,
-    read_setting,
 )
 from bz3x_studio.orchestrator.plan import PlannedStep
 
@@ -69,32 +69,15 @@ TOKEN_SECRET: Final = "toy_token"  # noqa: S105 - имя секрета, не з
 
 
 @dataclass(frozen=True, slots=True)
-class SecureSetting:
-    """Значение secure-настройки водителя; readable=False: машина не дала его прочитать."""
-
-    readable: bool
-    value: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class VoiceState:
     assistant: InstalledApp | None
     whitelist: dict[str, set[str]]
     audio: AudioFacts
     role_holders: tuple[str, ...]
     free_bytes: int | None
-    a11y_services: SecureSetting = SecureSetting(readable=False)
-    a11y_enabled: SecureSetting = SecureSetting(readable=False)
+    a11y_services: SecureSetting = UNREADABLE
+    a11y_enabled: SecureSetting = UNREADABLE
     token_marker: str | None = None
-
-
-def _secure(shell: DeviceShell, key: str, user_id: int) -> SecureSetting:
-    try:
-        return SecureSetting(True, read_setting(shell, "secure", key, user_id))
-    except DeviceLost:
-        raise
-    except ActionError:
-        return SecureSetting(readable=False)
 
 
 def read_voice_state(
@@ -113,8 +96,8 @@ def read_voice_state(
         audio=parse_audio(read_quiet(shell, "dumpsys", "audio")),
         role_holders=parse_role_holders(roles),
         free_bytes=read_free_bytes(shell),
-        a11y_services=_secure(shell, A11Y_SERVICES, driver),
-        a11y_enabled=_secure(shell, A11Y_ENABLED, driver),
+        a11y_services=read_secure(shell, A11Y_SERVICES, driver),
+        a11y_enabled=read_secure(shell, A11Y_ENABLED, driver),
         token_marker=(
             read_config_marker(shell, app.package, driver)
             if app is not None and assistant is not None and assistant.for_driver

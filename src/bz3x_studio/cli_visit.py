@@ -66,6 +66,7 @@ from bz3x_studio.modules import MODULE_TITLES, ModulePlan, size_text
 from bz3x_studio.modules.apps import plan_apps, read_apps_state
 from bz3x_studio.modules.autonomy import DEFAULT_TIMEZONE, plan_autonomy, read_autonomy_state
 from bz3x_studio.modules.cluster import plan_cluster, read_cluster_state
+from bz3x_studio.modules.keyboard import KEYBOARD_IMES
 from bz3x_studio.modules.voice import plan_voice, read_voice_state
 from bz3x_studio.orchestrator.actions import (
     SESSION_LEDGER,
@@ -108,11 +109,8 @@ AUTONOMY = "autonomy"
 DECLINED = "оператор отказался от записи"
 CENTER_TITLE = MODULE_TITLES["center"]
 # Приложения раздела 5.1 ТЗ, которых ждёт визит (MISSING_ASSETS.md, раздел 1).
-EXPECTED_APPS = {
-    "ru.vk.store": "RuStore",
-    "ru.yandex.yandexnavi": "Яндекс Навигатор",
-    "ru.yandex.music": "Яндекс Музыка",
-}
+# Яндекс Навигатор и Музыку водитель ставит сам из RuStore (решение владельца 14.12.2026).
+EXPECTED_APPS = {"ru.vk.store": "RuStore"}
 SCENARIOS = {
     "A": "отдельный дисплей Android (сценарий A)",
     "B": "рисует QNX, из Android не видна (сценарий B)",
@@ -256,7 +254,12 @@ def plan_module(
             return ModulePlan(CENTER_MODULE, CENTER_TITLE, problems=(str(exc),))
         return ModulePlan(CENTER_MODULE, CENTER_TITLE, center.steps, center.notes, center.problems)
     if module == AUTONOMY:
-        return plan_autonomy(profile, read_autonomy_state(device, profile), timezone=timezone)
+        return plan_autonomy(
+            profile,
+            read_autonomy_state(device, profile),
+            timezone=timezone,
+            keyboard_in_catalog=any(app.package in KEYBOARD_IMES for app in catalog.regular),
+        )
     assistant = catalog.assistant
     if module == "cluster":
         state = read_cluster_state(device, profile, assistant)

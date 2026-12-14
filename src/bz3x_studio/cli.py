@@ -1244,11 +1244,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("paths", help="показать папки данных").set_defaults(handler=cmd_paths)
     # Кнопка 3 и каталог приложений живут в cli_visit: он сам импортирует этот модуль.
-    from bz3x_studio import cli_autopilot, cli_obd, cli_visit
+    from bz3x_studio import cli_autopilot, cli_drivers, cli_obd, cli_visit
 
     cli_visit.add_parsers(sub)
     cli_obd.add_parsers(sub)
     cli_autopilot.add_parsers(sub)
+    cli_drivers.add_parsers(sub)
 
     vin = sub.add_parser("vin", help="проверить VIN и показать ключ автомобиля")
     vin.add_argument("vin")

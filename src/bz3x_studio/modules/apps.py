@@ -5,6 +5,8 @@
 записью в отчёт. Разрешения выдаются из каталога (только запрошенные самим
 приложением из короткого списка), навигатору и музыке разрешается фон.
 Перед заливкой свободно не меньше 2 × вес файлов + 5 ГиБ (PLAN.md, решение 1).
+Клавиатура с русской раскладкой ставится, только если такой у водителя нет, и сразу
+включается (modules/keyboard.py).
 """
 
 from __future__ import annotations
@@ -15,6 +17,14 @@ from bz3x_studio.apps.apk import DEVICE_ABIS
 from bz3x_studio.apps.catalog import CatalogApp
 from bz3x_studio.contracts.vehicle_profile import VehicleProfile
 from bz3x_studio.modules import MODULE_TITLES, ModulePlan
+from bz3x_studio.modules.keyboard import (
+    KEYBOARD_IMES,
+    NO_IME,
+    ImeState,
+    keyboard_steps,
+    other_cyrillic,
+    read_ime_state,
+)
 from bz3x_studio.modules.packages import (
     BACKGROUND_OPS,
     InstalledApp,
@@ -41,6 +51,7 @@ class AppsState:
     whitelist: dict[str, set[str]]
     free_bytes: int | None
     abis: tuple[str, ...]
+    ime: ImeState = NO_IME
 
 
 def read_apps_state(
@@ -60,6 +71,11 @@ def read_apps_state(
         whitelist=parse_deviceidle(read_quiet(shell, "cmd", "deviceidle", "whitelist")),
         free_bytes=read_free_bytes(shell),
         abis=abis,
+        ime=(
+            read_ime_state(shell, driver)
+            if any(app.package in KEYBOARD_IMES for app in apps)
+            else NO_IME
+        ),
     )
 
 
@@ -97,6 +113,15 @@ def plan_apps(
             continue
         live = state.installed.get(app.package) or InstalledApp(known=False)
         prefix = f"app-{index:02d}"
+        ime = KEYBOARD_IMES.get(app.package)
+        if ime is not None and not live.for_driver:
+            others = other_cyrillic(profile, app.package)
+            if others:
+                notes.append(
+                    f"{app.package} не ставится: у водителя уже есть клавиатура с русской "
+                    f"раскладкой ({', '.join(others)})."
+                )
+                continue
         install = install_plan(
             app,
             live,
@@ -118,6 +143,12 @@ def plan_apps(
                 app.package, live, BACKGROUND_OPS, driver=driver, module=MODULE, prefix=prefix
             )
             steps += deviceidle_step(app.package, state.whitelist, module=MODULE, prefix=prefix)
+        if ime is not None:
+            more, extra = keyboard_steps(
+                ime, state.ime, driver=driver, module=MODULE, prefix=prefix
+            )
+            steps += more
+            notes += extra
     space = space_problem(state.free_bytes, payload)
     if space is not None:
         return ModulePlan(MODULE, TITLE, notes=tuple(notes), problems=(space,))

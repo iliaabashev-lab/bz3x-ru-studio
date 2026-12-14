@@ -25,6 +25,8 @@ jobs:
       PROFILE: parity-a11
       VIN: LTWNA0009S0000001
       PKG: ru.bz3x.assistant
+      KB: helium314.keyboard
+      KB_IME: helium314.keyboard/.latin.LatinIME
     steps:
       - uses: actions/checkout@v4
 
@@ -96,6 +98,11 @@ jobs:
           "$BZ3X_BUNDLE/runtime/linux-x86_64/sdk/platform-tools/adb" version | head -1
           openssl rand -hex 32 > "$BZ3X_BUNDLE/config/toy-token.txt"
           uv run --no-sync bz3x-studio apps add "$RUNNER_TEMP/apk/$PKG.apk" --assistant
+          # Клавиатура с русской раскладкой, как в папке переноса: HeliBoard 4.2, SHA-256 из релиза.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/heliboard.apk" \
+            https://github.com/HeliBorg/HeliBoard/releases/download/v4.2/HeliBoard_4.2-release.apk
+          echo "69b2b2fb349934371b1ed2d3569541cc0bda987f8aaf5eb5f5b157961f76de86  $RUNNER_TEMP/heliboard.apk" | sha256sum -c -
+          uv run --no-sync bz3x-studio apps add "$RUNNER_TEMP/heliboard.apk"
           uv run --no-sync bz3x-studio apps list
           uv run --no-sync bz3x-studio registry add-vehicle --vin "$VIN" --model "Twin AAOS 11" --year 2025
           cat > "$RUNNER_TEMP/answers.json" <<'EOF'
@@ -110,6 +117,8 @@ jobs:
           D getprop ro.product.cpu.abilist
           D settings --user "$U" get system system_locales | tee "$OUT/locales-before.txt"
           D settings --user "$U" get secure enabled_accessibility_services | tee "$OUT/a11y-before.txt"
+          D settings --user "$U" get secure default_input_method | tee "$OUT/ime-before.txt"
+          D ime list -s --user "$U" | tee "$OUT/imes-before.txt"
           D am get-config | tee "$OUT/config-before.txt"
 
       - name: Кнопка 2 (Фаза 0, только чтение)
@@ -136,6 +145,15 @@ jobs:
           D am get-config | tee "$OUT/config-after.txt"
           check "язык экрана русский (am get-config)" 'grep -q "ru-rRU" "$OUT/config-after.txt"'
           check "Той установлен у водителя" 'D pm list packages --user "$U" "$PKG" | grep -qx "package:$PKG"'
+          check "клавиатура HeliBoard установлена у водителя" 'D pm list packages --user "$U" "$KB" | grep -qx "package:$KB"'
+          check "HeliBoard включена (ime list -s)" 'D ime list -s --user "$U" | grep -qx "$KB_IME"'
+          check "HeliBoard клавиатура по умолчанию" '[ "$(D settings --user "$U" get secure default_input_method)" = "$KB_IME" ]'
+          check "система переключилась на HeliBoard (dumpsys input_method)" 'D dumpsys input_method | grep -q "mCurMethodId=$KB_IME"'
+          imes_kept() {
+            now=$(D ime list -s --user "$U")
+            for i in $(cat "$OUT/imes-before.txt"); do printf '%s\n' "$now" | grep -qxF "$i" || return 1; done
+          }
+          check "прежние клавиатуры остались включены" imes_kept
           check "служба кнопок CarUi включена" 'D settings --user "$U" get secure enabled_accessibility_services | grep -q "$PKG/"'
           check "чужие службы спецвозможностей сохранены" \
             'b=$(cat "$OUT/a11y-before.txt"); [ "$b" = "null" ] || [ -z "$b" ] || D settings --user "$U" get secure enabled_accessibility_services | grep -qF "$b"'
@@ -197,6 +215,11 @@ jobs:
           check() { if eval "$2"; then echo "ДА  $1"; else echo "НЕТ $1"; fail=1; fi; }
           U="$DRIVER"
           check "Тои у водителя нет" '! D pm list packages --user "$U" "$PKG" | grep -qx "package:$PKG"'
+          check "HeliBoard у водителя нет" '! D pm list packages --user "$U" "$KB" | grep -qx "package:$KB"'
+          # Как со спецвозможностями: Android сам выбирает клавиатуру новому водителю, иногда
+          # после снимка «до визита». Проверка: HeliBoard нигде нет, клавиатура по умолчанию есть.
+          check "клавиатура по умолчанию не HeliBoard и не пустая" 'v=$(D settings --user "$U" get secure default_input_method); echo "    до визита: $(cat "$OUT/ime-before.txt"); после отката: $v"; [ -n "$v" ] && [ "$v" != null ] && [ "${v%%/*}" != "$KB" ]'
+          check "HeliBoard нет в списке клавиатур" '! D settings --user "$U" get secure enabled_input_methods | grep -q "$KB/"'
           check "языки как до визита" '[ "$(D settings --user "$U" get system system_locales)" = "$(cat "$OUT/locales-before.txt")" ]'
           # Android сам вписывает свои службы (CarSafety, Rotary) в настройку нового водителя,
           # иногда уже после снимка «до визита» (прогон 13: до визита null). Программа

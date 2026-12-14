@@ -2,6 +2,7 @@
 
 Порядок:
 1. ноутбук: заряд от 50 % или сеть, запрет сна на всё время; каталог и список скрытия;
+   драйверы ELS27 и отладки USB из папки переноса, если их ещё нет в Windows (кнопка ДРАЙВЕРЫ);
 2. ELS27: порт, скорость, STN, кабель 40 запросами, ATRV и зона, шина HS-CAN → MS-CAN;
 3. ГУ: VIN (22F190), серийник MCU (22F18C), снимок кодов (1902FF);
 4. adb: если ГУ уже видно по USB (серийник этой машины или устройство с признаком
@@ -35,9 +36,10 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from bz3x_studio import cli as base
-from bz3x_studio import cli_obd, cli_visit
+from bz3x_studio import cli_drivers, cli_obd, cli_visit
 from bz3x_studio.apps.catalog import CatalogError, load_catalog
-from bz3x_studio.bundle import find_bundle
+from bz3x_studio.bundle import Bundle, find_bundle
+from bz3x_studio.car import windows_drivers
 from bz3x_studio.car.connect import CAR_ADB_PORT, CarConnectError, CarLink
 from bz3x_studio.car.phase0 import Probe, capabilities
 from bz3x_studio.identity import mask_vin
@@ -133,12 +135,14 @@ def _stdin_tty() -> bool:
 
 STDIN_TTY: Callable[[], bool] = _stdin_tty
 DRIVER_INF = Path("runtime") / "windows-x86_64" / "usb_driver" / "android_winusb.inf"
+DRIVERS_PENDING: Callable[[Path], list[windows_drivers.DriverState]] = windows_drivers.pending
+DRIVERS_INSTALL: Callable[[Bundle], bool] = cli_drivers.ensure_installed
 ADVICE_ADAPTER = (
     "Проверьте ELS27: вставлен в разъём OBD до упора, кабель адаптера в USB ноутбука, "
     "READY включён. Закройте программы, которые держат COM-порт (Car Scanner, ELM-утилиты, "
     "другое окно автопилота). Если в Диспетчере устройств нет «USB Serial Port (COMn)», "
-    "Windows не поставила драйвер адаптера: на минуту подключите ноутбук к интернету "
-    "(раздача с телефона) и переподключите кабель ELS27."
+    "закройте окно, запустите ДРАЙВЕРЫ.cmd из папки переноса (интернет не нужен) и "
+    "переподключите кабель ELS27."
 )
 ADVICE_READY = (
     "Включите READY: нога на тормозе, кнопка START, на приборке READY. Селектор в P, "
@@ -179,11 +183,36 @@ def adb_advice(problem: str) -> str:
             "На экране ГУ в окне «Разрешить отладку?» отметьте «Всегда разрешать с этого "
             "компьютера» и нажмите «Разрешить»."
         )
-    driver = find_bundle().root / DRIVER_INF
+    if "драйвер" in problem.lower():
+        driver = find_bundle().root / DRIVER_INF
+        return (
+            "Диспетчер устройств → устройство ГУ с жёлтым знаком → «Обновить драйвер» → «Найти "
+            "драйверы на этом компьютере» → «Выбрать драйвер из списка» → «Показать все "
+            f"устройства» → «Установить с диска» → файл {driver} → «Android ADB Interface» → "
+            "«Да». Кабель не вынимайте."
+        )
     return (
-        "Проверьте кабель USB в разъёме ГУ (нужен кабель с передачей данных). Если Windows "
-        f"не видит ГУ, поставьте драйвер: правый клик по {driver} → «Установить»."
+        "Проверьте кабель USB в разъёме ГУ: нужен кабель с передачей данных, не только для "
+        "зарядки; попробуйте другой разъём USB ноутбука. Пока программа ждёт ГУ, она сама "
+        "проверяет драйвер отладки USB и пишет по шагам, что нажать."
     )
+
+
+def drivers_before_car(args: argparse.Namespace) -> None:
+    """Драйверы ELS27 и отладки USB из папки переноса, если Windows их ещё не знает."""
+    bundle = find_bundle()
+    todo = DRIVERS_PENDING(bundle.root)
+    if not todo:
+        return
+    names = ", ".join(state.package.title for state in todo)
+    if not _interactive(args):
+        base._print(
+            f"ВНИМАНИЕ: в Windows не установлены драйверы ({names}): запустите ДРАЙВЕРЫ.cmd."
+        )
+        return
+    base._print(f"В Windows нет драйверов ({names}): ставлю их из папки переноса.")
+    if not DRIVERS_INSTALL(bundle):
+        base._print("ВНИМАНИЕ: драйверы не встали. Если ELS27 не найдётся, запустите ДРАЙВЕРЫ.cmd.")
 
 
 def preflight(args: argparse.Namespace) -> list[str]:
@@ -448,6 +477,7 @@ def cmd_autopilot(args: argparse.Namespace) -> int:
     warnings = preflight(args)
     for line in warnings:
         base._print(f"ВНИМАНИЕ: {line}")
+    drivers_before_car(args)
     with power.keep_awake():
         while True:
             session = _open_adapter(args)

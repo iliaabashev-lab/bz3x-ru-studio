@@ -51,6 +51,10 @@ $registry = Join-Path $Destination "registry-$stamp.sqlite3"
 & $py -I -X utf8 -B $boot registry export $registry
 if ($LASTEXITCODE -ne 0) { throw "Реестр не выгружен" }
 
+# Драйверы ELS27 (FTDI, CH340) из каталога Центра обновления Microsoft, SHA-256 закреплены в коде.
+& $py -I -X utf8 -B $boot drivers fetch --dest $Destination
+if ($LASTEXITCODE -ne 0) { throw "Драйверы ELS27 не скачаны" }
+
 $offline = Join-Path $Destination "offline_repo"
 if (Test-Path $offline) {
     & $py -I -X utf8 -B $boot offline verify --repo $offline --manifest (Join-Path $project "offline_repo\manifest.json")
@@ -73,7 +77,7 @@ if (Test-Path -LiteralPath $checklist) {
 }
 $launchers = Join-Path $project "scripts\launchers"
 # Кнопки 0–4 и автопилот: каждая для Windows (.cmd) и для macOS/Linux (.command).
-$buttons = "0-ФЛЕШКА", "1-ПОДГОТОВКА", "2-МАШИНА", "3-ЗАПИСЬ", "4-АССИСТЕНТ", "АВТОПИЛОТ-ELS27"
+$buttons = "0-ФЛЕШКА", "1-ПОДГОТОВКА", "2-МАШИНА", "3-ЗАПИСЬ", "4-АССИСТЕНТ", "АВТОПИЛОТ-ELS27", "ДРАЙВЕРЫ"
 $missing = foreach ($name in $buttons) {
     foreach ($ext in ".cmd", ".command") {
         if (-not (Test-Path -LiteralPath (Join-Path $launchers "$name$ext"))) { "$name$ext" }
@@ -90,4 +94,4 @@ foreach ($file in Get-ChildItem -LiteralPath $launchers -File) {
 Write-Host ""
 Write-Host "Готово: $Destination. Скопируйте папку целиком."
 Write-Host "На ноутбуке: 1-ПОДГОТОВКА.cmd; у машины 2-МАШИНА.cmd (только чтение), затем 3-ЗАПИСЬ.cmd."
-Write-Host "С кабелем ELS27 весь визит делает АВТОПИЛОТ-ELS27.cmd; 0-ФЛЕШКА.cmd пишет флешку прошивки, 4-АССИСТЕНТ.cmd читает ассистента машины."
+Write-Host "Дома на ноутбуке один раз ДРАЙВЕРЫ.cmd (без кабелей и интернета). С кабелем ELS27 весь визит делает АВТОПИЛОТ-ELS27.cmd; 0-ФЛЕШКА.cmd пишет флешку прошивки, 4-АССИСТЕНТ.cmd читает ассистента машины."

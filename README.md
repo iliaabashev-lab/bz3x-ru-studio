@@ -94,6 +94,7 @@ bz3x-studio obd import-log <журнал COM>            профиль диаг
 bz3x-studio firmware check | usb [--archive <zip>] кнопка 0: флешка прошивки
 bz3x-studio apps add <apk или папка> [--assistant] [--background] | list
 bz3x-studio runtime seal | verify                  печать кода и проверка папки
+bz3x-studio drivers install | status | fetch       драйверы ELS27 и ГУ в Windows (ДРАЙВЕРЫ)
 bz3x-studio loc plan --profile <паспорт.json>      план модуля 1, только чтение
 bz3x-studio loc apply --profile <паспорт.json>     запись модуля 1 отдельно
 bz3x-studio loc status | resume --run <id> | rollback --run <id>

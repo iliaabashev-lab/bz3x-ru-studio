@@ -34,6 +34,7 @@ bz3x-ru-studio/
 ├── src/bz3x_studio/
 │   ├── cli.py                командная строка: реестр, кнопки 1 и 2, модуль 1, двойник
 │   ├── cli_visit.py          кнопка 3 (run) и каталог приложений (apps)
+│   ├── cli_drivers.py        кнопка ДРАЙВЕРЫ: драйверы ELS27 и ГУ в Windows заранее
 │   ├── bundle.py             папка переноса: где offline_repo, config, runtime
 │   ├── setup_bundle.py       кнопка 1: сверка, реестр, adb, двойник
 │   ├── paths.py              латинская папка данных ≤ 100 символов
@@ -46,7 +47,8 @@ bz3x-ru-studio/
 │   │   ├── phase0.py         пробы Фазы 0 и возможностей shell (только чтение)
 │   │   ├── parsers.py        разбор вывода dumpsys, pm, settings, df
 │   │   ├── survey.py         что стоит в машине: разбор проб, VIN, отчёт кнопки 2
-│   │   └── attest.py         вопросы оператору
+│   │   ├── attest.py         вопросы оператору
+│   │   └── windows_drivers.py  pnputil, хранилище драйверов, закреплённые архивы
 │   ├── introspector/
 │   │   └── profile_builder.py    паспорт машины из проб и ответов
 │   ├── backup/
@@ -60,7 +62,8 @@ bz3x-ru-studio/
 │   │   ├── packages.py       установка, разрешения, appops, место на /data
 │   │   ├── cluster.py        модуль 2: приборка, сценарии A и B
 │   │   ├── voice.py          модуль 3: ассистент, микрофон, фон
-│   │   └── apps.py           модуль 4: приложения
+│   │   ├── apps.py           модуль 4: приложения
+│   │   └── keyboard.py       модуль 4: клавиатура с русской раскладкой, включение
 │   ├── orchestrator/
 │   │   ├── actions.py        действия как команды adb и их проверка
 │   │   ├── journal.py        файл WAL

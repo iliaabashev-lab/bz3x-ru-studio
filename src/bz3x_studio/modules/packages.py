@@ -37,6 +37,7 @@ from bz3x_studio.orchestrator.actions import (
     parse_version_code,
     read_appop,
     read_package_dump,
+    read_setting,
     remote_sha256,
     run_checked,
 )
@@ -53,6 +54,27 @@ _RESTORE_MODES: dict[str, AppOpMode] = {
     "default": "default",
     "foreground": "foreground",
 }
+
+
+@dataclass(frozen=True, slots=True)
+class SecureSetting:
+    """Значение secure-настройки водителя; readable=False: машина не дала его прочитать."""
+
+    readable: bool
+    value: str | None = None
+
+
+UNREADABLE = SecureSetting(readable=False)
+
+
+def read_secure(shell: DeviceShell, key: str, user_id: int) -> SecureSetting:
+    try:
+        return SecureSetting(True, read_setting(shell, "secure", key, user_id))
+    except DeviceLost:
+        raise
+    except ActionError:
+        return UNREADABLE
+
 
 _INSTALLED_USER = re.compile(r"^\s*User (\d+):.*\binstalled=true", re.MULTILINE)
 

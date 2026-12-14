@@ -1,0 +1,101 @@
+name: drivers-windows
+
+# Кнопка ДРАЙВЕРЫ на чистой Windows: пакеты скачиваются по закреплённым SHA-256,
+# ставятся в хранилище драйверов через pnputil из процесса, запущенного через
+# ShellExecuteEx «runas» (тот же путь, что окно «Разрешить изменения?» на ноутбуке),
+# и проверяются по папкам DriverStore\FileRepository.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/bz3x_studio/car/windows_drivers.py"
+      - "src/bz3x_studio/cli_drivers.py"
+      - "scripts/launchers/ДРАЙВЕРЫ.cmd"
+      - ".github/workflows/drivers-windows.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: drivers-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  drivers:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      BZ3X_BUNDLE: ${{ runner.temp }}\bundle
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.21"
+
+      - name: Зависимости строго по uv.lock
+        run: uv sync --locked --python 3.12
+
+      - name: Скачать пакеты (SHA-256 закреплены в коде)
+        shell: bash
+        run: |
+          mkdir -p "$BZ3X_BUNDLE"
+          uv run --no-sync bz3x-studio drivers fetch --dest "$BZ3X_BUNDLE"
+          uv run --no-sync bz3x-studio drivers fetch --dest "$BZ3X_BUNDLE" | grep -c "уже в" | grep -qx 3
+
+      - name: До установки ничего не стоит
+        shell: bash
+        run: |
+          set +e
+          uv run --no-sync bz3x-studio drivers status
+          code=$?
+          set -e
+          [ "$code" = 1 ] || { echo "::error::status до установки вернул $code, ждали 1"; exit 1; }
+
+      - name: Запуск с правами администратора через ShellExecuteEx (runas)
+        shell: bash
+        run: |
+          uv run --no-sync python -c "
+          from pathlib import Path
+          from bz3x_studio.car.windows_drivers import run_elevated
+          code = run_elevated(['cmd.exe', '/c', 'exit 7'], Path('.'), 60)
+          print('код процесса', code)
+          assert code == 7, code
+          "
+
+      - name: Установка тем же путём, что у оператора без прав администратора
+        shell: bash
+        run: |
+          uv run --no-sync python -c "
+          import sys
+          from bz3x_studio import cli_drivers
+          from bz3x_studio.bundle import find_bundle
+          from bz3x_studio.car import windows_drivers
+          windows_drivers.is_admin = lambda: False
+          ok = cli_drivers.ensure_installed(find_bundle())
+          print('итог', ok)
+          "
+
+      - name: Что стоит в Windows
+        shell: bash
+        run: |
+          set +e
+          uv run --no-sync bz3x-studio drivers status | tee status.txt
+          set -e
+          grep -q "ДА   адаптер ELS27 (чип FTDI)" status.txt
+          grep -q "ДА   клоны адаптера на чипе CH340" status.txt
+          ls /c/Windows/System32/DriverStore/FileRepository | grep -i -E "^(ftdibus|ftdiport|ch341ser|android_winusb)\.inf_"
+          if ! grep -q "ДА   отладка USB головного устройства" status.txt; then
+            echo "::warning::Google USB Driver подписан Google LLC, а не WHQL: без окна «Установить?» pnputil его не ставит. На ноутбуке Windows спросит, оператор нажмёт «Установить»."
+          fi
+
+      - name: Повторный запуск ничего не ставит
+        shell: bash
+        run: |
+          if grep -q "ДА   отладка USB" status.txt; then
+            uv run --no-sync bz3x-studio drivers install | tee again.txt
+            grep -q "уже стоят в Windows" again.txt
+          fi

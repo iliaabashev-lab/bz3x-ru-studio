@@ -9,7 +9,8 @@
 - часовой пояс `cmd alarm set-timezone`, если shell это умеет (проба alarm_help);
 - NTP ntp.msk-ix.ru вместо серверов производителя;
 - белый список энергосбережения и фоновые appops для навигатора и Тоя.
-Кириллическая клавиатура только проверяется: смена IME меняет привычки водителя.
+Клавиатуру с русской раскладкой ставит и включает модуль 4 (modules/keyboard.py), если она
+есть в каталоге; без неё слой только пишет в отчёт, что клавиатуры нет.
 """
 
 from __future__ import annotations
@@ -99,7 +100,11 @@ def read_autonomy_state(shell: DeviceShell, profile: VehicleProfile) -> Autonomy
 
 
 def plan_autonomy(
-    profile: VehicleProfile, state: AutonomyState, *, timezone: str = DEFAULT_TIMEZONE
+    profile: VehicleProfile,
+    state: AutonomyState,
+    *,
+    timezone: str = DEFAULT_TIMEZONE,
+    keyboard_in_catalog: bool = False,
 ) -> ModulePlan:
     driver = profile.users.driver_user_id
     facts = profile.head_unit
@@ -172,11 +177,14 @@ def plan_autonomy(
                 ),
             )
     if not any(app.package == NAVIGATOR_PACKAGE for app in state.apps):
-        notes.append("Навигатор ru.yandex.yandexnavi у водителя не установлен: фон не настроен.")
-    if facts is not None and facts.cyrillic_ime is False:
+        notes.append(
+            "Яндекс Навигатора у водителя пока нет: водитель поставит его из RuStore. Работу в "
+            "фоне ему включит следующий запуск кнопки 3 или автопилота."
+        )
+    if facts is not None and facts.cyrillic_ime is False and not keyboard_in_catalog:
         notes.append(
             "Клавиатуры с русской раскладкой у водителя нет ("
             + (", ".join(facts.input_methods) or "список пуст")
-            + "): поставьте Gboard или Яндекс Клавиатуру."
+            + "): в каталоге нет клавиатуры, водитель поставит её из RuStore."
         )
     return ModulePlan(MODULE, TITLE, tuple(steps), tuple(notes))
