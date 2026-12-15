@@ -117,11 +117,18 @@ TIMEZONE_PROP = "persist.sys.timezone"
 ENABLED_CODES: dict[str, int] = {"default": 0, "enabled": 1, "disabled_user": 3}
 _ENABLED_VERBS = {"default": "default-state", "enabled": "enable", "disabled_user": "disable-user"}
 
-# Так adb сообщает, что устройства больше нет на связи. Старые версии пишут «error: …»,
-# platform-tools 3x пишут «adb: device offline»: обе формы значат обрыв, а не сбой шага.
+# Так adb сообщает, что устройства больше нет на связи: обрыв, а не сбой шага. Формы
+# platform-tools 37 сняты с настоящего adb.exe без устройства (15.12.2026):
+#   shell  «adb.exe: device 'X' not found», «adb.exe: no devices/emulators found»;
+#   reboot «error: device 'X' not found»;
+#   pull   «adb: error: failed to get feature set: device 'X' not found».
+# На Windows программа подписывается adb.exe, а не adb: без этого обрыв у машины считался
+# отказом шага, и исполнитель откатывал модуль по мёртвому каналу.
 _LINK_LOST = re.compile(
-    r"(?:error|adb): (device .*not found|device offline|no devices/emulators found|closed|"
-    r"protocol fault)|connection reset|device still authorizing|device unauthorized",
+    r"(?:error|adb(?:\.exe)?): (?:error: )?(?:failed to get feature set: )?"
+    r"(?:device '[^']*' not found|device not found|device offline|"
+    r"no devices/emulators found|closed|protocol fault)"
+    r"|connection reset|device still authorizing|device unauthorized",
     re.IGNORECASE,
 )
 _PERMISSION = re.compile(

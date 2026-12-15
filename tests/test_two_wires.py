@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from bz3x_studio import cli, cli_autopilot, cli_obd
+from bz3x_studio.bundle import find_bundle
 from bz3x_studio.car.connect import CarConnectError
 from bz3x_studio.car.device import DebugLog
 from bz3x_studio.cli import main
@@ -614,8 +615,28 @@ def test_last_reboot_closes_usb_mode_and_saves_assistant_report(
     report = last_report(bundle)
     assert "служебный режим USB закрыт, разъём снова для телефона" in report
     assert "assistant-report.txt сохранён" in report
-    saved = cli_autopilot.find_bundle().root / "assistant-report.txt"
+    saved = find_bundle().root / "assistant-report.txt"
     assert "== bZ3X assistant report, read-only" in saved.read_text(encoding="utf-8")
+    assert visit_statuses(bundle) == ["completed"]
+
+
+def test_failure_in_last_step_does_not_break_finished_visit(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Сбой снимка ассистента или канала после визита: визит закрыт, в отчёте предупреждение."""
+    car = FakeCar.android14(vin=VIN_A)
+    attach(monkeypatch, car)
+    fake = FakeELS27(HeadUnit(vin=VIN_A))
+    plug(monkeypatch, fake)
+
+    def broken(*_args: object) -> str:
+        raise RuntimeError("команда sh запрещена для канала программы")
+
+    monkeypatch.setattr(cli_autopilot.AutopilotHooks, "assistant_snapshot", broken)
+    never_asked(monkeypatch)
+    assert autopilot(tmp_path, "--only", "center") == 0
+    report = last_report(bundle)
+    assert "последний шаг (закрыть режим USB) не выполнен" in report
     assert visit_statuses(bundle) == ["completed"]
 
 
@@ -641,7 +662,7 @@ def test_stop_keeps_usb_mode_for_retry(
     assert code == 2
     assert car.boots == 0
     assert fake.unit.usb_enabled
-    assert not (cli_autopilot.find_bundle().root / "assistant-report.txt").exists()
+    assert not (find_bundle().root / "assistant-report.txt").exists()
 
 
 def test_wait_for_link_turns_adb_timeout_into_no() -> None:

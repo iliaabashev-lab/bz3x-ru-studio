@@ -131,6 +131,15 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def lost_message(argv: tuple[str, ...], serial: str) -> str:
+    """Что пишет настоящий adb.exe 37 на Windows, когда устройства нет (сняты 15.12.2026)."""
+    if argv[:1] == ("pull",) or argv[:1] == ("push",):
+        return f"adb: error: failed to get feature set: device '{serial}' not found"
+    if argv[:1] in {("reboot",), ("wait-for-device",)}:
+        return f"error: device '{serial}' not found"
+    return f"adb.exe: device '{serial}' not found"
+
+
 @dataclass
 class PackageState:
     installed: bool = True
@@ -561,7 +570,7 @@ class FakeCar:
         if self.lose_link_before is not None and " ".join(argv).startswith(self.lose_link_before):
             self.link_lost = True
         if self.link_lost:
-            return CommandResult(argv, 1, "", f"error: device '{self.serial}' not found")
+            return CommandResult(argv, 1, "", lost_message(argv, self.serial))
         return None
 
     def _run(self, argv: tuple[str, ...], *, long: bool, timeout_s: float = 60) -> CommandResult:

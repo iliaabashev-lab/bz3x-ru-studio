@@ -25,6 +25,10 @@ SETUP_COMMANDS = ("ATE0", "ATL0", "ATS0", "ATH1", "ATAL", "ATCAF1", "ATAT1")
 ATTEST_REQUESTS = 40
 HANDSHAKE_TIMEOUT_S = 1.0
 RESET_TIMEOUT_S = 3.0
+# Нестандартная шина (MS-CAN на контактах 3 и 11): сначала молча слушать, потом передавать.
+LISTEN_S = 1.5
+LISTEN_POLL_S = 0.5
+_FRAME_LINE = re.compile(r"^[0-9A-F]{3,24}$")
 _VOLTS = re.compile(r"(\d{1,2}(?:[.,]\d{1,2})?)\s*V", re.IGNORECASE)
 
 
@@ -185,11 +189,45 @@ class ElmAdapter:
         ]
         if self.is_stn:
             commands += ["STCFCPC", f"STCFCPA {ecu.tx_id},{ecu.rx_id}"]
-        for command in commands:
+        # Протокол и скорость задаются до первой передачи; у нестандартной шины между ними
+        # и адресами ГУ идёт прослушивание.
+        setup = 2 if self.is_stn else 1
+        if bus.stn_only and bus.stn_baud is not None:
+            setup += 1
+        for index, command in enumerate(commands):
+            if index == setup and bus.stn_only and not self.bus_has_traffic():
+                raise BusUnavailable(
+                    f"{bus.title}: за {LISTEN_S:.1f} с ни одного кадра на этой скорости, "
+                    "программа на эту шину не передаёт (контакты не CAN или скорость не та)"
+                )
             answer = self.link.command(command)
             if "?" in answer or "ERROR" in answer.upper():
                 raise ObdError(f"{bus.title}: адаптер не принял {command}: {answer}")
         self.bus = name
+
+    def bus_has_traffic(self) -> bool:
+        """Молча послушать шину (ATCSM1: без подтверждений и кадров ошибок): идут ли кадры.
+
+        Передача на шину с другой скоростью или на контакты, где не CAN, даёт кадры ошибок на
+        чужой шине. Правильные кадры при прослушивании значат, что скорость совпала.
+        BUFFER FULL тоже значит, что кадры идут, только их много.
+        """
+        for command in ("ATCSM1", "ATCRA"):
+            if "?" in self.link.command(command):
+                return False
+        self.link.start_raw("STMA")
+        seen = False
+        try:
+            for _ in range(int(LISTEN_S / LISTEN_POLL_S)):
+                for line in self.link.read_lines(LISTEN_POLL_S):
+                    compact = line.replace(" ", "").upper()
+                    if _FRAME_LINE.match(compact) or "BUFFER FULL" in line.upper():
+                        seen = True
+                if seen:
+                    break
+        finally:
+            self.link.stop_raw()
+        return seen
 
     def set_timeout(self, hex_value: str) -> None:
         answer = self.link.command(f"ATST{hex_value}")

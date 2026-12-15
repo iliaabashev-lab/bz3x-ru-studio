@@ -185,6 +185,19 @@ def test_session_falls_back_to_ms_can_on_stn() -> None:
     # Регрессия аудита: фильтры HS-CAN чистятся до адресов MS-CAN («шина → фильтры»).
     tail = fake.commands[len(fake.commands) - fake.commands[::-1].index("STPBR500000") :]
     assert tail.index("STFAC") < tail.index("ATCRA7AB")
+    # Сначала молча слушать (ATCSM1 → STMA), потом адреса и первая передача.
+    assert tail.index("ATCSM1") < tail.index("STMA") < tail.index("ATSH72B")
+    assert not fake.violations
+
+
+def test_silent_ms_can_gets_no_transmission() -> None:
+    """На контактах 3 и 11 нет кадров на 500 кбит/с: туда не уходит ни одного запроса."""
+    fake = FakeELS27(HeadUnit(bus="ms_can", vin=VIN_A), ms_can_traffic=False)
+    with pytest.raises(ObdError, match="ни одного кадра на этой скорости"):
+        connect(fake)
+    assert not fake.violations, "ни одного кадра на MS-CAN без прослушивания"
+    tail = fake.commands[len(fake.commands) - fake.commands[::-1].index("STPBR500000") :]
+    assert "ATSH72B" not in tail
 
 
 def test_session_ms_can_unit_with_plain_elm_is_unreachable() -> None:

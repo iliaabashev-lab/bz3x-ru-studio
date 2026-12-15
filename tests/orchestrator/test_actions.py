@@ -117,11 +117,29 @@ def test_push_timeout_is_lost_link(tmp_path: Path) -> None:
         "adb: device 'R3CN30ABCDE' not found",
         "adb: no devices/emulators found",
         "error: closed",
+        # Настоящий adb.exe 37 на Windows без устройства (сняты 15.12.2026):
+        "getprop sys.boot_completed: код 1: adb.exe: device 'NOPE' not found",
+        "pm list users: код 1: adb.exe: no devices/emulators found",
+        "reboot: код 1: error: device 'NOPE' not found",
+        "pull /x: код 1: adb: error: failed to get feature set: device 'NOPE' not found",
+        "push a.apk /x: код 1: adb.exe: device offline",
     ],
 )
 def test_lost_link_in_old_and_new_adb_wording(message: str) -> None:
     # platform-tools 3x пишут «adb: device offline»: это обрыв (пауза), а не сбой шага.
     assert isinstance(classify(message), DeviceLost)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "cmd overlay enable x: код 1: Error: Unable to find overlay x",
+        "pm grant ru.x android.permission.Y: код 255: Exception occurred while executing",
+        "settings get global x: код 1: cmd: Can't find service: settings",
+    ],
+)
+def test_command_failures_are_not_lost_link(message: str) -> None:
+    assert not isinstance(classify(message), DeviceLost)
 
 
 def test_other_installed_version_is_refused(tmp_path: Path) -> None:

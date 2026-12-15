@@ -112,8 +112,14 @@ class FakeELS27:
         foreign_frame: bool = False,
         name: str = "COM7",
         pending_interval_s: float = 2.0,
+        ms_can_traffic: bool | None = None,
     ) -> None:
         self.pending_interval_s = pending_interval_s
+        # На контактах 3 и 11 идут кадры на 500 кбит/с (по умолчанию: если ГУ там).
+        self.ms_can_traffic = (
+            (unit or HeadUnit()).bus == "ms_can" if ms_can_traffic is None else ms_can_traffic
+        )
+        self.listened = False
         self.unit = unit or HeadUnit()
         self.stn = stn
         self.real_baud = baud
@@ -226,6 +232,8 @@ class FakeELS27:
             self._at(compact[2:])
             return
         if compact and all(c in "0123456789ABCDEF" for c in compact) and len(compact) % 2 == 0:
+            if self.protocol == "STN53" and not (self.ms_can_traffic and self.listened):
+                self.violations.append(f"передача {compact} на MS-CAN без кадров на шине")
             self._data(bytes.fromhex(compact))
             return
         self._reply("?")
@@ -263,7 +271,10 @@ class FakeELS27:
         elif cmd.startswith("CRA") and len(cmd) == 6:
             self.cra = cmd[3:]
             self._reply("OK")
-        elif cmd.startswith(("FCSH", "FCSD", "FCSM")):
+        elif cmd == "CRA":
+            self.cra = None
+            self._reply("OK")
+        elif cmd in {"CSM0", "CSM1"} or cmd.startswith(("FCSH", "FCSD", "FCSM")):
             self._reply("OK")
         elif cmd == "RV":
             self.atrv_count += 1
@@ -286,6 +297,7 @@ class FakeELS27:
             self._reply("OK")
         elif cmd.startswith("STP"):
             self.protocol = "STN" + cmd[3:]
+            self.listened = False
             self._reply("OK")
         elif cmd == "STFAC":
             self.filters.clear()
@@ -297,6 +309,12 @@ class FakeELS27:
             self._reply("OK")
         elif cmd == "STM":
             self._monitor()
+        elif cmd == "STMA":
+            self.monitoring = True
+            live = self.protocol == "STN53" and self.stn_baud == 500000 and self.ms_can_traffic
+            self.listened = live
+            # Кадры других блоков на шине; без них монитор молчит.
+            self.monitor_queue = [bytes.fromhex("0102030405060708")] * 2 if live else []
         else:
             self._reply("?")
 

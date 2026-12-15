@@ -93,6 +93,7 @@ USB_STAYS_OPEN = (
     "не заряжаться. Перезагрузите магнитолу (АВТОПИЛОТ-ELS27 ещё раз или заглушить машину)."
 )
 ASSISTANT_REPORT = "assistant-report.txt"
+ASSISTANT_TIMEOUT_S = 180.0
 _VOICE = (
     "voice|speech|asr|vui|assist|iflytek|aispeech|txz|cerence|nuance|bear|xiaoxiong|xiaobai|"
     "semantic|nlu"
@@ -522,7 +523,11 @@ class AutopilotHooks:
             lines.append(f"Перезапуск ГУ по CAN: {reset.message}.")
         lines.append(f"Файл: {path.name} в папке отчёта.")
         if reset is None:
-            lines += self.close_usb(context, directory)
+            try:
+                lines += self.close_usb(context, directory)
+            # Визит уже закончен и записан: любой сбой здесь только предупреждение.
+            except Exception as exc:
+                self.warnings.append(f"последний шаг (закрыть режим USB) не выполнен: {exc}")
         report.sections.insert(0, ("Диагностика ELS27", lines))
         report.warnings += self.warnings
 
@@ -578,7 +583,7 @@ class AutopilotHooks:
         for title, script in ASSISTANT_SNAPSHOT:
             parts.append(f"== {title} ==")
             try:
-                result = context.device(["sh", "-c", script])
+                result = context.device.run_long(["sh", "-c", script], ASSISTANT_TIMEOUT_S)
             except (ActionError, subprocess.TimeoutExpired) as exc:
                 parts.append(f"не прочитано: {exc}")
                 continue
