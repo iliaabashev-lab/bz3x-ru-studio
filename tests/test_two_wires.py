@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -103,8 +104,10 @@ def test_autopilot_from_guest_screen_to_closed_visit(
     )
     assert fake.procedure_state == [("3101AE65", 0, "FF")]
     assert switches(car) == [("am", "switch-user", str(DRIVER))] * 2
-    assert car.current_user == DRIVER
+    assert car.locale(DRIVER) == "ru-RU,en-US"
+    assert car.boots == 2, "проверочная перезагрузка и последняя, закрывающая режим USB"
     report = last_report(bundle)
+    assert "Если на экране гость, войдите в профиль водителя" in report
     assert "VIN по CAN совпал с Android" in report
     assert "Кабель USB: 1 МБ туда и обратно, SHA-256 совпала." in report
     assert "Коды ГУ:" in report
@@ -407,7 +410,8 @@ def test_usb_mode_closed_by_reboot_is_restored(
 
     def wait_needs_usb(timeout_s: float) -> CommandResult:
         if not fake.unit.usb_enabled:
-            return CommandResult(("wait-for-device",), 1, "", "timeout")
+            # Как настоящий adb: без устройства wait-for-device висит, процесс снимает таймаут.
+            raise subprocess.TimeoutExpired(["adb", "wait-for-device"], timeout_s)
         return wait(timeout_s)
 
     monkeypatch.setattr(car, "reboot", reboot_closes_usb)
@@ -482,7 +486,8 @@ def _usb_closed_by_reboot(monkeypatch: pytest.MonkeyPatch, car: FakeCar, fake: F
 
     def wait_needs_usb(timeout_s: float) -> CommandResult:
         if not fake.unit.usb_enabled:
-            return CommandResult(("wait-for-device",), 1, "", "timeout")
+            # Как настоящий adb: без устройства wait-for-device висит, процесс снимает таймаут.
+            raise subprocess.TimeoutExpired(["adb", "wait-for-device"], timeout_s)
         return wait(timeout_s)
 
     monkeypatch.setattr(car, "reboot", reboot_closes_usb)
@@ -590,6 +595,69 @@ def test_slow_head_unit_gets_enter_not_error(
     assert "продолжит с того же места" in out
     assert "Ошибка:" not in out
     assert visit_statuses(bundle) == ["completed"]
+
+
+def test_last_reboot_closes_usb_mode_and_saves_assistant_report(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """После визита служебный режим USB закрыт: телефон владельца снова работает в разъёме."""
+    car = FakeCar.android14(vin=VIN_A)
+    attach(monkeypatch, car)
+    fake = FakeELS27(HeadUnit(vin=VIN_A))
+    plug(monkeypatch, fake)
+    _usb_closed_by_reboot(monkeypatch, car, fake)
+    never_asked(monkeypatch)
+    assert autopilot(tmp_path, "--only", "center") == 0
+    assert car.boots == 2, "проверочная и последняя перезагрузки"
+    assert fake.commands.count("3101AE65") == 2, "после последней режим USB не включается"
+    assert not fake.unit.usb_enabled
+    report = last_report(bundle)
+    assert "служебный режим USB закрыт, разъём снова для телефона" in report
+    assert "assistant-report.txt сохранён" in report
+    saved = cli_autopilot.find_bundle().root / "assistant-report.txt"
+    assert "== bZ3X assistant report, read-only" in saved.read_text(encoding="utf-8")
+    assert visit_statuses(bundle) == ["completed"]
+
+
+def test_stop_keeps_usb_mode_for_retry(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Остановка до записи: режим USB нужен для повтора, последней перезагрузки нет."""
+    car = FakeCar.android14(vin=VIN_A)
+    attach(monkeypatch, car)
+    fake = FakeELS27(HeadUnit(vin=VIN_A))
+    plug(monkeypatch, fake)
+    code = main(
+        [
+            "autopilot",
+            "--yes",
+            "--non-interactive",
+            "--answers",
+            answers(tmp_path, voltage_12v=None, ready=False),
+            "--only",
+            "center",
+        ]
+    )
+    assert code == 2
+    assert car.boots == 0
+    assert fake.unit.usb_enabled
+    assert not (cli_autopilot.find_bundle().root / "assistant-report.txt").exists()
+
+
+def test_wait_for_link_turns_adb_timeout_into_no() -> None:
+    """Регрессия: настоящий adb wait-for-device по таймауту бросает исключение, а не код 1."""
+    from bz3x_studio.orchestrator.visit import wait_for_link
+
+    class Hanging:
+        def reboot(self) -> CommandResult:
+            return CommandResult(("reboot",), 0, "", "")
+
+        def wait_for_device(self, timeout_s: float) -> CommandResult:
+            raise subprocess.TimeoutExpired(["adb", "wait-for-device"], timeout_s)
+
+    result = wait_for_link(Hanging(), 150)
+    assert result.returncode == 1
+    assert "150" in result.stderr
 
 
 def test_loc_plan_on_guest_switches_nothing(

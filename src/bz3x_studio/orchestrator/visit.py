@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -249,6 +251,7 @@ def wait_until_booted(
     restore_link: adb не вернулся после перезагрузки (служебный режим USB закрылся вместе с
     ней): автопилот снова включает его через ELS27; вернёт текст проблемы или None.
     """
+    before = _boot_id(shell)
     notify(f"Жду {FLUSH_BEFORE_REBOOT_S:.0f} с: Android сохраняет записанное на диск ...")
     try:
         run_checked(shell, "appops", "write-settings")
@@ -258,23 +261,33 @@ def wait_until_booted(
         pass  # appops уже сохранены после каждого шага, это вторая страховка
     sleep(FLUSH_BEFORE_REBOOT_S)
     notify("Перезагружаю магнитолу (обычная перезагрузка Android) ...")
-    device.reboot()
-    waited = device.wait_for_device(WAIT_DEVICE_TIMEOUT_S)
+    send_reboot(device)
+    waited = wait_for_link(device, WAIT_DEVICE_TIMEOUT_S)
     if waited.returncode != 0 and restore_link is not None:
         notify("Магнитола не вернулась на связь по adb: снова включаю служебный режим USB ...")
         problem = restore_link()
         if problem is not None:
             return f"машина не вернулась на связь после перезагрузки: {problem}"
-        waited = device.wait_for_device(WAIT_DEVICE_TIMEOUT_S)
+        waited = wait_for_link(device, WAIT_DEVICE_TIMEOUT_S)
     if waited.returncode != 0:
         return "машина не вернулась на связь после перезагрузки: " + (
             waited.stderr.strip() or "нет ответа"
         )
-    if not _poll(
-        lambda: run_checked(shell, "getprop", "sys.boot_completed").strip() == "1",
-        BOOT_TIMEOUT_S,
-        sleep,
-    ):
+
+    def booted() -> bool:
+        # Пока старая система выключается, она ещё отвечает «загрузка закончена»: засчитывается
+        # только новая загрузка (другой boot_id), иначе проверка прошла бы до перезагрузки.
+        if before is not None and run_checked(shell, *BOOT_ID).strip() == before:
+            return False
+        return run_checked(shell, "getprop", "sys.boot_completed").strip() == "1"
+
+    if not _poll(booted, BOOT_TIMEOUT_S, sleep):
+        if before is not None and _boot_id(shell, quiet=True) == before:
+            return (
+                "магнитола не перезагрузилась по команде adb reboot (номер загрузки Android не "
+                f"сменился за {BOOT_TIMEOUT_S:.0f} с). Перезагрузите её сами: заглушите машину, "
+                "откройте и закройте дверь водителя, через минуту включите READY"
+            )
         return f"магнитола не загрузилась за {BOOT_TIMEOUT_S:.0f} с"
     notify("Магнитола загрузилась, жду профиль водителя на экране ...")
 
@@ -300,6 +313,47 @@ def wait_until_booted(
         f"после загрузки на экране не водитель (ждал {USER_TIMEOUT_S:.0f} с): "
         "войдите в профиль водителя и нажмите кнопку ещё раз"
     )
+
+
+BOOT_ID = ("cat", "/proc/sys/kernel/random/boot_id")
+
+
+def _boot_id(shell: Callable[[Sequence[str]], CommandResult], *, quiet: bool = False) -> str | None:
+    """Номер текущей загрузки ядра; None, если не прочитан (тогда ожидание как раньше).
+
+    quiet=True: и потеря связи даёт None (после неудачного ожидания, для текста причины).
+    """
+    try:
+        value = run_checked(shell, *BOOT_ID).strip()
+    except DeviceLost:
+        if quiet:
+            return None
+        raise
+    except ActionError:
+        return None
+    return value or None
+
+
+def send_reboot(device: Rebootable) -> None:
+    """adb reboot. Связь рвётся, пока команда ещё ждёт ответа, и adb может не вернуться:
+    процесс снимается по таймауту, а загрузку дальше проверяет wait_for_link."""
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        device.reboot()
+
+
+def wait_for_link(device: Rebootable, timeout_s: float) -> CommandResult:
+    """adb wait-for-device с ответом «нет» вместо исключения.
+
+    Настоящий adb, не дождавшись магнитолы, кода ошибки не возвращает, а ждёт дальше: его
+    процесс снимается по таймауту (subprocess.TimeoutExpired). Это значит «по кабелю
+    магнитолы нет», например перезагрузка закрыла служебный режим USB.
+    """
+    try:
+        return device.wait_for_device(timeout_s)
+    except subprocess.TimeoutExpired:
+        return CommandResult(
+            ("wait-for-device",), 1, "", f"по кабелю магнитолы нет {timeout_s:.0f} с"
+        )
 
 
 def _poll(

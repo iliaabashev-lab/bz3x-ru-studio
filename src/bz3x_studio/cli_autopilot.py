@@ -67,12 +67,59 @@ from bz3x_studio.orchestrator.actions import (
     run_checked,
 )
 from bz3x_studio.orchestrator.report import VisitReport
+from bz3x_studio.orchestrator.visit import Rebootable, send_reboot, wait_for_link
 from bz3x_studio.registry import Vehicle
 from bz3x_studio.twin.runner import AdbRunner, CommandResult, TwinCommandError
 
 DEFAULT_MODEL = "Toyota bZ3X"
 CABLE_TEST_BYTES = 1024**2
 CABLE_TEST_REMOTE = f"{TMP_DIR}/cable-test.bin"
+# Сколько ждать магнитолу по кабелю после последней перезагрузки: adbd поднимается за 30-60 с.
+USB_CLOSE_WAIT_S = 150.0
+CLOSE_USB_QUESTION = (
+    "Пока магнитола на связи, проверьте её экран (пункт 4 инструкции): язык русский, Той "
+    "отвечает. Перезагрузить магнитолу последний раз, чтобы разъём USB снова работал для "
+    "телефона?"
+)
+CLOSE_USB_AFTER_UNDO = (
+    "Перезагрузить магнитолу последний раз, чтобы разъём USB снова работал для телефона?"
+)
+LID_WARNING = (
+    "Не закрывайте крышку ноутбука до строки ИТОГ: закрытая крышка усыпляет Windows, "
+    "даже когда программа запретила сон."
+)
+USB_STAYS_OPEN = (
+    "Служебный режим USB магнитолы включён до её перезагрузки: телефон в этом разъёме может "
+    "не заряжаться. Перезагрузите магнитолу (АВТОПИЛОТ-ELS27 ещё раз или заглушить машину)."
+)
+ASSISTANT_REPORT = "assistant-report.txt"
+_VOICE = (
+    "voice|speech|asr|vui|assist|iflytek|aispeech|txz|cerence|nuance|bear|xiaoxiong|xiaobai|"
+    "semantic|nlu"
+)
+# То же, что читает 4-АССИСТЕНТ.cmd: штатный ассистент машины, только чтение.
+ASSISTANT_SNAPSHOT: tuple[tuple[str, str], ...] = (
+    (
+        "voice packages",
+        f"pm list packages -f 2>&1 | grep -i -E '{_VOICE}|baidu|tencent'",
+    ),
+    (
+        "assistant settings",
+        "settings get secure voice_interaction_service; settings get secure assistant; "
+        "settings get secure voice_recognition_service; "
+        "cmd role get-role-holders android.app.role.ASSISTANT",
+    ),
+    (
+        "packages in detail",
+        f"for p in $(pm list packages 2>/dev/null | cut -d: -f2 | grep -i -E '{_VOICE}'); "
+        'do echo "##### $p"; dumpsys package $p 2>&1 | head -n 600; done',
+    ),
+    (
+        "running voice services",
+        "dumpsys activity services 2>&1 | grep -i -E "
+        "'ServiceRecord.*(voice|speech|asr|vui|assist|iflytek|aispeech|txz|bear)'",
+    ),
+)
 
 
 @runtime_checkable
@@ -199,7 +246,9 @@ def adb_advice(problem: str) -> str:
         )
     return (
         "Проверьте кабель USB в разъёме ГУ: нужен кабель с передачей данных, не только для "
-        "зарядки; попробуйте другой разъём USB ноутбука. Пока программа ждёт ГУ, она сама "
+        "зарядки; попробуйте другой разъём USB ноутбука и другой разъём USB в машине (данные "
+        "обычно идут только через один, у экрана или в центральной консоли); для разъёма "
+        "USB-A в машине нужен кабель USB-A — USB-A. Пока программа ждёт ГУ, она сама "
         "проверяет драйвер отладки USB и пишет по шагам, что нажать."
     )
 
@@ -319,6 +368,8 @@ class AutopilotHooks:
     report: VisitReport | None = None
     # Отказ ГУ в служебной процедуре (NRC 0x33/35/36/37): больше её в этом запуске не слать.
     refused: str | None = None
+    # Служебный режим USB включила эта программа: в конце его закрывает перезагрузка.
+    opened_usb: bool = False
     _base_warnings: list[str] | None = None
 
     def reset(self) -> None:
@@ -410,7 +461,10 @@ class AutopilotHooks:
         )
         if procedure.outcome == "refused":
             self.refused = procedure.message
-        return None if procedure.outcome == "ok" else procedure.message
+        if procedure.outcome == "ok":
+            self.opened_usb = True
+            return None
+        return procedure.message
 
     def after_visit(self, context: cli_visit._Context) -> None:
         report = context.report
@@ -467,8 +521,75 @@ class AutopilotHooks:
         if reset is not None:
             lines.append(f"Перезапуск ГУ по CAN: {reset.message}.")
         lines.append(f"Файл: {path.name} в папке отчёта.")
+        if reset is None:
+            lines += self.close_usb(context, directory)
         report.sections.insert(0, ("Диагностика ELS27", lines))
         report.warnings += self.warnings
+
+    def close_usb(self, context: cli_visit._Context, directory: Path) -> list[str]:
+        """Последняя перезагрузка закрывает служебный режим USB, открытый этой программой.
+
+        Пока режим открыт, разъём магнитолы работает как разъём телефона: телефон владельца
+        в нём не заряжается, флешка не читается. Перед перезагрузкой снимается отчёт
+        о штатном ассистенте (то же, что кнопка 4): после закрытия режима ей не связаться
+        с магнитолой. Остановка, после которой оператор нажмёт Enter, режим не закрывает.
+        """
+        if not self.opened_usb or self.args.dry_run or context.report.stop is not None:
+            return []
+        undo = bool(getattr(self.args, "undo", False))
+        lines = [] if undo else [self.assistant_snapshot(context, directory)]
+        device = context.device
+        asked = self.args.yes or _interactive(self.args)
+        if self.args.no_reboot or not isinstance(device, Rebootable) or not asked:
+            self.warnings.append(USB_STAYS_OPEN)
+            return lines
+        base._print()
+        question = CLOSE_USB_AFTER_UNDO if undo else CLOSE_USB_QUESTION
+        if not base._confirm(question, assume_yes=self.args.yes):
+            self.warnings.append(USB_STAYS_OPEN)
+            return lines
+        base._print("Перезагружаю магнитолу последний раз: закрываю служебный режим USB ...")
+        try:
+            send_reboot(device)
+            back = wait_for_link(device, USB_CLOSE_WAIT_S)
+        except ActionError as exc:
+            self.warnings.append(f"последняя перезагрузка магнитолы не прошла: {exc}")
+            return lines
+        if back.returncode == 0:
+            self.warnings.append(
+                "После последней перезагрузки магнитола снова видна по кабелю: отладка USB "
+                "у неё включена постоянно. Если телефон в этом разъёме не заряжается, "
+                "выключите «Отладку по USB» в Параметрах разработчика магнитолы."
+            )
+        else:
+            lines.append(
+                f"Магнитола перезагружена последний раз и за {USB_CLOSE_WAIT_S:.0f} с не "
+                "появилась по кабелю: служебный режим USB закрыт, разъём снова для телефона."
+            )
+        lines.append(
+            "После загрузки магнитола открывает тот профиль, что и после каждого включения "
+            "машины. Если на экране гость, войдите в профиль водителя: русский язык и Той там."
+        )
+        return lines
+
+    def assistant_snapshot(self, context: cli_visit._Context, directory: Path) -> str:
+        """Отчёт о штатном ассистенте (как кнопка 4): в папку отчёта и в папку переноса."""
+        parts = [f"== bZ3X assistant report, read-only, device {context.serial} =="]
+        for title, script in ASSISTANT_SNAPSHOT:
+            parts.append(f"== {title} ==")
+            try:
+                result = context.device(["sh", "-c", script])
+            except (ActionError, subprocess.TimeoutExpired) as exc:
+                parts.append(f"не прочитано: {exc}")
+                continue
+            parts.append((result.stdout + result.stderr).rstrip())
+        text = "\n".join(parts) + "\n"
+        (directory / ASSISTANT_REPORT).write_text(text, encoding="utf-8")
+        try:
+            (find_bundle().root / ASSISTANT_REPORT).write_text(text, encoding="utf-8")
+        except OSError as exc:
+            return f"{ASSISTANT_REPORT} только в папке отчёта ({exc}); кнопка 4 не нужна."
+        return f"{ASSISTANT_REPORT} сохранён в папке отчёта и в папке программы; кнопка 4 не нужна."
 
 
 def _stop(session: ObdSession, parent: Path, text: str, *, code: int = 2, **extra: object) -> int:
@@ -491,6 +612,7 @@ def cmd_autopilot(args: argparse.Namespace) -> int:
     warnings = preflight(args)
     for line in warnings:
         base._print(f"ВНИМАНИЕ: {line}")
+    base._print(LID_WARNING)
     drivers_before_car(args)
     with power.keep_awake():
         while True:
@@ -581,6 +703,7 @@ def _autopilot(args: argparse.Namespace, session: ObdSession, warnings: list[str
         warnings=[],
         usb_procedure=procedure,
         bound_serial=bound,
+        opened_usb=procedure is not None,
     )
     hooks.warnings += warnings
     return _visit_until_done(args, vehicle, hooks)
