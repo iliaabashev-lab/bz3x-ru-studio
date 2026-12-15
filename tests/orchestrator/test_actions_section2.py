@@ -56,6 +56,9 @@ OVERLAY = "com.android.systemui.auto_generated_rro_vendor__"
         ("rm", "-r", "/data/local/tmp"),
         ("rm", "-fr", "/sdcard"),
         ("mkfs.ext4", "/dev/block/sda1"),
+        ("update_engine_client", "--update", "--payload=file:///data/ota_package/payload.bin"),
+        ("bootctl", "set-active-boot-slot", "1"),
+        ("snapshotctl", "merge"),
     ],
 )
 def test_forbidden_commands(args: tuple[str, ...]) -> None:

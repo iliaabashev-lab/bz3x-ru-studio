@@ -199,6 +199,11 @@ _FORBIDDEN_HEADS = frozenset(
         "wipe",
         "recovery",
         "fastboot",
+        # Установка прошивки и смена слота загрузки (A/B): разделы загрузчика, QNX и модема
+        # программа не трогает ни при каком уровне доступа (ТЗ 2.2, решение 50).
+        "update_engine_client",
+        "bootctl",
+        "snapshotctl",
         "setenforce",
         "setprop",
         "su",
