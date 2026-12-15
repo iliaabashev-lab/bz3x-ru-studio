@@ -113,6 +113,7 @@ class FakeELS27:
         name: str = "COM7",
         pending_interval_s: float = 2.0,
         ms_can_traffic: bool | None = None,
+        ms_can_baud: int = 500000,
     ) -> None:
         self.pending_interval_s = pending_interval_s
         # На контактах 3 и 11 идут кадры на 500 кбит/с (по умолчанию: если ГУ там).
@@ -120,6 +121,7 @@ class FakeELS27:
             (unit or HeadUnit()).bus == "ms_can" if ms_can_traffic is None else ms_can_traffic
         )
         self.listened = False
+        self.ms_can_baud = ms_can_baud
         self.unit = unit or HeadUnit()
         self.stn = stn
         self.real_baud = baud
@@ -232,7 +234,9 @@ class FakeELS27:
             self._at(compact[2:])
             return
         if compact and all(c in "0123456789ABCDEF" for c in compact) and len(compact) % 2 == 0:
-            if self.protocol == "STN53" and not (self.ms_can_traffic and self.listened):
+            if self.protocol == "STN53" and not (
+                self.ms_can_traffic and self.listened and self.stn_baud == self.ms_can_baud
+            ):
                 self.violations.append(f"передача {compact} на MS-CAN без кадров на шине")
             self._data(bytes.fromhex(compact))
             return
@@ -311,7 +315,11 @@ class FakeELS27:
             self._monitor()
         elif cmd == "STMA":
             self.monitoring = True
-            live = self.protocol == "STN53" and self.stn_baud == 500000 and self.ms_can_traffic
+            live = (
+                self.protocol == "STN53"
+                and self.stn_baud == self.ms_can_baud
+                and self.ms_can_traffic
+            )
             self.listened = live
             # Кадры других блоков на шине; без них монитор молчит.
             self.monitor_queue = [bytes.fromhex("0102030405060708")] * 2 if live else []
@@ -323,7 +331,7 @@ class FakeELS27:
     def _on_unit_bus(self) -> bool:
         if self.unit.bus == "hs_can":
             return self.protocol == "6"
-        return self.protocol == "STN53" and self.stn_baud == 500000
+        return self.protocol == "STN53" and self.stn_baud == self.ms_can_baud
 
     def _show(self, frame: bytes, can_id: str = "7AB") -> bytes:
         data = frame.hex().upper()

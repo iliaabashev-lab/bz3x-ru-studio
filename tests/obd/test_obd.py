@@ -193,11 +193,27 @@ def test_session_falls_back_to_ms_can_on_stn() -> None:
 def test_silent_ms_can_gets_no_transmission() -> None:
     """На контактах 3 и 11 нет кадров на 500 кбит/с: туда не уходит ни одного запроса."""
     fake = FakeELS27(HeadUnit(bus="ms_can", vin=VIN_A), ms_can_traffic=False)
-    with pytest.raises(ObdError, match="ни одного кадра на этой скорости"):
+    with pytest.raises(ObdError, match="ни одного кадра ни на одной скорости"):
         connect(fake)
     assert not fake.violations, "ни одного кадра на MS-CAN без прослушивания"
-    tail = fake.commands[len(fake.commands) - fake.commands[::-1].index("STPBR500000") :]
+    tail = fake.commands[fake.commands.index("STP53") :]
+    assert [c for c in tail if c.startswith("STPBR")] == [
+        "STPBR500000",
+        "STPBR250000",
+        "STPBR125000",
+    ]
     assert "ATSH72B" not in tail
+
+
+def test_ms_can_on_125k_is_found_by_listening() -> None:
+    """Как bz3x-tool из legacy_ref: MS-CAN на 500, 250 и 125 кбит/с, передача только на живой."""
+    fake = FakeELS27(HeadUnit(bus="ms_can", vin=VIN_A), ms_can_baud=125000)
+    session = connect(fake)
+    assert session.bus == "ms_can"
+    assert session.vin == VIN_A
+    assert not fake.violations, "на 500 и 250 кбит/с ни одного кадра не передано"
+    tail = fake.commands[fake.commands.index("STP53") :]
+    assert tail.index("STPBR125000") < tail.index("ATSH72B")
 
 
 def test_session_ms_can_unit_with_plain_elm_is_unreachable() -> None:

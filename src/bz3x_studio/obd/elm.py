@@ -27,6 +27,8 @@ HANDSHAKE_TIMEOUT_S = 1.0
 RESET_TIMEOUT_S = 3.0
 # Нестандартная шина (MS-CAN на контактах 3 и 11): сначала молча слушать, потом передавать.
 LISTEN_S = 1.5
+# Скорости MS-CAN по порядку, как перебирает bz3x-tool из legacy_ref (STPBR 500000/250000/125000).
+MS_CAN_BAUDS = (500000, 250000, 125000)
 LISTEN_POLL_S = 0.5
 _FRAME_LINE = re.compile(r"^[0-9A-F]{3,24}$")
 _VOLTS = re.compile(r"(\d{1,2}(?:[.,]\d{1,2})?)\s*V", re.IGNORECASE)
@@ -84,6 +86,8 @@ class ElmAdapter:
         on_exchange: Callable[[str, str], None] | None = None,
     ) -> None:
         self.link = ElmLink(transport, monotonic=monotonic, on_exchange=on_exchange)
+        # Найденная живая скорость нестандартной шины (MS-CAN) для перенастройки.
+        self.live_bauds: dict[BusName, int] = {}
         self._sleep = sleep
         self.info: AdapterInfo | None = None
         self.bus: BusName | None = None
@@ -166,21 +170,28 @@ class ElmAdapter:
         return result
 
     def select_bus(self, name: BusName, bus: Bus, ecu: Ecu) -> None:
-        """Протокол шины и адреса ГУ. При смене шины всё задаётся заново."""
+        """Протокол шины и адреса ГУ. При смене шины всё задаётся заново.
+
+        Нестандартную шину (MS-CAN) адаптер сначала молча слушает на скоростях MS_CAN_BAUDS
+        и передаёт только на той, где идут правильные кадры.
+        """
         if bus.stn_only and not self.is_stn:
             raise BusUnavailable(f"{bus.title}: нужен адаптер на STN, а этот ELM327")
-        commands: list[str] = []
         if bus.stn_only or bus.elm_protocol is None:
-            commands.append(f"STP {bus.stn_protocol}")
-            if bus.stn_baud is not None:
-                commands.append(f"STPBR {bus.stn_baud}")
+            self._setup(bus, f"STP {bus.stn_protocol}")
+            if bus.stn_only:
+                self._live_baud(name, bus)
+            else:
+                if bus.stn_baud is not None:
+                    self._setup(bus, f"STPBR {bus.stn_baud}")
+                self._setup(bus, "STFAC")
         else:
-            commands.append(f"ATSP{bus.elm_protocol}")
-        if self.is_stn:
-            # Порядок «шина → фильтры»: фильтры прошлой шины (HS-CAN) не должны пропускать
-            # или глушить кадры на новой (MS-CAN). STFAC чистит их до новых адресов.
-            commands.append("STFAC")
-        commands += [
+            self._setup(bus, f"ATSP{bus.elm_protocol}")
+            if self.is_stn:
+                # Порядок «шина → фильтры»: фильтры прошлой шины не должны пропускать
+                # или глушить кадры на новой. STFAC чистит их до новых адресов.
+                self._setup(bus, "STFAC")
+        commands = [
             f"ATSH{ecu.tx_id}",
             f"ATCRA{ecu.rx_id}",
             f"ATFCSH{ecu.tx_id}",
@@ -189,21 +200,33 @@ class ElmAdapter:
         ]
         if self.is_stn:
             commands += ["STCFCPC", f"STCFCPA {ecu.tx_id},{ecu.rx_id}"]
-        # Протокол и скорость задаются до первой передачи; у нестандартной шины между ними
-        # и адресами ГУ идёт прослушивание.
-        setup = 2 if self.is_stn else 1
-        if bus.stn_only and bus.stn_baud is not None:
-            setup += 1
-        for index, command in enumerate(commands):
-            if index == setup and bus.stn_only and not self.bus_has_traffic():
-                raise BusUnavailable(
-                    f"{bus.title}: за {LISTEN_S:.1f} с ни одного кадра на этой скорости, "
-                    "программа на эту шину не передаёт (контакты не CAN или скорость не та)"
-                )
-            answer = self.link.command(command)
-            if "?" in answer or "ERROR" in answer.upper():
-                raise ObdError(f"{bus.title}: адаптер не принял {command}: {answer}")
+        for command in commands:
+            self._setup(bus, command)
         self.bus = name
+
+    def _setup(self, bus: Bus, command: str) -> None:
+        answer = self.link.command(command)
+        if "?" in answer or "ERROR" in answer.upper():
+            raise ObdError(f"{bus.title}: адаптер не принял {command}: {answer}")
+
+    def _live_baud(self, name: BusName, bus: Bus) -> int:
+        """Скорость, на которой шина живая; найденная запоминается для перенастройки."""
+        order: list[int] = []
+        for baud in (self.live_bauds.get(name), bus.stn_baud, *MS_CAN_BAUDS):
+            if baud is not None and baud not in order:
+                order.append(baud)
+        for baud in order:
+            self._setup(bus, f"STPBR {baud}")
+            # Порядок «шина → фильтры»: STFAC чистит фильтры прошлой шины до прослушивания.
+            self._setup(bus, "STFAC")
+            if self.bus_has_traffic():
+                self.live_bauds[name] = baud
+                return baud
+        speeds = ", ".join(f"{baud // 1000}" for baud in order)
+        raise BusUnavailable(
+            f"{bus.title}: за {LISTEN_S:.1f} с ни одного кадра ни на одной скорости ({speeds} "
+            "кбит/с), программа на эту шину не передаёт (контакты не CAN или шина спит)"
+        )
 
     def bus_has_traffic(self) -> bool:
         """Молча послушать шину (ATCSM1: без подтверждений и кадров ошибок): идут ли кадры.
