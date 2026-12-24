@@ -15,7 +15,7 @@ fun tokenSha256(token: String): String =
 
 /**
  * Состояние Той для студии: `am broadcast --user N -f 32 -n ru.bz3x.assistant/.StatusReceiver` печатает в ответе
- * `sha=…;mic=1;overlay=1;carui=1;on=1`. На Android 11 shell не читает папку приложения у водителя (второй пользователь),
+ * `sha=…;mic=1;overlay=1;carui=1;on=1;ru=1;labels=12;missed=3`. На Android 11 shell не читает папку приложения у водителя (второй пользователь),
  * а экран состояния не снимается uiautomator: он обновляется каждые 0,7 с. Отправителю нужно право DUMP: оно есть у
  * adb shell и не даётся обычным приложениям. Сам ключ не отдаётся, только его SHA-256.
  */
@@ -37,6 +37,9 @@ class StatusReceiver : BroadcastReceiver() {
             "overlay=" + flag(Settings.canDrawOverlays(ctx)),
             "carui=" + flag(acs.contains(car)),
             "on=" + flag(Prefs.enabled),
+            "ru=" + flag(Prefs.screenRu),
+            "labels=" + ScreenRu.shown,
+            "missed=" + ScreenRu.misses,
         ).joinToString(";")
     }
 }

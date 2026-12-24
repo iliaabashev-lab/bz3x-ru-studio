@@ -120,6 +120,8 @@ object Prefs {
      * служба останавливается следом.
      */
     var enabled: Boolean get() = sp.getBoolean("enabled", true); set(v) { sp.edit().putBoolean("enabled", v).commit() }
+    /** Перевод китайских надписей на экране (ScreenRu). Работает и при выключенном голосе. */
+    var screenRu: Boolean get() = sp.getBoolean("screen_ru", true); set(v) { sp.edit().putBoolean("screen_ru", v).commit() }
     var speed: Float get() = sp.getFloat("speed", 1.0f); set(v) = sp.edit().putFloat("speed", v).apply()
     var mic: Int get() = sp.getInt("mic", 6); set(v) = sp.edit().putInt("mic", v).apply()
     var learnUntil: Long get() = sp.getLong("learn", 0); set(v) = sp.edit().putLong("learn", v).apply()

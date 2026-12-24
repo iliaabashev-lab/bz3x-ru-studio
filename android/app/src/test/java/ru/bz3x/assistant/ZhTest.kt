@@ -1,0 +1,65 @@
+package ru.bz3x.assistant
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class ZhTest {
+    private val zh = Zh(
+        sequenceOf(
+            "设置\tНастройки", "蓝牙\tBluetooth", "已连接%s\tПодключено: %s", "是否删除“%1\$s”和%2\$d个文件？\tУдалить %2\$d файлов и «%1\$s»?",
+            "公里\tкм", "剩余\tОсталось", "星期五\tпятница", "电量%d%%\tЗаряд %d%%", "取消授权\\n您还要继续吗？\tОтозвать разрешение\\nПродолжить?",
+            "%s\tлюбое", "请稍候...\tПодождите", "空\t",
+        ),
+    )
+
+    @Test fun exact() {
+        assertEquals("Настройки", zh.tr("设置"))
+        assertEquals("Настройки", zh.tr(" 设 置 "))
+        assertEquals("Настройки:", zh.tr("设置："))
+        assertEquals("Подождите", zh.tr("请稍候…"))
+        assertEquals("Отозвать разрешение\nПродолжить?", zh.tr("取消授权\n您还要继续吗?"))
+    }
+
+    @Test fun forms() {
+        assertEquals("Подключено: My Phone", zh.tr("已连接My Phone"))
+        assertEquals("Подключено: Bluetooth", zh.tr("已连接 蓝牙"))
+        assertEquals("Удалить 3 файлов и «a \$1 b»?", zh.tr("是否删除\"a \$1 b\"和3个文件?"))
+        assertEquals("Заряд 80%", zh.tr("电量80%"))
+    }
+
+    @Test fun pieces() {
+        assertEquals("Осталось 80 км", zh.tr("剩余80公里"))
+        assertEquals("25 декабря пятница", zh.tr("12月25日 星期五"))
+        assertEquals("Настройки\nBluetooth", zh.tr("设置\n蓝牙"))
+    }
+
+    @Test fun unknownStaysChinese() {
+        assertNull(zh.tr("张三"))
+        assertNull(zh.tr("设置张三"))
+        assertNull(zh.tr("已连接张三"))
+        assertNull(zh.tr("Settings"))
+        assertNull(zh.tr("空"))
+    }
+
+    /** Настоящий словарь: читается, в русской части нет иероглифов, подстановки на месте. */
+    @Test fun realDictionary() {
+        val file = File("src/main/assets/zh-ru.tsv")
+        val lines = file.readLines()
+        assertTrue("строк ${lines.size}", lines.size > 4000)
+        val spec = Regex("%(\\d+\\$)?[-+0-9.,]*[sdf]")
+        for ((i, line) in lines.withIndex()) {
+            val p = line.split('\t')
+            assertEquals("строка ${i + 1}", 2, p.size)
+            assertTrue("строка ${i + 1}: иероглифы в переводе", !Zh.has(p[1]))
+            assertTrue("строка ${i + 1}: лишняя подстановка", spec.findAll(p[1]).count() <= spec.findAll(p[0]).count())
+        }
+        val real = Zh(lines.asSequence())
+        assertEquals("Настройки", real.tr("设置"))
+        val t = System.nanoTime()
+        repeat(200) { real.tr("没有这样的文字$it 张三") }
+        assertTrue("200 незнакомых надписей дольше 3 с", System.nanoTime() - t < 3_000_000_000)
+    }
+}

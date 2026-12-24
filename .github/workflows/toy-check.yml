@@ -1,0 +1,47 @@
+name: toy-check
+
+# Быстрая проверка кода Тоя без моделей и подписи: тесты словаря и компиляция. Итог и журнал
+# уходят в ветку toy-check-log, ноутбук забирает их обычным git fetch.
+on:
+  push:
+    branches: ['screen-ru*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: toy-check
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Тесты и компиляция
+        id: gradle
+        working-directory: android
+        run: |
+          set -o pipefail
+          gradle --no-daemon --console=plain testReleaseUnitTest compileReleaseKotlin 2>&1 | tee "$RUNNER_TEMP/gradle.txt"
+      - name: Журнал в ветку toy-check-log
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ steps.gradle.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/log" && cd "$RUNNER_TEMP/log"
+          printf '%s %s\n' "$RESULT" "$GITHUB_SHA" > result.txt
+          tail -c 60000 "$RUNNER_TEMP/gradle.txt" > gradle.txt || true
+          cp "$GITHUB_WORKSPACE"/android/app/build/test-results/testReleaseUnitTest/*.xml . 2>/dev/null || true
+          git init -q -b log . && git add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "toy-check $RESULT $GITHUB_SHA"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/toy-check-log

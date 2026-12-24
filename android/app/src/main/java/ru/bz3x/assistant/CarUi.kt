@@ -32,21 +32,30 @@ class CarUi : AccessibilityService() {
 
     private val bg = Executors.newSingleThreadExecutor()
     private var lastDump = 0L
+    private var screen: ScreenRu? = null
     private val stamp = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US)
 
     override fun onServiceConnected() {
         self = this
+        screen?.close()
+        screen = ScreenRu(this)
         Journal.w("carui", "служба кнопок подключена, привязок: ${map().optJSONObject("actions")?.length() ?: 0}")
     }
 
     override fun onDestroy() {
         if (self === this) self = null
+        screen?.close()
+        screen = null
         super.onDestroy()
     }
+
+    /** Перевод экрана включили или выключили на экране Той. */
+    fun screenChanged() = screen?.refresh()
 
     override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
+        screen?.onEvent(e)
         if (e.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && teaching()) record(e)
         if (System.currentTimeMillis() > Prefs.learnUntil) return
         when (e.eventType) {

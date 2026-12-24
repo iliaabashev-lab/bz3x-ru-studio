@@ -100,6 +100,19 @@ class MainActivity : Activity() {
         root.addView(label(15f, mute).apply {
             this.text = "Выключенный Той не слушает микрофон, его кнопка и уведомление пропадают, после включения машины он не запускается. Включить его снова можно этим же переключателем. Фраза «Той, выключись» тоже выключает."
         })
+        root.addView(Switch(this).apply {
+            this.text = "Переводить китайские надписи на экране"
+            textSize = 19f
+            setTextColor(this@MainActivity.text)
+            isChecked = Prefs.screenRu
+            minHeight = dp(64)
+            setOnCheckedChangeListener { _, v ->
+                Prefs.screenRu = v
+                Journal.w("screen", if (v) "перевод экрана включён" else "перевод экрана выключен")
+                CarUi.self?.screenChanged()
+            }
+        })
+        root.addView(label(15f, mute).apply { this.text = "Русский текст показывается поверх китайского в штатных приложениях машины. Сами приложения не меняются." })
         root.addView(label(15f, mute).apply { this.text = "Скажите «Той» и команду, как водителю. Кнопка в правом верхнем углу экрана тоже включает слух." })
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(16), 0, dp(8)) }
