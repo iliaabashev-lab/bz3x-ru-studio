@@ -40,6 +40,28 @@ from bz3x_studio.twin.runner import CommandResult
 Shell = Callable[[Sequence[str]], CommandResult]
 
 FONTS_DIR = "/system/fonts"
+# Штатное приложение настроек bZ3X: в прошивке 16.08_R в нём есть меню «Язык» с русским.
+STOCK_SETTINGS = "com.gxatek.cockpit.car.settings"
+RUSSIAN_FIRMWARE = "S273_260828_16.08_R"
+
+
+def _octal(text: str) -> str:
+    """Строка для printf в shell машины: только ASCII, кодовая страница Windows ни при чём."""
+    return "".join(f"\\{byte:03o}" for byte in text.encode("utf-8"))
+
+
+def _count(text: str) -> str:
+    return (
+        "unzip -p \"$p\" resources.arsc | tr '\\000' '\\n' | "
+        f"grep -a -F -c \"$(printf '{_octal(text)}')\""
+    )
+
+
+# Два числа: строк со словом «настройки» по-китайски (таблица прочитана) и с русским «Текущий язык».
+STOCK_RUSSIAN_SCRIPT = (
+    f'p=$(pm path {STOCK_SETTINGS} | head -n 1 | cut -d: -f2-); [ -n "$p" ] || exit 3; '
+    f"{_count('设置')}; {_count('Текущий язык')}"
+)
 PROBES: dict[str, tuple[str, ...]] = {
     "getprop": ("getprop",),
     "id": ("id",),
@@ -73,6 +95,7 @@ PROBES: dict[str, tuple[str, ...]] = {
     "clock": ("date", "+%s"),
     "config": ("am", "get-config"),
     "wifi": ("cmd", "wifi", "status"),
+    "stock_russian": ("sh", "-c", STOCK_RUSSIAN_SCRIPT),
     "stay_on": ("settings", "get", "global", "stay_on_while_plugged_in"),
     # Номер загрузки: меняется при каждой перезагрузке (проверка, что машина перезагрузилась).
     "boot_id": ("cat", "/proc/sys/kernel/random/boot_id"),
@@ -250,6 +273,8 @@ class Capabilities:
     data_free_bytes: int | None
     wakefulness: str | None
     cpms_state: str | None
+    # Есть ли русский в самой прошивке магнитолы. None: не прочитано.
+    stock_russian: bool | None = None
 
     @property
     def sdk(self) -> int | None:
@@ -356,6 +381,18 @@ class Capabilities:
         return found
 
 
+def stock_russian(probes: dict[str, Probe], props: dict[str, str]) -> bool | None:
+    """Русский в штатных экранах: по строкам настроек машины, запасной путь по версии."""
+    probe = probes.get("stock_russian")
+    # grep -c при нуле совпадений выходит с кодом 1, поэтому код возврата не проверяется.
+    counts = probe.stdout.split() if probe is not None else []
+    if len(counts) == 2 and all(item.isdigit() for item in counts) and int(counts[0]) > 0:
+        return int(counts[1]) > 0
+    if any(RUSSIAN_FIRMWARE in value for value in props.values()):
+        return True
+    return None
+
+
 def capabilities(probes: dict[str, Probe]) -> Capabilities:
     try:
         driver: int | None = parse_int(out(probes, "current_user"))
@@ -363,10 +400,11 @@ def capabilities(probes: dict[str, Probe]) -> Capabilities:
         driver = None
     df = parse_df(out(probes, "data_free"))
     has_sha = re.match(r"^[0-9a-f]{64}\b", out(probes, "sha256sum").strip()) is not None
+    props = parse_getprop(out(probes, "getprop"))
     return Capabilities(
         uid=parse_uid(out(probes, "id")),
         selinux=out(probes, "selinux").strip(),
-        props=parse_getprop(out(probes, "getprop")),
+        props=props,
         driver_user_id=driver,
         users=tuple(parse_user_list(out(probes, "users"))),
         shell_permissions=parse_granted_permissions(out(probes, "shell_package")),
@@ -377,6 +415,7 @@ def capabilities(probes: dict[str, Probe]) -> Capabilities:
         data_free_bytes=df[1] if df else None,
         wakefulness=parse_wakefulness(out(probes, "power")),
         cpms_state=parse_cpms_state(out(probes, "car_power")),
+        stock_russian=stock_russian(probes, props),
     )
 
 
@@ -384,6 +423,20 @@ def _stderr(probes: dict[str, Probe], name: str) -> str:
     probe = probes.get(name)
     return probe.stderr if probe is not None else ""
 
+
+RUSSIAN_LINES: dict[bool | None, tuple[str, str]] = {
+    True: ("OK", "Русский в прошивке магнитолы есть: программа включит его для штатных экранов."),
+    False: (
+        "ВНИМАНИЕ",
+        "В прошивке магнитолы нет русского: штатные экраны русскими не станут, пока машина не "
+        "обновится до 16.08_R с флешки (пункт 1а инструкции).",
+    ),
+    None: (
+        "ВНИМАНИЕ",
+        "Есть ли русский в прошивке магнитолы, прочитать не удалось: посмотрите в настройках "
+        "машины, есть ли «Русский» в списке языков (语言).",
+    ),
+}
 
 _CAPABILITY_LABELS = (
     ("can_write_settings", "запись настроек (язык и разрешения)"),
@@ -410,6 +463,7 @@ def capability_lines(caps: Capabilities) -> list[tuple[str, str]]:
             f"водитель: пользователь {caps.driver_user_id}.",
         )
     )
+    lines.append(RUSSIAN_LINES[caps.stock_russian])
     for attribute, label in _CAPABILITY_LABELS:
         value: bool | None = getattr(caps, attribute)
         if value is True:

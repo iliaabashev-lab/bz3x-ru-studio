@@ -249,6 +249,8 @@ class FakeCar:
     roles: dict[tuple[int, str], list[str]] = field(default_factory=dict)
     launcher: str = "com.android.car.carlauncher/.CarLauncher"
     activities: dict[int, list[str]] = field(default_factory=dict)
+    # Русский в прошивке: True/False — таблица строк прочитана, None — настроек bZ3X нет.
+    stock_russian: bool | None = None
     fonts: tuple[str, ...] = ("Roboto-Regular.ttf", "NotoSansCJK-Regular.ttc", "DroidSans.ttf")
     # Содержимое файлов шрифтов: по умолчанию Roboto с полной кириллицей.
     font_files: dict[str, bytes] = field(
@@ -622,6 +624,7 @@ class FakeCar:
             "which": lambda a: CommandResult(a, 1, "", ""),
             "ls": lambda a: self._ok(a, "\n".join(self.fonts) + "\n"),
             "date": lambda a: self._ok(a, f"{self.clock}\n"),
+            "sh": self._sh,
             "pidof": self._pidof,
             "svc": self._svc,
             "mkdir": lambda a: self._ok(a),
@@ -638,6 +641,14 @@ class FakeCar:
         if handler is None:
             return self._err(argv, f"/system/bin/sh: {head}: inaccessible or not found", 127)
         return handler(argv)
+
+    def _sh(self, argv: tuple[str, ...]) -> CommandResult:
+        """sh -c из Фазы 0: число строк с китайским и русским в штатных настройках."""
+        if "resources.arsc" not in argv[-1] or self.stock_russian is None:
+            return self._err(argv, "", 3)
+        return CommandResult(
+            argv, 0 if self.stock_russian else 1, f"900\n{int(self.stock_russian)}\n", ""
+        )
 
     def _all_props(self) -> dict[str, str]:
         build_id, incremental = self.fingerprint.split(":")[1].split("/")[1:3]

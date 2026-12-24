@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -17,7 +18,14 @@ from bz3x_studio.car.parsers import (
     parse_occupant_displays,
     parse_vhal_value,
 )
-from bz3x_studio.car.phase0 import capabilities, capability_lines, run_phase0, save_phase0
+from bz3x_studio.car.phase0 import (
+    RUSSIAN_LINES,
+    STOCK_RUSSIAN_SCRIPT,
+    capabilities,
+    capability_lines,
+    run_phase0,
+    save_phase0,
+)
 from bz3x_studio.contracts.vehicle_profile import ClusterScenario, VinSource
 from bz3x_studio.introspector.profile_builder import (
     BuiltProfile,
@@ -275,3 +283,52 @@ def test_probe_shell_errors_are_codes_not_exceptions() -> None:
 
     probes = run_phase0(shell)
     assert {probe.returncode for probe in probes.values()} == {-1, 1}
+
+
+@pytest.mark.parametrize(
+    ("in_firmware", "version", "expected"),
+    [
+        (True, "", True),
+        (False, "", False),
+        (None, "", None),
+        (None, "GTMC_AY5T_AVNT_S273_260828_16.08_R", True),
+        (None, "GTMC_AY5T_AVNT_S273_260828_16.08", None),
+    ],
+)
+def test_russian_in_stock_firmware(
+    in_firmware: bool | None, version: str, expected: bool | None
+) -> None:
+    car = FakeCar.android14()
+    car.stock_russian = in_firmware
+    car.props["ro.build.display.id"] = version or "OTHER"
+    caps = capabilities(run_phase0(car))
+    assert caps.stock_russian is expected
+    assert RUSSIAN_LINES[expected] in capability_lines(caps)
+    assert car.writes() == [], "проверка только читает"
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="нет sh")
+@pytest.mark.parametrize(
+    ("strings", "expected"),
+    [
+        ("设置\0Текущий язык\0", ["1", "1"]),
+        ("设置\0当前语言\0", ["1", "0"]),
+        ("", ["0", "0"]),
+    ],
+)
+def test_russian_script_in_real_shell(strings: str, expected: list[str], tmp_path: Path) -> None:
+    """Тот же текст, что уходит в машину, выполняет настоящий sh; pm и unzip подменены."""
+    table = tmp_path / "resources.arsc"
+    table.write_bytes(b"\x02\x00\n\x00" + strings.encode("utf-8"))
+    stubs = (
+        "pm() { echo package:/system/app/S/S.apk; }; "
+        f"unzip() {{ [ \"$2\" = /system/app/S/S.apk ] && cat '{table.as_posix()}'; }}; "
+    )
+    assert STOCK_RUSSIAN_SCRIPT.isascii()
+    done = subprocess.run(  # noqa: S603
+        [str(shutil.which("sh")), "-c", stubs + STOCK_RUSSIAN_SCRIPT],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.stdout.split() == expected, done.stderr
