@@ -88,7 +88,10 @@ class Zh(lines: Sequence<String>) {
                 before + r + after
             }
         }
-        return if (ok) s.replace(Regex(" {2,}"), " ").trim() else null
+        if (!ok) return null
+        // «Заряд：80%»: широкие китайские знаки становятся обычными, после них нужен пробел.
+        s = s.replace(MARKS) { m -> "${WIDE[m.value[0]] ?: m.value} " }.replace('（', '(').replace('）', ')')
+        return s.replace(Regex(" {2,}"), " ").trim()
     }
 
     /** «开启车窗通风»: действие и известное название. Двоеточие вместо согласования: «Включить: проветривание». */
@@ -135,6 +138,7 @@ class Zh(lines: Sequence<String>) {
         private val MONTHS = listOf("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
         private val WIDE = mapOf('（' to '(', '）' to ')', '：' to ':', '，' to ',', '！' to '!', '？' to '?', '；' to ';', '。' to '.', '～' to '~', '“' to '"', '”' to '"', '【' to '[', '】' to ']')
         private val VERBS = listOf("开启" to "Включить", "打开" to "Открыть", "关闭" to "Выключить")
+        private val MARKS = Regex("[：，！？；。]")
         private const val END = ":.…!~,"
 
         private fun esc(c: Char) = if (c.isLetterOrDigit()) c.toString() else "\\" + c
