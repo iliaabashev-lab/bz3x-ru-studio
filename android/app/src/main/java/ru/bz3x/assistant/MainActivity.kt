@@ -113,6 +113,7 @@ class MainActivity : Activity() {
             }
         })
         root.addView(label(15f, mute).apply { this.text = "Русский текст показывается поверх китайского в штатных приложениях машины. Сами приложения не меняются." })
+        root.addView(button("Что пишет приборка") { startActivity(Intent(this, MeterActivity::class.java)) })
         root.addView(label(15f, mute).apply { this.text = "Скажите «Той» и команду, как водителю. Кнопка в правом верхнем углу экрана тоже включает слух." })
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(16), 0, dp(8)) }

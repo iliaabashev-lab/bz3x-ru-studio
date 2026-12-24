@@ -55,6 +55,17 @@
         </activity>
 
         <activity
+            android:name=".MeterActivity"
+            android:exported="true"
+            android:label="Что пишет приборка"
+            android:icon="@drawable/ic_toy">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
             android:name=".cluster.ClusterActivity"
             android:exported="true"
             android:launchMode="singleInstance"

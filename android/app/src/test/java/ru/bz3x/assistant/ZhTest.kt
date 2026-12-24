@@ -34,14 +34,23 @@ class ZhTest {
         assertEquals("Осталось 80 км", zh.tr("剩余80公里"))
         assertEquals("25 декабря пятница", zh.tr("12月25日 星期五"))
         assertEquals("Настройки\nBluetooth", zh.tr("设置\n蓝牙"))
+        assertEquals("Включить: Bluetooth", zh.tr("开启蓝牙"))
+        assertEquals("Выключить: Bluetooth: Настройки", zh.tr("关闭蓝牙：设置"))
     }
 
     @Test fun unknownStaysChinese() {
         assertNull(zh.tr("张三"))
         assertNull(zh.tr("设置张三"))
+        assertNull(zh.tr("开启张三"))
         assertNull(zh.tr("已连接张三"))
         assertNull(zh.tr("Settings"))
         assertNull(zh.tr("空"))
+    }
+
+    @Test fun meterList() {
+        val lines = File("src/main/assets/meter-ru.tsv").readLines()
+        assertTrue("строк ${lines.size}", lines.size > 250)
+        for (l in lines) assertTrue(l, l.split('\t').let { it.size == 2 && Zh.has(it[0]) && !Zh.has(it[1]) && it[1].isNotBlank() })
     }
 
     /** Настоящий словарь: читается, в русской части нет иероглифов, подстановки на месте. */

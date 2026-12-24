@@ -7,7 +7,9 @@
 1. Языки профиля водителя `ru-RU,en-US` в пользовательской настройке
    `system_locales`. Android применяет её при запуске профиля, поэтому язык
    меняется после перезапуска магнитолы. Приложение без русских строк берёт
-   английские, а не китайские строки по умолчанию.
+   английские, а не китайские строки по умолчанию. В прошивке без русского
+   ставится `ru-RU,zh-CN`: штатные надписи остаются китайскими, и их переводит
+   Той (английские он не переводит, решение 52).
 2. Скрытие медиаприложений, которые оператор подтвердил в паспорте (раздел 2.3
    ТЗ): только категория media, не пакеты производителя и Android.
 
@@ -55,6 +57,7 @@ from bz3x_studio.orchestrator.plan import PlannedStep
 
 MODULE = "localization.center"
 TARGET_LOCALES = ("ru-RU", "en-US")
+CHINESE_FIRMWARE_LOCALES = ("ru-RU", "zh-CN")
 SYSTEM_LOCALES_KEY = "system_locales"
 # Пакеты, которые программа не скрывает никогда (маски fnmatch, регистр важен).
 PROTECTED_HIDE_MASKS = (
@@ -111,8 +114,8 @@ class CenterPlan:
     problems: tuple[str, ...] = ()
 
 
-def target_locales() -> str:
-    return ",".join(TARGET_LOCALES)
+def target_locales(stock_russian: bool | None = None) -> str:
+    return ",".join(CHINESE_FIRMWARE_LOCALES if stock_russian is False else TARGET_LOCALES)
 
 
 def hide_candidates(
@@ -166,8 +169,11 @@ def plan_center(
     level: LocalizationLevel = LocalizationLevel.L1B,
     can_hide: bool | None = None,
     hide_list: frozenset[str] | None = None,
+    stock_russian: bool | None = None,
 ) -> CenterPlan:
     """can_hide: проба прав сказала, пускают ли shell к pm hide; None, если неизвестно.
+
+    stock_russian: есть ли русский в штатных приложениях; от этого зависит второй язык.
 
     Скрытие идёт двумя необязательными шагами: pm hide и запасной pm disable-user.
     Если проба показала, что pm hide недоступен, остаётся только запасной путь.
@@ -189,7 +195,14 @@ def plan_center(
                 "не использует и команды разделов не отправляет: выберите уровень 1A или 1B.",
             ),
         )
-    base = _plan_1b(profile, state, level=level, can_hide=can_hide, hide_list=hide_list)
+    base = _plan_1b(
+        profile,
+        state,
+        level=level,
+        can_hide=can_hide,
+        hide_list=hide_list,
+        target=target_locales(stock_russian),
+    )
     if level is LocalizationLevel.L1B:
         return base
     return _with_overlays(profile, state, base)
@@ -233,12 +246,12 @@ def _plan_1b(
     level: LocalizationLevel,
     can_hide: bool | None,
     hide_list: frozenset[str] | None,
+    target: str,
 ) -> CenterPlan:
     driver = profile.users.driver_user_id
     steps: list[PlannedStep] = []
     notes: list[str] = []
     problems: list[str] = []
-    target = target_locales()
     if state.system_locales == target:
         notes.append(f"Языки профиля водителя уже {target}.")
     else:

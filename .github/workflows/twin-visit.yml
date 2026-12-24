@@ -6,6 +6,8 @@ name: twin-visit
 # Ключ облака здесь случайный пробный: настоящий ключ в облако не попадает.
 on:
   workflow_dispatch:
+  push:
+    tags: ['twin-v*']
 
 permissions:
   contents: read
@@ -21,6 +23,8 @@ jobs:
     needs: apk
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    permissions:
+      contents: write
     env:
       PROFILE: parity-a11
       VIN: LTWNA0009S0000001
@@ -263,6 +267,10 @@ jobs:
           status | tee "$OUT/toy-status-off.txt"
           check "Той сам говорит: выключен (on=0)" 'grep -q "on=0" "$OUT/toy-status-off.txt"'
           check "служба голоса остановлена" '! voice'
+          # Перевод экрана должен работать и при выключенном голосе. Экран магнитолы здесь переводится
+          # на китайский, как в машине с китайской прошивкой, и открываются Настройки.
+          D settings --user "$U" get system system_locales > "$OUT/locales-ru.txt"
+          D settings --user "$U" put system system_locales zh-CN
           # После перезагрузки выключенный Той не стартует сам.
           "$ADB" -P "$ADB_PORT" -s "$SERIAL" reboot
           timeout 300 "$ADB" -P "$ADB_PORT" -s "$SERIAL" wait-for-device
@@ -273,6 +281,26 @@ jobs:
           echo "водитель на экране: $(D am get-current-user); жду 60 с, не запустится ли Той сам"
           sleep 60
           check "после перезагрузки служба голоса не запущена" '! voice'
+          D am get-config | grep -m1 config: || true
+          D am start --user "$U" -W -a android.settings.SETTINGS > /dev/null || true
+          sleep 12
+          timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p > "$OUT/screen-ru.png" || true
+          status | tee "$OUT/toy-screen-ru.txt"
+          check "перевод экрана включён (ru=1)" 'grep -q "ru=1" "$OUT/toy-screen-ru.txt"'
+          check "китайские надписи закрыты русскими (labels>0)" 'grep -Eq "labels=[1-9]" "$OUT/toy-screen-ru.txt"'
+          D input swipe 500 600 500 250 400; sleep 5
+          timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p > "$OUT/screen-ru-scroll.png" || true
+          D dumpsys cpuinfo | grep "$PKG" || true
+          # uiautomator отключает другие службы спецвозможностей на время снимка: перевод должен вернуться.
+          D uiautomator dump /data/local/tmp/zh.xml > /dev/null 2>&1 || true
+          D cat /data/local/tmp/zh.xml > "$OUT/ui-zh.xml" || true
+          sleep 8
+          status | tee "$OUT/toy-screen-ru-2.txt"
+          check "после снимка uiautomator перевод вернулся" 'grep -Eq "labels=[1-9]" "$OUT/toy-screen-ru-2.txt"'
+          D am start --user "$U" -W -n "$PKG/.MeterActivity" > /dev/null || true
+          sleep 4
+          timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p > "$OUT/screen-meter.png" || true
+          D settings --user "$U" put system system_locales "$(cat "$OUT/locales-ru.txt")"
           status | tee "$OUT/toy-status-boot.txt"
           check "после перезагрузки Той выключен (on=0)" 'grep -q "on=0" "$OUT/toy-status-boot.txt"'
           check "переключатель нажат (включить)" 'press on'
@@ -344,6 +372,21 @@ jobs:
             timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p > "$OUT/screen-final.png" || true
             timeout 120 "$ADB" -P "$ADB_PORT" -s "$SERIAL" logcat -d > "$OUT/logcat.txt" 2>&1 || true
           fi
+
+      - name: Итог в ветку twin-log
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ job.status }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/tl" && cd "$RUNNER_TEMP/tl"
+          echo "$RESULT $GITHUB_SHA" > result.txt
+          cp "$OUT"/*.png "$OUT"/*.txt "$OUT"/ui-zh.xml . 2>/dev/null || true
+          grep -E "Toy|AndroidRuntime" logcat.txt | tail -400 > toy-logcat.txt || true
+          rm -f logcat.txt; find . -size +5M -delete
+          git init -q -b x . && git add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "twin $RESULT"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/twin-log
 
       - name: Остановка
         if: always()

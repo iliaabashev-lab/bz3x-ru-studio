@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from bz3x_studio import cli, cli_autopilot, cli_obd
+from bz3x_studio import cli_autopilot, cli_obd
 from bz3x_studio.cli import main
 from bz3x_studio.obd.power import LaptopPower
 from tests.conftest import VIN_A, VIN_B
@@ -244,32 +244,18 @@ def test_obd_check_service_and_import(
     assert "obd_profile.json" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("agree", [False, True])
-def test_chinese_firmware_asks_before_any_write(
+def test_chinese_firmware_is_written_without_flashing(
     bundle: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    agree: bool,
 ) -> None:
-    """Прошивка без русского: вопрос до записи, «нет» оставляет машину нетронутой."""
+    """Прошивка без русского: визит идёт до конца, экраны переводит Той."""
     car = FakeCar.android14(vin=VIN_A)
     car.stock_russian = False
     attach(monkeypatch, car)
     plug(monkeypatch, FakeELS27(HeadUnit(vin=VIN_A)))
-    asked: list[str] = []
-
-    def confirm(question: str, *, assume_yes: bool) -> bool:
-        asked.append(question)
-        return agree or "нет русского языка" not in question
-
-    monkeypatch.setattr(cli, "_confirm", confirm)
-    code = autopilot(tmp_path)
-    assert any("нет русского языка" in question for question in asked)
-    if agree:
-        assert code == 0
-        assert car.locale(10) == "ru-RU,en-US"
-    else:
-        assert code == 2
-        assert car.locale(10) != "ru-RU,en-US"
-        assert "в машину ничего не записано" in capsys.readouterr().out
+    assert autopilot(tmp_path) == 0
+    # Второй язык китайский: английские надписи штатных экранов Той не переводит.
+    assert car.locale(10) == "ru-RU,zh-CN"
+    assert "переведёт Той" in capsys.readouterr().out

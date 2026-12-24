@@ -81,7 +81,7 @@ class Zh(lines: Sequence<String>) {
         s = YEAR.replace(s) { "${it.groupValues[1]} г. " }
         var ok = true
         s = RUN.replace(s) { m ->
-            val r = exact[key(m.value)]
+            val r = exact[key(m.value)] ?: verb(m.value)
             if (r == null) { ok = false; m.value } else {
                 val before = if (m.range.first > 0 && s[m.range.first - 1].isLetterOrDigit()) " " else ""
                 val after = if (m.range.last + 1 < s.length && s[m.range.last + 1].isLetterOrDigit()) " " else ""
@@ -89,6 +89,12 @@ class Zh(lines: Sequence<String>) {
             }
         }
         return if (ok) s.replace(Regex(" {2,}"), " ").trim() else null
+    }
+
+    /** «开启车窗通风»: действие и известное название. Двоеточие вместо согласования: «Включить: проветривание». */
+    private fun verb(run: String): String? {
+        for ((z, r) in VERBS) if (run.startsWith(z)) exact[key(run.removePrefix(z))]?.let { return "$r: $it" }
+        return null
     }
 
     private fun form(z: String, r: String): Form? {
@@ -128,6 +134,7 @@ class Zh(lines: Sequence<String>) {
         private val YEAR = Regex("(\\d{4})\\s*年\\s*")
         private val MONTHS = listOf("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
         private val WIDE = mapOf('（' to '(', '）' to ')', '：' to ':', '，' to ',', '！' to '!', '？' to '?', '；' to ';', '。' to '.', '～' to '~', '“' to '"', '”' to '"', '【' to '[', '】' to ']')
+        private val VERBS = listOf("开启" to "Включить", "打开" to "Открыть", "关闭" to "Выключить")
         private const val END = ":.…!~,"
 
         private fun esc(c: Char) = if (c.isLetterOrDigit()) c.toString() else "\\" + c

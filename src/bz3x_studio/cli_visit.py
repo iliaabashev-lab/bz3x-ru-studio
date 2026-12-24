@@ -252,7 +252,12 @@ def plan_module(
         try:
             center_state = read_center_state(device, profile, overlays, hide_list)
             center = plan_center(
-                profile, center_state, level=level, can_hide=caps.can_hide, hide_list=hide_list
+                profile,
+                center_state,
+                level=level,
+                can_hide=caps.can_hide,
+                hide_list=hide_list,
+                stock_russian=caps.stock_russian,
             )
         except LocalizationPlanError as exc:
             return ModulePlan(CENTER_MODULE, CENTER_TITLE, problems=(str(exc),))
@@ -548,24 +553,10 @@ def _visit(context: _Context) -> int:
             report.retry = "Устраните у машины: " + " ".join(b.message for b in blockers)
         return 2
     if caps.stock_russian is False:
-        # Обновление машины сменит сборку, и журнал отката к ней уже не подойдёт: сначала прошивка.
-        if not base._confirm(CHINESE_FIRMWARE_QUESTION, assume_yes=args.yes):
-            report.stop = CHINESE_FIRMWARE_STOP
-            return 2
         report.warnings.append(RUSSIAN_LINES[False][1])
     return _write(context, profile, caps, facts=analyze(outputs(probes)), emulator=emulator)
 
 
-CHINESE_FIRMWARE_QUESTION = (
-    "В прошивке этой магнитолы нет русского языка. Если записать сейчас, русскими будут только "
-    "Той и приложения, а штатные экраны нет. Правильно сначала обновить машину с флешки до "
-    "16.08_R. Всё равно записывать сейчас"
-)
-CHINESE_FIRMWARE_STOP = (
-    "В прошивке магнитолы нет русского, в машину ничего не записано. Отключите оба провода и "
-    "перезапустите машину (заглушить, открыть и закрыть дверь водителя, через минуту READY), "
-    "чтобы разъём USB снова читал флешку. Затем пункт 1а инструкции и эта же кнопка."
-)
 UNDO_REBOOT_QUESTION = (
     "Перезагрузить магнитолу, чтобы вернулся прежний язык? Если машина скачала обновление ПО "
     "и ждёт его установки, ответьте «нет» и перезапустите машину позже"
