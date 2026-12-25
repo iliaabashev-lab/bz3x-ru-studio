@@ -47,7 +47,9 @@ class ScreenRu(private val svc: CarUi) {
         /** На снимке экрана надписи нет: её закрывает шапка или другой элемент. Перевод тогда не рисуется. */
         var hidden = false
         var tries = 0
-        val waiting get() = hidden && tries < TRIES
+
+        /** Нужен ещё один снимок: цвета не подобраны или надпись пока закрыта. Попыток не больше TRIES. */
+        val waiting get() = (hidden || !colored) && tries < TRIES
     }
 
     private val ui = Handler(Looper.getMainLooper())
@@ -70,6 +72,12 @@ class ScreenRu(private val svc: CarUi) {
     /** Снимок экрана не даётся: надписи рисуются без проверки. */
     @Volatile private var blind = false
     @Volatile private var closed = false
+    /** Номер прохода: снимок, который пришёл после следующего прохода, старые надписи уже не возвращает. */
+    private var turn = 0
+    /** Отложенный снимок один: новый проход заменяет его своим. */
+    private var shot: Runnable? = null
+    /** Слой перевода не открылся: до этого времени не пробовать снова. */
+    private var layerAfter = 0L
 
     private val scan = Runnable {
         planned = false
@@ -81,11 +89,15 @@ class ScreenRu(private val svc: CarUi) {
             // Чужой экран мог исчезнуть посреди чтения. Старые надписи убираются: лучше китайский, чем неверный.
             show(emptyMap())
             failures++
-            Journal.w("screen", "чтение экрана: $t")
+            if (failures == 1) Journal.w("screen", "чтение экрана: $t")
+            lastScan = SystemClock.uptimeMillis()
             if (failures >= 20) {
-                closed = true
-                Journal.w("screen", "перевод экрана остановлен до следующего включения машины")
+                // Не насовсем: машина может неделями не выключаться полностью, а сбой чужого экрана проходит.
+                failures = 0
+                gap = PAUSE
+                Journal.w("screen", "перевод экрана: пауза ${PAUSE / 1000} с после повторных ошибок")
             }
+            plan(0)
         }
     }
 
@@ -166,13 +178,13 @@ class ScreenRu(private val svc: CarUi) {
         shown = list.size
         ui.post {
             if (closed) return@post
-            if (!added && list.isNotEmpty()) {
+            if (!added && list.isNotEmpty() && SystemClock.uptimeMillis() >= layerAfter) {
                 try {
                     manager().addView(layer, layer.params())
                     added = true
                 } catch (t: Throwable) {
                     Journal.w("screen", "слой перевода не открылся: $t")
-                    closed = true
+                    layerAfter = SystemClock.uptimeMillis() + PAUSE
                     return@post
                 }
             }
@@ -188,6 +200,9 @@ class ScreenRu(private val svc: CarUi) {
 
     private fun pass() {
         val dict = zh ?: return
+        turn++
+        shot?.let { work.removeCallbacks(it) }
+        shot = null
         if (!Prefs.screenRu) { if (labels.isNotEmpty()) show(emptyMap()); return }
         val started = SystemClock.uptimeMillis()
         val found = ArrayList<Found>()
@@ -219,24 +234,25 @@ class ScreenRu(private val svc: CarUi) {
         for (f in found) {
             val id = "${f.pkg}|${f.box.flattenToString()}|${f.text}"
             val old = labels[id]
-            if (old != null) { next[id] = old; continue }
-            val ru = dict.tr(f.text)
-            if (ru == null) { miss(f); continue }
-            val l = label(f, ru, solid) ?: continue
+            val l = old ?: run {
+                val ru = dict.tr(f.text)
+                if (ru == null) { miss(f); null } else label(f, ru, solid)
+            } ?: continue
             next[id] = l
-            if (!l.colored) fresh += l
+            // Прежняя надпись тоже может быть без цветов: её снимок отменила прокрутка или смена экрана.
+            if (!l.colored && l.waiting) fresh += l
         }
         val took = SystemClock.uptimeMillis() - started
         // Чтение экрана занимает не больше пятой части времени одного ядра.
         gap = (took * 4).coerceIn(250, 2000)
         lastScan = SystemClock.uptimeMillis()
         val now = epoch
-        val need = fresh.isNotEmpty() || recolor && next.isNotEmpty() || next.values.any { it.waiting }
+        val need = recolor && next.isNotEmpty() || next.values.any { it.waiting }
         // Android 11 даёт снимок экрана не чаще раза в секунду.
         val wait = lastShot + 1050 - lastScan
         if (!need || wait > 0) {
             show(next)
-            if (need) work.postDelayed({ if (!closed && now == epoch) paint(fresh, next, now) }, wait)
+            if (need) shot = Runnable { if (!closed && now == epoch) paint(fresh, next, now) }.also { work.postDelayed(it, wait) }
         } else {
             // Цвета берутся со снимка экрана. Пока их нет, надписи этого экрана не показываются (доли секунды).
             paint(fresh, next, now)
@@ -353,8 +369,11 @@ class ScreenRu(private val svc: CarUi) {
     private fun paint(fresh: List<Label>, next: Map<String, Label>, now: Int) {
         lastShot = SystemClock.uptimeMillis()
         recolor = false
+        val mine = turn
         fun done() {
             if (now != epoch || closed) return
+            // Пока снимок делался, экран прочитан заново: next устарел, цвета подхватит новый проход.
+            if (mine != turn) { plan(0); return }
             show(next)
             // Экран мог ещё проявляться: скрытые надписи проверяются снова.
             if (next.values.any { it.waiting }) work.postDelayed({ if (now == epoch) plan(0) }, 1100)
@@ -383,7 +402,10 @@ class ScreenRu(private val svc: CarUi) {
             }
 
             override fun onFailure(code: Int) {
-                if (code != AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) blind = true
+                if (code != AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                    blind = true
+                    fresh.forEach { it.tries++ }
+                }
                 done()
             }
         })
@@ -419,6 +441,7 @@ class ScreenRu(private val svc: CarUi) {
 
     /** Фон берётся вокруг надписи. Цвет букв: самый далёкий от фона цвет внутри неё. */
     private fun colors(bmp: Bitmap, l: Label) {
+        l.tries++
         val r = Rect().also { l.cover.roundOut(it) }
         val bg = around(bmp, r) ?: return
         var fg = bg
@@ -437,7 +460,6 @@ class ScreenRu(private val svc: CarUi) {
             if (d > most) { most = d; fg = c or (0xFF shl 24) }
         }
         l.hidden = Ink.hidden(rows, most, l.line / 2)
-        l.tries++
         l.bg = bg
         // Буквы почти сливаются с фоном: берётся чёрный или белый, русский текст должен читаться.
         l.fg = if (most >= 150) fg else contrast(bg)
@@ -495,6 +517,7 @@ class ScreenRu(private val svc: CarUi) {
         @Volatile var misses = 0
             private set
         private const val TRIES = 4
+        private const val PAUSE = 30_000L
         private const val DARK = 0xFF1B1F25.toInt()
         private const val LIGHT = 0xFFF1F3F5.toInt()
         private val PRIVATE = Regex("dialer|call|contact|messag|sms|wechat|wwecom", RegexOption.IGNORE_CASE)
