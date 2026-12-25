@@ -301,16 +301,16 @@ class NamedAdb(FakeAdb):
 
 
 def test_unit_is_found_by_android_serial_when_cable_name_differs() -> None:
-    # Прошивка 16.08_R: имя на кабеле из persist.product.serialno, в реестре ro.serialno.
-    fake = NamedAdb({"PHONE1": {"ro.serialno": "PHONE1"}, "1234567": {"ro.serialno": "HU0001"}})
+    # Прошивка 16.08_R: по кабелю все машины «12345678», в реестре ro.serialno.
+    fake = NamedAdb({"PHONE1": {"ro.serialno": "PHONE1"}, "12345678": {"ro.serialno": "HU0001"}})
     messages: list[str] = []
-    assert _link(fake, messages).wait_for_car(serial="HU0001", timeout_s=6) == "1234567"
+    assert _link(fake, messages).wait_for_car(serial="HU0001", timeout_s=6) == "12345678"
     assert messages == []
 
 
 def test_unit_without_ro_serialno_is_found_by_the_next_property() -> None:
-    fake = NamedAdb({"1234567": {"persist.product.serialno": "AY5T-77"}})
-    assert _link(fake, []).wait_for_car(serial="AY5T-77", timeout_s=6) == "1234567"
+    fake = NamedAdb({"12345678": {"persist.sys.gac.serial.number": "AY5T-77"}})
+    assert _link(fake, []).wait_for_car(serial="AY5T-77", timeout_s=6) == "12345678"
 
 
 def test_foreign_device_is_never_taken_for_the_bound_unit() -> None:

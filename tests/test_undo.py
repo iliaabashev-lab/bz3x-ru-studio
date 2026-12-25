@@ -14,7 +14,7 @@ import pytest
 from bz3x_studio.cli import main
 from bz3x_studio.registry import VehicleRegistry
 from tests.conftest import VIN_A
-from tests.fake_car import FakeCar
+from tests.fake_car import FakeCar, FakeUser
 from tests.obd.fake_els27 import FakeELS27, HeadUnit
 from tests.test_cli_autopilot import autopilot, plug
 from tests.visit_kit import answers, attach, last_report, visit_statuses
@@ -131,4 +131,72 @@ def test_unit_without_any_serial_is_written_and_undone(
     assert car.log.count(("reboot",)) == reboots
     assert autopilot(tmp_path, "--undo") == 0
     assert "ИТОГ: машина возвращена в состояние до программы." in last_report(bundle)
+    assert state(car) == before
+
+
+# build.prop разделов system и vendor прошивки GTMC_AY5T_AVNT_S273_260828_16.08_R.
+FIRMWARE_16_08 = {
+    "ro.build.ab_update": "true",
+    "ro.build.date.utc": "1787905061",
+    "ro.build.display.id": "GTMC_AY5T_AVNT_S273_260828_16.08_R",
+    "ro.build.version.security_patch": "2021-08-05",
+    "ro.fw.mu.headless_system_user": "false",
+    "ro.product.locale": "en-US",
+    "ro.product.version.short_name": "GTMC_AY5T_AVNT_S273_260828_16.08_R",
+    "persist.product.serialno": "12345678",
+}
+
+
+@pytest.mark.parametrize("slot", ["_a", ""])
+@pytest.mark.parametrize("serial", ["", "12345678", "8155GVM0A1B2C3"])
+def test_visit_repeat_and_undo_with_props_of_the_real_firmware(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, serial: str, slot: str
+) -> None:
+    """Свойства настоящей прошивки: ни серийник, ни слот визит до записи не останавливают."""
+    car = FakeCar.android11(
+        fingerprint="qti/sdk/msmnile_gvmq:11/RQ3A.210805.001.A1/331:user/release-keys",
+        serial=serial,
+        props=FIRMWARE_16_08 | {"ro.boot.slot_suffix": slot},
+    )
+    attach(monkeypatch, car)
+    plug(monkeypatch, FakeELS27(HeadUnit(vin=VIN_A)))
+    before = state(car)
+    assert autopilot(tmp_path, "--only", "center") == 0
+    assert state(car) != before
+    with VehicleRegistry.open(bundle / "registry.sqlite3") as registry:
+        bound = registry.list_vehicles()[0].device_serial
+    assert bound == ("8155GVM0A1B2C3" if serial == "8155GVM0A1B2C3" else None)
+    reboots = car.log.count(("reboot",))
+    assert autopilot(tmp_path, "--only", "center") == 0
+    assert car.log.count(("reboot",)) == reboots, "повторное нажатие ничего не пишет"
+    assert autopilot(tmp_path, "--undo") == 0
+    assert state(car) == before
+
+
+@pytest.mark.parametrize("flags", ["c13", "813"])
+def test_driver_is_user_0_as_the_real_firmware_says(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: str
+) -> None:
+    """headless_system_user=false: водитель может быть единственным пользователем 0."""
+    car = FakeCar.android11(props=dict(FIRMWARE_16_08) | {"ro.boot.slot_suffix": "_a"})
+    for (namespace, user, key), value in list(car.settings.items()):
+        if user == 10:
+            car.settings[(namespace, 0, key)] = value
+            del car.settings[(namespace, user, key)]
+    for package in car.packages.values():
+        package.users = {0: next(iter(package.users.values()))}
+    car.roles = {(0, role): holders for (_user, role), holders in car.roles.items()}
+    car.users, car.current_user = [FakeUser(0, "Driver", flags)], 0
+    attach(monkeypatch, car)
+    plug(monkeypatch, FakeELS27(HeadUnit(vin=VIN_A)))
+    before = state(car)
+    assert autopilot(tmp_path) == 0
+    assert car.locale(0) == "ru-RU,en-US"
+    report = last_report(bundle)
+    assert "Профиль водителя: пользователь 0" in report
+    assert "ИТОГ: готово" in report
+    reboots = car.log.count(("reboot",))
+    assert autopilot(tmp_path) == 0
+    assert car.log.count(("reboot",)) == reboots
+    assert autopilot(tmp_path, "--undo") == 0
     assert state(car) == before

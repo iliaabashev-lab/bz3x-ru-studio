@@ -255,7 +255,11 @@ def ensure_driver_profile(
     if preferred is not None and current == preferred:
         return _unlocked(shell, current)
     users = parse_user_list(run_checked(shell, "pm", "list", "users"))
-    headless = run_checked(shell, "getprop", HEADLESS_PROP).strip() == "true"
+    system_user = run_checked(shell, "getprop", HEADLESS_PROP).strip()
+    if preferred is None and current == 0 and system_user == "false":
+        # Прошивка 16.08_R: безголового режима нет, на экране пользователь 0, это и есть человек.
+        return _unlocked(shell, current)
+    headless = system_user == "true"
     by_id = {user.user_id: user for user in users}
     on_screen = by_id.get(current)
     if preferred is None and on_screen is not None and is_persistent(on_screen, headless=headless):

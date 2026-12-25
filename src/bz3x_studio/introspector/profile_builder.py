@@ -571,7 +571,10 @@ def build_profile(
     ab_update = props.get("ro.build.ab_update") == "true"
     slot = props.get("ro.boot.slot_suffix", "")
     if ab_update and slot not in {"_a", "_b"}:
-        raise ProfileBuildError("Сборка с A/B-обновлениями, но активный слот не прочитан.")
+        # Слот нужен только для сверки после перезагрузки; о скачанном обновлении
+        # отвечает оператор, его «нет» по-прежнему запрещает запись.
+        ab_update = False
+        notes.append("Активный слот A/B не прочитан: сверка слота после перезагрузки пропущена.")
     users = []
     driver_id = caps.driver_user_id
     for user in caps.users:
