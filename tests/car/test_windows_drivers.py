@@ -49,6 +49,7 @@ def test_narrow_ftdi_package_is_not_enough(tmp_path: Path, monkeypatch: pytest.M
         staged = store / f"{inf}_amd64_old"
         staged.mkdir(parents=True)
         (staged / inf).write_text("USB\\VID_0403&PID_7001\n", encoding="ascii")
+        (store / f"{staged.name}.ini").write_text("", encoding="ascii")  # так делает Windows 11
     assert "ftdi" in [s.package.key for s in drivers.pending(root)], "старый в Windows не в счёт"
     for inf in ("ftdibus.inf", "ftdiport.inf"):
         fresh = store / f"{inf}_amd64_new"

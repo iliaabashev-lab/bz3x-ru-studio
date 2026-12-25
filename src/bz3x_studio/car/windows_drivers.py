@@ -155,7 +155,8 @@ def is_staged(
     store: Path | None = None,
 ) -> bool:
     prefix = inf.lower() + "_"
-    names = [name for name in listing if name.startswith(prefix)]
+    # Новые Windows кладут рядом с папкой пакета файл «<папка>.ini»: это не пакет.
+    names = [name for name in listing if name.startswith(prefix) and not name.endswith(".ini")]
     if not hardware_ids:
         return bool(names)
     folder = store or driver_store()
