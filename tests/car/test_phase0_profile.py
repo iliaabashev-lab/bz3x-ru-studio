@@ -334,3 +334,13 @@ def test_russian_script_in_real_shell(strings: str, expected: list[str], tmp_pat
         check=False,
     )
     assert done.stdout.split() == expected, done.stderr
+
+
+def test_unread_formalities_do_not_stop_the_passport() -> None:
+    """Серийная магнитола не отдала режим SELinux и dumpsys display: ответ есть в других пробах."""
+    denied = {"getenforce": "Permission denied", "dumpsys display": "Permission denied"}
+    built = passport(FakeCar.android11(fail=dict(denied)))
+    assert built.profile.security.selinux.value == "Enforcing"
+    center = built.profile.displays.center
+    assert (center.width_px, center.height_px) == (2560, 1440)
+    assert any("am get-config" in note for note in built.notes)

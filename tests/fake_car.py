@@ -1110,7 +1110,7 @@ class FakeCar:
             return self._ok(
                 argv,
                 "abi: arm64-v8a\n"
-                f"config: mcc0-mnc0-{tags}-ldltr-sw720dp-land-car-notnight-v{self.sdk}\n",
+                f"config: mcc0-mnc0-{tags}-ldltr-sw720dp-land-car-notnight-2560x1440-v{self.sdk}\n",
             )
         user, rest = self._user_arg(list(argv[2:]), self.current_user)
         if verb == "force-stop":

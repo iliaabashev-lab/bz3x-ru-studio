@@ -233,8 +233,11 @@ def _security(
         verity = True
     elif verity_mode == "disabled":
         verity = False
-    if caps.selinux not in {"Enforcing", "Permissive", "Disabled"}:
-        raise ProfileBuildError(f"Режим SELinux не прочитан: {caps.selinux or 'пусто'}.")
+    selinux = caps.selinux
+    if selinux not in {"Enforcing", "Permissive", "Disabled"}:
+        # Не прочитан. Паспорт принимает только сборку user, а её init не умеет запускаться
+        # с выключенным SELinux; само «не прочитан» видно оператору в списке прав.
+        selinux = "Enforcing"
     su_probe = probes.get("su")
     su_found = su_probe is not None and su_probe.ok and bool(su_probe.stdout.strip())
     return {
@@ -242,7 +245,7 @@ def _security(
         "verified_boot_state": boot_state,
         "bootloader_locked": locked,
         "verity_enabled": verity,
-        "selinux": caps.selinux,
+        "selinux": selinux,
         "debuggable": props.get("ro.debuggable") == "1",
         "adb_shell_uid": caps.uid,
         "root_available": caps.uid == 0 or su_found,
@@ -288,12 +291,24 @@ def _state(value: bool | None) -> str:
     return (CapabilityState.AVAILABLE if value else CapabilityState.BLOCKED).value
 
 
+# Размер экрана в строке `am get-config`: config: ...-xhdpi-...-2560x1440-v30.
+_SCREEN_SIZE = re.compile(r"^config: \S*-(\d{3,4})x(\d{3,4})(?:-|$)", re.MULTILINE)
+
+
 def _displays(probes: dict[str, Probe]) -> tuple[dict[str, Any], list[str]]:
     notes: list[str] = []
     details = parse_display_details(out(probes, "displays"))
     zones = parse_occupant_displays(out(probes, "occupant_zones"))
     if not details:
-        raise ProfileBuildError("Экраны не прочитаны (dumpsys display).")
+        screen = _SCREEN_SIZE.search(out(probes, "config"))
+        if screen is None:
+            raise ProfileBuildError("Экраны не прочитаны (dumpsys display, am get-config).")
+        width, height = int(screen.group(1)), int(screen.group(2))
+        main = DisplayDetail(
+            0, "", "UNKNOWN", width, height, None, None, None, None, frozenset(), None
+        )
+        details = (main,)
+        notes.append("dumpsys display не разобран: размер экрана взят из am get-config.")
     by_id = {display.display_id: display for display in details}
     main_ids = sorted(
         display_id for display_id, kind in zones.items() if kind == "MAIN" and display_id in by_id
