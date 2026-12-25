@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from bz3x_studio import cli_autopilot, cli_obd
+from bz3x_studio.car.phase0 import STOCK_SETTINGS
 from bz3x_studio.cli import main
 from bz3x_studio.obd.power import LaptopPower
 from tests.conftest import VIN_A, VIN_B
@@ -244,15 +245,22 @@ def test_obd_check_service_and_import(
     assert "obd_profile.json" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("readable", [True, False])
 def test_chinese_firmware_is_written_without_flashing(
+    readable: bool,
     bundle: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Прошивка без русского: визит идёт до конца, экраны переводит Той."""
+    """Прошивка без русского: визит идёт до конца, экраны переводит Той.
+
+    То же, если на самой bZ3X прочитать строки прошивки не удалось.
+    """
     car = FakeCar.android14(vin=VIN_A)
-    car.stock_russian = False
+    car.stock_russian = False if readable else None
+    if not readable:
+        car.add_package(STOCK_SETTINGS, 0, 10, system=True)
     attach(monkeypatch, car)
     plug(monkeypatch, FakeELS27(HeadUnit(vin=VIN_A)))
     assert autopilot(tmp_path) == 0

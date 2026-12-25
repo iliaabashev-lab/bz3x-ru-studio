@@ -275,6 +275,17 @@ class Capabilities:
     cpms_state: str | None
     # Есть ли русский в самой прошивке магнитолы. None: не прочитано.
     stock_russian: bool | None = None
+    # Штатное приложение настроек bZ3X установлено: это сама машина, а не эмулятор.
+    stock_settings: bool = False
+
+    @property
+    def keep_chinese(self) -> bool:
+        """Второй язык оставить китайским: русского в прошивке нет или прочитать не удалось.
+
+        Русский при этом всё равно первый, а китайский текст переведёт Той. С английским
+        вторым языком ошибка чтения сделала бы штатные экраны английскими.
+        """
+        return self.stock_russian is False or (self.stock_russian is None and self.stock_settings)
 
     @property
     def sdk(self) -> int | None:
@@ -416,6 +427,12 @@ def capabilities(probes: dict[str, Probe]) -> Capabilities:
         wakefulness=parse_wakefulness(out(probes, "power")),
         cpms_state=parse_cpms_state(out(probes, "car_power")),
         stock_russian=stock_russian(probes, props),
+        stock_settings=re.search(
+            rf"^package:{re.escape(STOCK_SETTINGS)}(?:\s|$)",
+            out(probes, "packages_all"),
+            re.MULTILINE,
+        )
+        is not None,
     )
 
 
@@ -433,8 +450,8 @@ RUSSIAN_LINES: dict[bool | None, tuple[str, str]] = {
     ),
     None: (
         "ВНИМАНИЕ",
-        "Есть ли русский в прошивке магнитолы, прочитать не удалось: посмотрите в настройках "
-        "машины, есть ли «Русский» в списке языков (语言).",
+        "Есть ли русский в прошивке магнитолы, прочитать не удалось. Если его нет, надписи "
+        "штатных экранов переведёт Той, русский текст появится поверх китайского.",
     ),
 }
 

@@ -257,7 +257,7 @@ def plan_module(
                 level=level,
                 can_hide=caps.can_hide,
                 hide_list=hide_list,
-                stock_russian=caps.stock_russian,
+                stock_russian=False if caps.keep_chinese else caps.stock_russian,
             )
         except LocalizationPlanError as exc:
             return ModulePlan(CENTER_MODULE, CENTER_TITLE, problems=(str(exc),))
@@ -552,8 +552,8 @@ def _visit(context: _Context) -> int:
         if {blocker.code for blocker in blockers} <= FIXABLE_BLOCKERS:
             report.retry = "Устраните у машины: " + " ".join(b.message for b in blockers)
         return 2
-    if caps.stock_russian is False:
-        report.warnings.append(RUSSIAN_LINES[False][1])
+    if caps.keep_chinese:
+        report.warnings.append(RUSSIAN_LINES[caps.stock_russian][1])
     return _write(context, profile, caps, facts=analyze(outputs(probes)), emulator=emulator)
 
 
