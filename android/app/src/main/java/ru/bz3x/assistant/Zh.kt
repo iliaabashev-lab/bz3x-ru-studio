@@ -51,6 +51,10 @@ class Zh(lines: Sequence<String>) {
             val parts = t.split('\n').map { if (has(it)) whole(it, depth + 1) else it.trim() }
             if (parts.all { it != null }) return parts.joinToString("\n")
         }
+        // «1、请重新插拔枪»: предупреждения машины пронумерованы, в словаре сами предложения.
+        NUMBER.matchEntire(t)?.let { m ->
+            whole(m.groupValues[2], depth + 1)?.let { return "${m.groupValues[1]}. $it" }
+        }
         return pieces(t)
     }
 
@@ -142,6 +146,10 @@ class Zh(lines: Sequence<String>) {
         private val VERBS = listOf("开启" to "Включить", "打开" to "Открыть", "关闭" to "Выключить")
         private val MARKS = Regex("[：，！？；。]")
         private const val END = ":.…!~,"
+        private val NUMBER = Regex("(\\d{1,2})\\s*[、.．:：]\\s*(\\D.*)")
+
+        /** Место картинки в надписи завода: «图标 [ic_car_warn_a02_battery] 常亮», на экране там сам значок. */
+        private val ICON = Regex("\\[ic\\w+]|\\uFFFC")
 
         private fun esc(c: Char) = if (c.isLetterOrDigit()) c.toString() else "\\" + c
 
@@ -150,7 +158,7 @@ class Zh(lines: Sequence<String>) {
         /** Ключ словаря: без пробелов, узкая пунктуация, без знаков в конце. Сами слова не меняются. */
         fun key(s: String, cut: Boolean = true): String {
             val b = StringBuilder(s.length)
-            for (c in s) if (!c.isWhitespace() && c != '\u3000' && c != '\u200b') b.append(WIDE[c] ?: c)
+            for (c in if ('[' in s || '\uFFFC' in s) ICON.replace(s, "") else s) if (!c.isWhitespace() && c != '\u3000' && c != '\u200b') b.append(WIDE[c] ?: c)
             if (cut) while (b.length > 1 && b.last() in END) b.setLength(b.length - 1)
             return b.toString()
         }

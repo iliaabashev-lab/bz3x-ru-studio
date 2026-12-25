@@ -1,7 +1,6 @@
 package ru.bz3x.assistant
 
 import android.Manifest
-import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -28,7 +27,7 @@ import java.util.concurrent.Executors
  * приложениям, поэтому из Intent берётся только флаг quiet (экран сразу закрывается). Ключ облака и адреса
  * студия передаёт через ConfigReceiver, закрытый правом DUMP.
  */
-class MainActivity : Activity() {
+class MainActivity : ToyScreen() {
     private val ui = Handler(Looper.getMainLooper())
     private val bg = Executors.newSingleThreadExecutor()
     private lateinit var status: TextView
@@ -55,7 +54,7 @@ class MainActivity : Activity() {
             return
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE, Manifest.permission.ACCESS_FINE_LOCATION), 1)
+            ask(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE, Manifest.permission.ACCESS_FINE_LOCATION)
         }
         build()
         tick()
@@ -113,7 +112,7 @@ class MainActivity : Activity() {
             }
         })
         root.addView(label(15f, mute).apply { this.text = "Русский текст показывается поверх китайского в штатных приложениях машины. Сами приложения не меняются." })
-        root.addView(button("Что пишет приборка") { startActivity(Intent(this, MeterActivity::class.java)) })
+        root.addView(button("Что пишет приборка") { go(Intent(this, MeterActivity::class.java)) })
         root.addView(label(15f, mute).apply { this.text = "Скажите «Той» и команду, как водителю. Кнопка в правом верхнем углу экрана тоже включает слух." })
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(16), 0, dp(8)) }
@@ -125,9 +124,9 @@ class MainActivity : Activity() {
         root.addView(section("Готовность"))
         checks = label(16f, text).also { root.addView(it) }
         val fix = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
-        fix.addView(button("Спецвозможности") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
-        fix.addView(button("Поверх окон") { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) })
-        fix.addView(button("Уведомления") { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) })
+        fix.addView(button("Спецвозможности") { go(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+        fix.addView(button("Поверх окон") { go(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) })
+        fix.addView(button("Уведомления") { go(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) })
         root.addView(fix)
 
         root.addView(section("Настройки"))

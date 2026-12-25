@@ -425,8 +425,11 @@ class ScreenRu(private val svc: CarUi) {
         var most = 0
         // Самая заметная точка каждой строки: по ним видно, какая часть букв на экране не закрыта.
         val rows = IntArray(r.height() / 2 + 1)
+        // Соседний перевод уже нарисован и попал на снимок: его буквы не доказывают, что видна эта надпись.
+        val drawn = labels.values.filter { it !== l && !it.hidden && RectF.intersects(it.patch, l.cover) }.map { it.patch }
         for (y in r.top until r.bottom step 2) for (x in r.left until r.right step 2) {
             if (x !in 0 until bmp.width || y !in 0 until bmp.height) continue
+            if (drawn.any { it.contains(x.toFloat(), y.toFloat()) }) continue
             val c = bmp.getPixel(x, y)
             val d = far(c, bg)
             val at = (y - r.top) / 2

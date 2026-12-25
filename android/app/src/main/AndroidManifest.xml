@@ -45,6 +45,8 @@
 
         <activity
             android:name=".MainActivity"
+            android:autoRemoveFromRecents="true"
+            android:excludeFromRecents="true"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
@@ -56,7 +58,11 @@
 
         <activity
             android:name=".MeterActivity"
+            android:autoRemoveFromRecents="true"
+            android:excludeFromRecents="true"
             android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="ru.bz3x.assistant.meter"
             android:label="Что пишет приборка"
             android:icon="@drawable/ic_toy">
             <intent-filter>
@@ -67,6 +73,8 @@
 
         <activity
             android:name=".cluster.ClusterActivity"
+            android:autoRemoveFromRecents="true"
+            android:excludeFromRecents="true"
             android:exported="true"
             android:launchMode="singleInstance"
             android:resizeableActivity="true"

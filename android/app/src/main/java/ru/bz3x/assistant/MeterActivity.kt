@@ -1,6 +1,5 @@
 package ru.bz3x.assistant
 
-import android.app.Activity
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.View
@@ -14,7 +13,7 @@ import android.widget.TextView
  * Что пишет приборка: китайское предупреждение и его перевод. Приборку рисует отдельная система, приложения её не
  * видят и не меняют, поэтому перевод водитель смотрит здесь. Список взят из программы приборки.
  */
-class MeterActivity : Activity() {
+class MeterActivity : ToyScreen() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         val rows = try {

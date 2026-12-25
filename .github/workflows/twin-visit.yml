@@ -180,6 +180,9 @@ jobs:
           check "падений Тои нет (буфер crash)" '! grep -q "$PKG" "$OUT/crash-after-run.txt"'
           D dumpsys activity services "$PKG" > "$OUT/toy-services.txt" || true
           check "служба голоса запущена" 'grep -q "VoiceService" "$OUT/toy-services.txt"'
+          # На bZ3X заводская служба останавливает чужие приложения, оставшиеся в недавних окнах. После запуска
+          # магнитолы Той на секунду открывал свой экран: его задачи в списке быть не должно.
+          check "после запуска машины Той не остался в недавних окнах" '! D dumpsys activity recents | grep -F "$PKG" | grep "Recent #" | tee /dev/stderr | grep -q .'
           # Клавиатура на экране: поиск в Настройках, его поле ввода получает фокус.
           # Каждый этап пишет в журнал, что увидел. Впервые прошла в прогоне №18.
           ui_tap() {
@@ -303,6 +306,23 @@ jobs:
           timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p > "$OUT/screen-meter.png" || true
           status | tee "$OUT/toy-screen-meter.txt"
           check "в списке приборки остались иероглифы (labels=0)" 'grep -q "labels=0" "$OUT/toy-screen-meter.txt"'
+          # Как заводская служба bZ3X: водитель открыл Той и список приборки, ушёл на другой экран, и все чужие
+          # приложения из недавних окон, кроме видимого, принудительно остановлены. Перевод должен уцелеть.
+          D am start --user "$U" -W -n "$PKG/.MainActivity" > /dev/null || true
+          sleep 3
+          D input keyevent KEYCODE_HOME > /dev/null || true
+          sleep 2
+          D am start --user "$U" -W -a android.settings.SETTINGS > /dev/null || true
+          sleep 12
+          D dumpsys activity recents > "$OUT/recents.txt"
+          grep "Recent #" "$OUT/recents.txt" | cut -c1-160 || true
+          check "после ухода с экранов Той не остался в недавних окнах" '! grep "Recent #" "$OUT/recents.txt" | grep -qF "$PKG"'
+          for p in $(grep "Recent #" "$OUT/recents.txt" | grep -oE "[: ][a-z0-9_]+(\.[A-Za-z0-9_]+)+" | tr -d ': ' | sort -u); do
+            case "$p" in com.android.*|android*) ;; *) echo "  заводская служба остановила бы $p"; D am force-stop --user "$U" "$p";; esac
+          done
+          sleep 3
+          status | tee "$OUT/toy-screen-kept.txt"
+          check "перевод пережил заводскую чистку окон (labels>0)" 'grep -Eq "carui=1.*labels=[1-9]" "$OUT/toy-screen-kept.txt"'
           D settings --user "$U" put system system_locales "$(cat "$OUT/locales-ru.txt")"
           status | tee "$OUT/toy-status-boot.txt"
           check "после перезагрузки Той выключен (on=0)" 'grep -q "on=0" "$OUT/toy-status-boot.txt"'
