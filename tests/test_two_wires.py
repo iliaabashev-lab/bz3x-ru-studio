@@ -439,6 +439,10 @@ def test_phone_on_laptop_is_not_taken_for_head_unit(monkeypatch: pytest.MonkeyPa
         def devices(self) -> list[AdbDevice]:
             return [AdbDevice("PHONE9", "device")]
 
+        def unit_serial(self, _name: str) -> str | None:
+            return units["PHONE9"]
+
+    units: dict[str, str | None] = {"PHONE9": "PHONE9"}
     answers_by_serial = {"PHONE9": {"pm": "feature:android.hardware.telephony\n", "getprop": "\n"}}
 
     class Runner:
@@ -454,6 +458,8 @@ def test_phone_on_laptop_is_not_taken_for_head_unit(monkeypatch: pytest.MonkeyPa
     args = argparse.Namespace(adb_port=5039)
     assert not cli_autopilot._adb_visible(args, None, VIN_A), "телефон не ГУ"
     assert not cli_autopilot._adb_visible(args, "CAR1", VIN_A), "ждём серийник этой машины"
+    units["PHONE9"] = "CAR1"
+    assert cli_autopilot._adb_visible(args, "CAR1", VIN_A), "имя на кабеле другое, ГУ то же"
     answers_by_serial["PHONE9"]["getprop"] = VIN_A + "\n"
     assert cli_autopilot._adb_visible(args, None, VIN_A), "VIN Android совпал с CAN"
     answers_by_serial["PHONE9"] = {

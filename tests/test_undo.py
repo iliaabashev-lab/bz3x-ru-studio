@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from bz3x_studio.cli import main
+from bz3x_studio.registry import VehicleRegistry
 from tests.conftest import VIN_A
 from tests.fake_car import FakeCar
 from tests.obd.fake_els27 import FakeELS27, HeadUnit
@@ -108,5 +109,26 @@ def test_run_undo_over_usb_only(
     assert main(["run", "--yes", "--answers", answers(tmp_path)]) == 0
     assert state(car) != before
     assert main(["run", "--undo", "--yes"]) == 0
+    assert "ИТОГ: машина возвращена в состояние до программы." in last_report(bundle)
+    assert state(car) == before
+
+
+def test_unit_without_any_serial_is_written_and_undone(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ro.serialno в прошивке может быть пустым: визит, повтор и откат идут, в реестре пусто."""
+    car = FakeCar.android14(vin=VIN_A)
+    car.serial = ""
+    attach(monkeypatch, car)
+    plug(monkeypatch, FakeELS27(HeadUnit(vin=VIN_A)))
+    before = state(car)
+    assert autopilot(tmp_path) == 0
+    assert "Серийный номер магнитолы не прочитан" in last_report(bundle)
+    with VehicleRegistry.open(bundle / "registry.sqlite3") as registry:
+        assert registry.list_vehicles()[0].device_serial is None
+    reboots = car.log.count(("reboot",))
+    assert autopilot(tmp_path) == 0, "повторное нажатие ничего не пишет"
+    assert car.log.count(("reboot",)) == reboots
+    assert autopilot(tmp_path, "--undo") == 0
     assert "ИТОГ: машина возвращена в состояние до программы." in last_report(bundle)
     assert state(car) == before

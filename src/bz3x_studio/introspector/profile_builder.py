@@ -41,6 +41,7 @@ from bz3x_studio.contracts.vhal import IgnitionState, StandardProperty, VehicleG
 from bz3x_studio.identity import mask_vin
 from bz3x_studio.introspector.fonts import FontCoverage, russian_coverage
 from bz3x_studio.twin.parity import parse_wm_density
+from bz3x_studio.unit_serial import NOT_READ, serial_from_props
 
 ATT_VIN = "op-vin"
 ATT_READY = "att-ready"
@@ -201,7 +202,7 @@ def head_unit_facts(
         "gac_serial": props.get("persist.sys.gac.serial.number") or None,
         "tbox_sw_version": props.get("sys.vehicle.gac.tbox.swversion") or None,
         "display_id": props.get("ro.build.display.id") or None,
-        "serialno": props.get("ro.serialno") or props.get("ro.boot.serialno") or None,
+        "serialno": serial_from_props(props),
         "slot_suffix": props.get("ro.boot.slot_suffix") or None,
         "boot_id": boot_id[:64] if boot_id else None,
         "timezone": props.get("persist.sys.timezone") or None,
@@ -563,9 +564,10 @@ def build_profile(
             "VIN в свойстве persist.sys.vehicle.vin не совпадает с документами: "
             "подключена не та машина."
         )
-    serial = props.get("ro.serialno") or props.get("ro.boot.serialno") or ""
-    if not re.fullmatch(r"[A-Za-z0-9._\-]{1,64}", serial):
-        raise ProfileBuildError("Серийный номер магнитолы (ro.serialno) не прочитан.")
+    serial = serial_from_props(props)
+    if serial is None:
+        serial = NOT_READ
+        notes.append("Серийный номер магнитолы не прочитан: машину опознают VIN и сборка ПО.")
     ab_update = props.get("ro.build.ab_update") == "true"
     slot = props.get("ro.boot.slot_suffix", "")
     if ab_update and slot not in {"_a", "_b"}:

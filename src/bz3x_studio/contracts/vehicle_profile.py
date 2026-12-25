@@ -106,7 +106,7 @@ class VinSource(StrEnum):
 class VehicleIdentity(Section):
     vin: Vin
     vin_source: VinSource
-    device_serial: DeviceSerial  # ro.serialno головного устройства
+    device_serial: DeviceSerial  # серийник головного устройства (unit_serial)
     model_designation: str | None = Field(default=None, max_length=40)
 
     @property

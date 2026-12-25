@@ -27,6 +27,7 @@ from bz3x_studio.twin.parity import (
     parse_packages,
     parse_user_list,
 )
+from bz3x_studio.unit_serial import serial_from_props
 
 FIVE_GIB = 5 * 1024**3
 # VHAL INFO_VIN (0x11100100). Читается, только если производитель открыл его для shell.
@@ -165,7 +166,7 @@ def analyze(outputs: dict[str, ProbeOutput]) -> SurveyFacts:
         current_user = None
         warnings.append("Не удалось узнать активного пользователя (am get-current-user).")
     features = {line.removeprefix("feature:").split("=")[0] for line in out("features").split()}
-    serialno = props.get("ro.serialno") or props.get("ro.boot.serialno") or None
+    serialno = serial_from_props(props)
     return SurveyFacts(
         props=props,
         build=build,

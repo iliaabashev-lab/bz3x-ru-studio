@@ -146,6 +146,7 @@ from bz3x_studio.twin.runner import (
     provision,
 )
 from bz3x_studio.twin.sdk import SdkInstallError, install_package
+from bz3x_studio.unit_serial import NOT_READ
 from bz3x_studio.winconsole import disable_quick_edit, flush_input
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
@@ -1128,12 +1129,10 @@ def _loc_status(args: argparse.Namespace) -> int:
 def _loc_continue(args: argparse.Namespace, *, rollback: bool) -> int:
     vehicle, directory = _vehicle_run(args)
     manifest, _ = load_run(directory)
-    if vehicle.device_serial is None:
-        raise CliError("У машины в реестре не записан серийный номер магнитолы.")
     with _car_device(args) as shell:
         problems = check_live_identity(
             shell,
-            device_serial=vehicle.device_serial,
+            device_serial=vehicle.device_serial or NOT_READ,
             fingerprint=manifest.build_fingerprint,
             driver_user_id=manifest.driver_user_id,
             check_user=False,

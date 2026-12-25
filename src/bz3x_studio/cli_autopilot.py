@@ -146,7 +146,7 @@ def _adb_visible(args: argparse.Namespace, bound: str | None, vin: str) -> bool:
     try:
         ready = [d.serial for d in link.devices() if d.state == "device" and not d.is_emulator]
         if bound is not None:
-            return bound in ready
+            return bound in ready or any(link.unit_serial(serial) == bound for serial in ready)
         for serial in ready:
             runner = AdbRunner(adb, server_port=args.adb_port, serial=serial)
             try:
@@ -428,6 +428,7 @@ class AutopilotHooks:
     def on_connected(self, context: cli_visit._Context) -> str | None:
         self.report = context.report
         if self.bound_serial:
+            self.seen_serial = context.serial
             self.lines.append(f"adb: ГУ {context.serial}, серийник из реестра этой машины.")
         else:
             self.lines.append(
@@ -837,7 +838,7 @@ def _visit_until_done(args: argparse.Namespace, vehicle: Vehicle, hooks: Autopil
 def _usb_back(args: argparse.Namespace, hooks: AutopilotHooks) -> None:
     """Пока оператор менял кабель или ставил драйвер, ГУ могло закрыть служебный режим USB:
     без новой процедуры повтор ждал бы adb впустую."""
-    serial = hooks.bound_serial or hooks.seen_serial
+    serial = hooks.seen_serial or hooks.bound_serial
     try:
         if args.adb_address or ADB_VISIBLE(args, serial, hooks.vin):
             return

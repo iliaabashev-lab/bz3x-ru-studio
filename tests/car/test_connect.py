@@ -282,3 +282,46 @@ def test_connect_over_wifi() -> None:
     fake.connect_output = "failed to connect to '192.168.1.50:5555': Connection refused"
     with pytest.raises(CarConnectError, match="одной сети"):
         link.connect("192.168.1.50")
+
+
+class NamedAdb(FakeAdb):
+    """Несколько устройств: имя на кабеле и свойства Android у каждого свои."""
+
+    def __init__(self, devices: dict[str, dict[str, str]], extra: str = "") -> None:
+        lines = "".join(f"{name}\tdevice\n" for name in devices)
+        super().__init__([HEADER + lines + extra])
+        self.props = devices
+
+    def execute(self, argv: Sequence[str], timeout: float) -> CommandResult:
+        args = list(argv[3:])
+        if args[0] == "-s" and "sys.boot_completed" not in args[-1]:
+            name = args[-1].split()[-1]
+            return _probe(self.props[args[1]].get(name, "") + "\n")
+        return super().execute(argv, timeout)
+
+
+def test_unit_is_found_by_android_serial_when_cable_name_differs() -> None:
+    # Прошивка 16.08_R: имя на кабеле из persist.product.serialno, в реестре ro.serialno.
+    fake = NamedAdb({"PHONE1": {"ro.serialno": "PHONE1"}, "1234567": {"ro.serialno": "HU0001"}})
+    messages: list[str] = []
+    assert _link(fake, messages).wait_for_car(serial="HU0001", timeout_s=6) == "1234567"
+    assert messages == []
+
+
+def test_unit_without_ro_serialno_is_found_by_the_next_property() -> None:
+    fake = NamedAdb({"1234567": {"persist.product.serialno": "AY5T-77"}})
+    assert _link(fake, []).wait_for_car(serial="AY5T-77", timeout_s=6) == "1234567"
+
+
+def test_foreign_device_is_never_taken_for_the_bound_unit() -> None:
+    fake = NamedAdb({"PHONE1": {"ro.serialno": "PHONE1"}, "SILENT": {}})
+    messages: list[str] = []
+    with pytest.raises(CarConnectError, match="не видна"):
+        _link(fake, messages).wait_for_car(serial="HU0001", timeout_s=9, poll_s=3)
+    assert sum("Видно другое устройство (PHONE1, SILENT)" in text for text in messages) == 1
+
+
+def test_bound_unit_waiting_for_permission_is_named() -> None:
+    fake = NamedAdb({}, extra="1234567\tunauthorized\n")
+    with pytest.raises(CarConnectError, match="не разрешило отладку"):
+        _link(fake, []).wait_for_car(serial="HU0001", timeout_s=9, poll_s=3)

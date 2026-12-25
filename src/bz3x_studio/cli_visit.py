@@ -115,6 +115,7 @@ from bz3x_studio.orchestrator.visit import (
 )
 from bz3x_studio.orchestrator.watchdog import CRITICAL_PROCESSES
 from bz3x_studio.registry import Vehicle
+from bz3x_studio.unit_serial import serial_from_props
 
 MODULES = ("center", "cluster", "voice", "apps", "autonomy")
 AUTONOMY = "autonomy"
@@ -471,7 +472,7 @@ def _is_car(context: _Context, probes: dict[str, Probe], caps: Capabilities) -> 
     Машину выдаёт любой признак: серийник из реестра, Android Automotive, CarService или VIN.
     Ни одного нет: решает человек, а не догадка программы.
     """
-    serial = caps.props.get("ro.serialno") or context.serial
+    serial = serial_from_props(caps.props) or context.serial
     if (
         serial == context.vehicle.device_serial
         or context.serial.startswith("emulator-")
@@ -662,7 +663,7 @@ def _undo(context: _Context, caps: Capabilities) -> int:
         fingerprints.add(manifest.build_fingerprint)
         stamp = manifest.created_at.strftime("%Y-%m-%d %H:%M UTC")
         plan.append(f"{module_title(info.module)} ({stamp}): вернуть шагов {len(steps)}")
-    serial = caps.props.get("ro.serialno") or caps.props.get("ro.boot.serialno") or ""
+    serial = serial_from_props(caps.props)
     if not pending:
         waiting = _reboot_due(context, device)
         text = (

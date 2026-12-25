@@ -21,6 +21,7 @@ from bz3x_studio.contracts.common import utc_now
 from bz3x_studio.contracts.vehicle_profile import BuildInfo, LocalizationLevel, VehicleProfile
 from bz3x_studio.identity import normalize_vin, vehicle_key_for_vin, vin_check_digit_ok
 from bz3x_studio.registry.migrations import MIGRATIONS
+from bz3x_studio.unit_serial import NOT_READ
 
 MIN_SQLITE_VERSION = (3, 37, 0)  # таблицы STRICT
 
@@ -377,7 +378,7 @@ class VehicleRegistry:
             raise RegistryError("Автомобиль не зарегистрирован. Сначала добавьте его в реестр.")
         visit_id = str(uuid.uuid4())
         with self._tx() as conn:
-            if vehicle.device_serial is None:
+            if vehicle.device_serial is None and identity.device_serial != NOT_READ:
                 self._bind_serial(conn, vehicle, identity.device_serial)
             build = self._record_build(conn, vehicle.vehicle_key, profile.build)
             try:

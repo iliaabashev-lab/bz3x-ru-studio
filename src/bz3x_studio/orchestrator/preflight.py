@@ -11,6 +11,7 @@ from bz3x_studio.contracts.rollback_manifest import FactoryOriginalRef
 from bz3x_studio.contracts.vehicle_profile import HeadUnitFacts
 from bz3x_studio.orchestrator.actions import DeviceShell, run_checked
 from bz3x_studio.registry import Backup, VehicleRegistry, Visit
+from bz3x_studio.unit_serial import NOT_READ, unit_serial
 
 
 def check_live_identity(
@@ -29,10 +30,8 @@ def check_live_identity(
     другого раздела, и паспорт к нему не относится.
     """
     problems: list[str] = []
-    serial = run_checked(shell, "getprop", "ro.serialno").strip()
-    if not serial:
-        serial = run_checked(shell, "getprop", "ro.boot.serialno").strip()
-    if serial != device_serial:
+    serial = unit_serial(lambda name: run_checked(shell, "getprop", name))
+    if (serial or NOT_READ) != device_serial:
         problems.append(
             f"Серийный номер магнитолы {serial or 'не прочитан'}, в паспорте {device_serial}: "
             "подключена другая машина."

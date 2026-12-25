@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bz3x_studio.twin.runner import AdbRunner, Executor, remote_command, subprocess_executor
+from bz3x_studio.unit_serial import unit_serial
 
 CAR_ADB_PORT = 5039
 COMMON_ADB_PORT = 5037  # сервер adb программ для телефонов и Android Studio
@@ -46,6 +47,11 @@ HINTS: dict[str, str] = {
     "booting": (
         "Машина на связи, но Android ещё загружается. Подождите: программа продолжит сама, как "
         "только загрузка закончится."
+    ),
+    "locked": (
+        "Подключённое устройство не разрешило отладку. Если это магнитола: на её экране в окне "
+        "«Разрешить отладку?» отметьте «Всегда разрешать с этого компьютера» и нажмите "
+        "«Разрешить». Если это телефон, отключите его от ноутбука."
     ),
     "no permissions": (
         "Linux не даёт доступа к USB-устройству. Добавьте правило udev для adb "
@@ -215,6 +221,27 @@ class CarLink:
             return "offline"
         return None if result.stdout.strip() == "1" else "booting"
 
+    def unit_serial(self, device_serial: str) -> str | None:
+        """Серийник из самого Android; None: не прочитан.
+
+        Имя в `adb devices` задаёт USB-гаджет прошивки или адрес Wi-Fi, и с серийником,
+        который записан в реестр, оно совпадать не обязано.
+        """
+        runner = AdbRunner(
+            self._adb, server_port=self.port, serial=device_serial, executor=self._execute
+        )
+
+        def read(name: str) -> str:
+            result = runner.execute(
+                ["shell", remote_command(("getprop", name))], timeout=BOOT_PROBE_TIMEOUT_S
+            )
+            return result.stdout if result.returncode == 0 else ""
+
+        try:
+            return unit_serial(read)
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+
     def wait_for_car(
         self,
         *,
@@ -223,7 +250,11 @@ class CarLink:
         timeout_s: float = 180,
         poll_s: float = 3,
     ) -> str:
-        """Ждёт ровно одно устройство, которое отвечает на команды, и возвращает его serial."""
+        """Ждёт ровно одно устройство, которое отвечает на команды, и возвращает его serial.
+
+        Заданный serial сверяется с именем в `adb devices`, а если такого нет, с серийником
+        внутри Android: телефон оператора или чужая магнитола не подхватятся.
+        """
         deadline = self._clock() + timeout_s
         last_state = ""
         told: list[str] = []
@@ -236,17 +267,24 @@ class CarLink:
             except CarConnectError as exc:
                 # Сервер adb перезапускается или завис: следующий опрос поднимет его снова.
                 found, failure = [], str(exc)
-            if serial is not None:
-                candidates = [device for device in found if device.serial == serial]
-            else:
+            strangers: list[str] = []
+            if serial is None:
                 candidates = [d for d in found if allow_emulator or not d.is_emulator]
+            else:
+                candidates = [device for device in found if device.serial == serial]
+                if not candidates:
+                    online = [device for device in found if device.state == "device"]
+                    units = {device.serial: self.unit_serial(device.serial) for device in online}
+                    candidates = [
+                        device
+                        for device in online
+                        if units[device.serial] == serial
+                        and (allow_emulator or not device.is_emulator)
+                    ]
+                    if not candidates:
+                        strangers = sorted(units)
             ready = [device for device in candidates if device.state == "device"]
-            strangers = sorted(
-                device.serial
-                for device in found
-                if serial is not None and device.serial != serial and device.state == "device"
-            )
-            if strangers and not ready and strangers != told:
+            if strangers and strangers != told:
                 told = strangers
                 self._notify(
                     f"Видно другое устройство ({', '.join(strangers)}), а ждём ГУ этой машины "
@@ -258,6 +296,8 @@ class CarLink:
                     f"Подключено несколько устройств: {names}. Оставьте только машину."
                 )
             state = candidates[0].state if candidates else "none"
+            if serial and not candidates and any(d.state == "unauthorized" for d in found):
+                state = "locked"
             if ready:
                 silent = self._response(ready[0].serial)
                 if silent is None:
@@ -271,7 +311,8 @@ class CarLink:
             if state != last_state:
                 self._notify(hint or f"Состояние устройства: {state}. Ждём ...")
                 last_state = state
-            if state == "none" and self._diagnose is not None and self._clock() >= next_diagnose:
+            unseen = state in {"none", "locked"}
+            if unseen and self._diagnose is not None and self._clock() >= next_diagnose:
                 reason = self._diagnose()
                 if reason and reason != diagnosis:
                     self._notify(reason)
