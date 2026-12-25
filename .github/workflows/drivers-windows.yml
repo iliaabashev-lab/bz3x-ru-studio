@@ -47,15 +47,30 @@ jobs:
         run: |
           mkdir -p "$BZ3X_BUNDLE"
           uv run --no-sync bz3x-studio drivers fetch --dest "$BZ3X_BUNDLE"
-          uv run --no-sync bz3x-studio drivers fetch --dest "$BZ3X_BUNDLE" | grep -c "уже в" | grep -qx 3
+          uv run --no-sync bz3x-studio drivers fetch --dest "$BZ3X_BUNDLE" | grep -c "уже в" | grep -qx 4
 
-      - name: До установки ничего не стоит
+      # Ноутбук, на котором ДРАЙВЕРЫ нажимали до 25.12.2026: в Windows уже лежит пакет FTDI с тем
+      # же именем inf, но для чужого кода 0403:7001. За нужный он приниматься не должен.
+      - name: В Windows уже стоит старый узкий пакет FTDI
+        shell: pwsh
+        run: |
+          $url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/driver/drvs/2025/07/cd42ae07-8023-4e39-a7a2-94ff8d0c9fe5_b40b4bb5c2b3829d0b2d219ccb79ac6faaadbf3f.cab'
+          $dir = Join-Path $env:RUNNER_TEMP 'ftdi-7001'
+          New-Item -ItemType Directory $dir | Out-Null
+          Invoke-WebRequest $url -OutFile "$dir.cab"
+          expand.exe "$dir.cab" '-F:*' $dir | Out-Null
+          foreach ($inf in 'ftdibus.inf', 'ftdiport.inf') { pnputil /add-driver (Join-Path $dir $inf) /install }
+          Get-ChildItem C:\Windows\System32\DriverStore\FileRepository -Filter 'ftdi*' | Select-Object -Expand Name
+          exit 0
+
+      - name: До установки ничего нужного не стоит
         shell: bash
         run: |
           set +e
-          uv run --no-sync bz3x-studio drivers status
-          code=$?
+          uv run --no-sync bz3x-studio drivers status | tee before.txt
+          code=${PIPESTATUS[0]}
           set -e
+          grep -q "НЕТ  адаптер ELS27 (чип FTDI)" before.txt || { echo "::error::узкий пакет принят за нужный"; exit 1; }
           [ "$code" = 1 ] || { echo "::error::status до установки вернул $code, ждали 1"; exit 1; }
 
       - name: Запуск с правами администратора через ShellExecuteEx (runas)
@@ -106,8 +121,9 @@ jobs:
           set -e
           grep -q "ДА   адаптер ELS27 (чип FTDI)" status.txt
           grep -q "ДА   клоны адаптера на чипе CH340" status.txt
+          grep -q "ДА   клоны адаптера на чипе CP210x" status.txt
           grep -q "ДА   отладка USB головного устройства (Google)" status.txt
-          ls /c/Windows/System32/DriverStore/FileRepository | grep -i -E "^(ftdibus|ftdiport|ch341ser|android_winusb)\.inf_"
+          ls /c/Windows/System32/DriverStore/FileRepository | grep -i -E "^(ftdibus|ftdiport|ch341ser|silabser|android_winusb)\.inf_"
 
       - name: Повторный запуск ничего не ставит
         shell: bash

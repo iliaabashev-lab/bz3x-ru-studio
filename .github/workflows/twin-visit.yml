@@ -1,14 +1,16 @@
 name: twin-visit
 
 # Полный визит на двойнике той же версии Android, что в машине (AAOS 11, API 30, user-сборка):
-# кнопка 2, кнопка 3 с настоящим приложением Тои, проверка того, что записалось и работает,
-# повторное нажатие кнопки 3, снова кнопка 2 и откат всех прогонов с проверкой, что всё вернулось.
+# кнопка 2, визит с настоящим приложением Тои, проверка того, что записалось и работает,
+# повторное нажатие, снова кнопка 2 и откат всех прогонов с проверкой, что всё вернулось.
+# Ветка twin-run: визит и откат делает АВТОПИЛОТ-ELS27 (адаптер модельный, Android и adb настоящие).
+# Ветка twin-run3: то же кнопкой 3-ЗАПИСЬ, запасной путь без ELS27. Итоги: twin-log и twin-log3.
 # Ключ облака здесь случайный пробный: настоящий ключ в облако не попадает.
 on:
   workflow_dispatch:
   # Ветка, а не тег: APK двойника подписан разовым ключом, а сборка по тегу без постоянного ключа запрещена.
   push:
-    branches: ['twin-run']
+    branches: ['twin-run', 'twin-run3']
 
 permissions:
   contents: read
@@ -59,6 +61,13 @@ jobs:
             echo "ADB=$RUNNER_TEMP/bz3x-twin/sdk/platform-tools/adb"
             echo "OUT=$RUNNER_TEMP/bz3x-data/logs"
           } >> "$GITHUB_ENV"
+          serial="emulator-$(sed -n 's/^console_port = //p' "$toml")"
+          if [ "$GITHUB_REF_NAME" = twin-run3 ]; then
+            visit="bz3x-studio run --allow-emulator --yes"
+          else
+            visit="python .github/scripts/autopilot_twin.py --vin $VIN"
+          fi
+          echo "VISIT=$visit --serial $serial --adb-port $port --operator ci" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/bz3x-data/logs" "$RUNNER_TEMP/bundle/config" "$RUNNER_TEMP/bundle/offline_repo"
 
       - uses: astral-sh/setup-uv@v7
@@ -131,13 +140,16 @@ jobs:
           uv run --no-sync bz3x-studio car check --allow-emulator --serial "$SERIAL"
           --adb-port "$ADB_PORT" --wait 120 --answers "$RUNNER_TEMP/answers.json"
 
-      - name: Кнопка 3 (модули 1–4, перезагрузка, проверка)
+      - name: Визит (модули 1–4, перезагрузка, проверка)
         run: |
           set +e
-          uv run --no-sync bz3x-studio run --allow-emulator --serial "$SERIAL" --adb-port "$ADB_PORT" \
-            --wait 300 --answers "$RUNNER_TEMP/answers.json" --yes --operator ci 2>&1 | tee "$OUT/run-1.txt"
+          uv run --no-sync $VISIT --wait 300 --answers "$RUNNER_TEMP/answers.json" 2>&1 | tee "$OUT/run-1.txt"
           code=${PIPESTATUS[0]}
-          echo "код выхода кнопки 3: $code"
+          echo "код выхода: $code"
+          case "$VISIT" in
+            python*) grep -q "Кабель USB: 1 МБ туда и обратно, SHA-256 совпала" "$OUT/run-1.txt" \
+              || { echo "автопилот не проверил кабель"; exit 1; } ;;
+          esac
           # 0: всё записано и пережило перезагрузку. 1 (записано не всё) тоже провал визита.
           [ "$code" -eq 0 ] || exit 1
 
@@ -226,11 +238,10 @@ jobs:
           timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p > "$OUT/screen-after-run.png" || true
           exit $fail
 
-      - name: Кнопка 3 повторно (ничего не пишет, перезагрузка не нужна)
+      - name: Визит повторно (ничего не пишет, перезагрузка не нужна)
         run: |
           set +e
-          uv run --no-sync bz3x-studio run --allow-emulator --serial "$SERIAL" --adb-port "$ADB_PORT" \
-            --wait 120 --answers "$RUNNER_TEMP/answers.json" --yes --operator ci 2>&1 | tee "$OUT/run-2.txt"
+          uv run --no-sync $VISIT --wait 120 --answers "$RUNNER_TEMP/answers.json" 2>&1 | tee "$OUT/run-2.txt"
           code=${PIPESTATUS[0]}
           echo "код выхода: $code"
           [ "$code" -le 1 ] || exit 1
@@ -341,8 +352,7 @@ jobs:
           uv run --no-sync bz3x-studio loc status | tee "$OUT/status.txt"
           grep -q '^Прогон ' "$OUT/status.txt" || { echo "прогонов нет"; exit 1; }
           set +e
-          uv run --no-sync bz3x-studio run --undo --allow-emulator --serial "$SERIAL" \
-            --adb-port "$ADB_PORT" --wait 300 --yes --operator ci 2>&1 | tee "$OUT/undo-1.txt"
+          uv run --no-sync $VISIT --undo --wait 300 2>&1 | tee "$OUT/undo-1.txt"
           code=${PIPESTATUS[0]}
           echo "код выхода отката: $code"
           [ "$code" -eq 0 ] || exit 1
@@ -353,8 +363,7 @@ jobs:
             echo "после отката остались невозвращённые шаги"; exit 1
           fi
           # Второе нажатие: откатывать нечего, магнитола не перезагружается.
-          uv run --no-sync bz3x-studio run --undo --allow-emulator --serial "$SERIAL" \
-            --adb-port "$ADB_PORT" --wait 120 --yes --operator ci 2>&1 | tee "$OUT/undo-2.txt"
+          uv run --no-sync $VISIT --undo --wait 120 2>&1 | tee "$OUT/undo-2.txt"
           code=${PIPESTATUS[0]}
           [ "$code" -eq 0 ] && grep -q "Откатывать нечего" "$OUT/undo-2.txt" || exit 1
 
@@ -431,7 +440,7 @@ jobs:
           rm -f logcat.txt; find . -size +5M -delete
           git init -q -b x . && git add .
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "twin $RESULT"
-          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/twin-log
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/twin-log${GITHUB_REF_NAME#twin-run}"
 
       - name: Остановка
         if: always()
