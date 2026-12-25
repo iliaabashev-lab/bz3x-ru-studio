@@ -1,13 +1,17 @@
-"""Консоль Windows: выделение мышью (QuickEdit) не останавливает программу.
+"""Консоль: выделение мышью (QuickEdit) не останавливает программу, лишний Enter не отвечает.
 
 В окне cmd щелчок мышью начинает выделение текста, и пока оно не снято, любой вывод
 программы ждёт: визит замирает посреди работы с машиной до нажатия клавиши. Режим
 снимается только для окна этой программы и только на время её работы; ввод с
 клавиатуры (Enter для повтора) работает как прежде.
+
+Нажатое, пока шла долгая команда, лежит в очереди консоли и ответило бы на следующий вопрос
+(«нет» на запись, «прошёл все экраны»). Перед вопросом очередь очищается.
 """
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import sys
 
@@ -19,6 +23,22 @@ STD_INPUT_HANDLE = -10
 def without_quick_edit(mode: int) -> int:
     """Режим ввода консоли без QuickEdit; ENABLE_EXTENDED_FLAGS нужен, чтобы снятие сработало."""
     return (mode | ENABLE_EXTENDED_FLAGS) & ~ENABLE_QUICK_EDIT_MODE & 0xFFFFFFFF
+
+
+def flush_input() -> None:
+    """Забыть клавиши, нажатые до вопроса. Ввод не из окна: ничего не делать."""
+    if not sys.stdin.isatty():
+        return
+    if sys.platform == "win32":
+        import msvcrt
+
+        while msvcrt.kbhit():
+            msvcrt.getwch()
+        return
+    import termios
+
+    with contextlib.suppress(termios.error, OSError, ValueError):
+        termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
 
 
 def disable_quick_edit() -> bool:

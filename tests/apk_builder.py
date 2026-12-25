@@ -13,6 +13,8 @@ import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from bz3x_studio.apps.catalog import DICTIONARIES
+
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
 ATTR_IDS = {
     "name": 0x01010003,
@@ -222,8 +224,9 @@ def build_apk(
     libraries: Sequence[tuple[str, bool]] = (),
     meta: Sequence[tuple[str, str]] = (),
     components: Sequence[Comp] = (),
+    assets: Sequence[tuple[str, str]] = (),
 ) -> bytes:
-    """APK как ZIP: манифест AXML, classes.dex и библиотеки в lib/<abi>/."""
+    """APK как ZIP: манифест AXML, classes.dex, assets и библиотеки в lib/<abi>/."""
     node = manifest_node(
         package,
         version_code,
@@ -243,12 +246,15 @@ def build_apk(
             ("classes.dex", (package.encode() * (payload // len(package) + 1))[:payload])
         )
         entries += [(f"lib/{abi}/libcore.so", b"\x7fELF" + abi.encode()) for abi in abis]
+        entries += [(name, text.encode()) for name, text in assets]
         for name, data in entries:
             archive.writestr(zipfile.ZipInfo(name, date_time=ZIP_DATE), data)
     return buffer.getvalue()
 
 
-def assistant_apk(version_code: int = 3, *, bridge: bool = True, mic: bool = True) -> bytes:
+def assistant_apk(
+    version_code: int = 3, *, bridge: bool = True, mic: bool = True, dictionary: bool = True
+) -> bytes:
     permissions = [
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.SYSTEM_ALERT_WINDOW",
@@ -287,6 +293,7 @@ def assistant_apk(version_code: int = 3, *, bridge: bool = True, mic: bool = Tru
         min_sdk=29,
         permissions=permissions,
         components=components,
+        assets=[(name, "空调\tКлимат\n") for name in DICTIONARIES] if dictionary else (),
     )
 
 

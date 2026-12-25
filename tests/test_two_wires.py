@@ -55,7 +55,7 @@ def operator(monkeypatch: pytest.MonkeyPatch, *fixes: Callable[[], None]) -> lis
 
 def never_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     def prompt(text: str) -> str:
-        raise AssertionError(f"вопрос оператору не ожидался: {text}")
+        pytest.fail(f"вопрос оператору не ожидался: {text}")
 
     monkeypatch.setattr(cli_autopilot, "PROMPT", prompt)
     monkeypatch.setattr(cli_autopilot, "STDIN_TTY", lambda: True)
@@ -278,10 +278,13 @@ def test_security_refusal_never_retries(
     attach(monkeypatch, car)
     fake = FakeELS27(HeadUnit(vin=VIN_A, refuse={"3101AE65": nrc}))
     plug(monkeypatch, fake)
-    never_asked(monkeypatch)
+    replies = iter(["", "", "q"])
+    monkeypatch.setattr(cli_autopilot, "STDIN_TTY", lambda: True)
+    monkeypatch.setattr(cli_autopilot, "PROMPT", lambda _text: next(replies))
     assert autopilot(tmp_path) == 2
     out = capsys.readouterr().out
-    assert fake.commands.count("3101AE65") == 1
+    assert fake.commands.count("3101AE65") == 1, "Enter ищет ГУ по кабелю, процедуру не шлёт"
+    assert "Параметры разработчика" in out
     assert fake.commands[fake.commands.index("3101AE65") + 1 :].count("1001") >= 1
     assert "0-ФЛЕШКА" not in out
     assert "флешк" not in out
@@ -528,10 +531,13 @@ def test_unauthorized_after_reboot_sends_no_procedure(
     plug(monkeypatch, fake)
     monkeypatch.setattr(cli_autopilot, "ADB_STATES", lambda _args: _Unauthorized())
     _usb_closed_by_reboot(monkeypatch, car, fake)
-    never_asked(monkeypatch)
+    replies = iter(["", "q"])
+    monkeypatch.setattr(cli_autopilot, "STDIN_TTY", lambda: True)
+    monkeypatch.setattr(cli_autopilot, "PROMPT", lambda _text: next(replies))
     autopilot(tmp_path, "--only", "center")
     assert "3101AE65" not in fake.commands
-    assert "Разрешить" in last_report(bundle)
+    texts = [path.read_text(encoding="utf-8") for path in report_paths(bundle)]
+    assert any("Разрешить" in text for text in texts)
 
 
 def test_connect_retry_sends_usb_procedure_again(

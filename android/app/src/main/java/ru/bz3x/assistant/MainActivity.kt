@@ -203,7 +203,9 @@ class MainActivity : ToyScreen() {
 
     private fun restart() {
         stopService(Intent(this, VoiceService::class.java))
-        ui.postDelayed({ VoiceService.start(this) }, 500)
+        // Не через ui: экран могут закрыть раньше, а служба всё равно должна подняться.
+        val app = applicationContext
+        Handler(Looper.getMainLooper()).postDelayed({ VoiceService.start(app) }, 500)
     }
 
     private fun say(t: String) {
@@ -212,7 +214,7 @@ class MainActivity : ToyScreen() {
     }
 
     private fun tick(loop: Boolean = true) {
-        if (!::status.isInitialized) return
+        if (!::status.isInitialized || isDestroyed) return
         // Той мог выключиться голосом, пока экран открыт: переключатель показывает то, что сохранено.
         if (power.isChecked != Prefs.enabled) power.isChecked = Prefs.enabled
         status.put(
@@ -293,6 +295,13 @@ class MainActivity : ToyScreen() {
         }
         box.addView(e)
         return box
+    }
+
+    /** Без этого обновление раз в 0,7 с продолжалось бы и после закрытия экрана. */
+    override fun onDestroy() {
+        ui.removeCallbacksAndMessages(null)
+        bg.shutdownNow()
+        super.onDestroy()
     }
 
     override fun onPause() {

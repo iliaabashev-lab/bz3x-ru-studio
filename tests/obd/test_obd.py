@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -12,7 +14,7 @@ from bz3x_studio.obd.dtc import Dtc, diff, dtc_code, parse_dtc_response
 from bz3x_studio.obd.elm import BAUD_RATES, BusUnavailable, CableRejected, ElmAdapter
 from bz3x_studio.obd.isotp import Frame, IsoTpError, assemble, parse_frames
 from bz3x_studio.obd.log_importer import LogImportError, import_log, parse_log
-from bz3x_studio.obd.profile import ObdProfile, ObdProfileError, load_profile
+from bz3x_studio.obd.profile import LoadedProfile, ObdProfile, ObdProfileError, load_profile
 from bz3x_studio.obd.session import (
     CACHE_FILE,
     ObdSession,
@@ -32,10 +34,17 @@ from tests.obd.fake_els27 import FakeELS27, HeadUnit, segment
 PROFILE = load_profile()
 
 
-def connect(fake: FakeELS27, tmp_path: Path | None = None, *, offset: float = 0.0) -> ObdSession:
+def connect(
+    fake: FakeELS27,
+    tmp_path: Path | None = None,
+    *,
+    offset: float = 0.0,
+    profile: LoadedProfile = PROFILE,
+    journal: Callable[[dict[str, object]], None] | None = None,
+) -> ObdSession:
     return open_session(
         "auto",
-        PROFILE,
+        profile,
         transport_factory=lambda _port: fake,
         port_lister=lambda: [fake.name],
         latency=lambda _port: None,
@@ -44,6 +53,7 @@ def connect(fake: FakeELS27, tmp_path: Path | None = None, *, offset: float = 0.
         sleep=fake.advance,
         monotonic=fake.clock,
         notify=lambda _text: None,
+        journal=journal,
     )
 
 
@@ -131,8 +141,16 @@ def test_elm_without_stn_has_no_ms_can() -> None:
         adapter.select_bus("ms_can", profile.buses["ms_can"], profile.head_unit)
 
 
-def test_cable_attestation_rejects_any_loss() -> None:
+def test_one_lost_answer_gets_second_pass() -> None:
+    """Разовая помеха в первом проходе: решает второй, чистый."""
     fake = FakeELS27(lose_atrv=frozenset({17}))
+    adapter = ElmAdapter(fake, monotonic=fake.clock)
+    adapter.open()
+    assert adapter.attest().lost == 0
+
+
+def test_cable_attestation_rejects_repeated_loss() -> None:
+    fake = FakeELS27(lose_atrv=frozenset({17, 57}))
     adapter = ElmAdapter(fake, monotonic=fake.clock)
     adapter.open()
     with pytest.raises(CableRejected, match="1 из 40"):
@@ -191,18 +209,19 @@ def test_session_falls_back_to_ms_can_on_stn() -> None:
 
 
 def test_silent_ms_can_gets_no_transmission() -> None:
-    """На контактах 3 и 11 нет кадров на 500 кбит/с: туда не уходит ни одного запроса."""
+    """На контактах 3 и 11 нет кадров: оба круга поиска только слушают, запросов туда нет."""
     fake = FakeELS27(HeadUnit(bus="ms_can", vin=VIN_A), ms_can_traffic=False)
     with pytest.raises(ObdError, match="ни одного кадра ни на одной скорости"):
         connect(fake)
     assert not fake.violations, "ни одного кадра на MS-CAN без прослушивания"
-    tail = fake.commands[fake.commands.index("STP53") :]
-    assert [c for c in tail if c.startswith("STPBR")] == [
+    first = fake.commands.index("STP53")
+    again = fake.commands.index("ATSH72B", first)
+    assert [c for c in fake.commands[first:again] if c.startswith("STPBR")] == [
         "STPBR500000",
         "STPBR250000",
         "STPBR125000",
     ]
-    assert "ATSH72B" not in tail
+    assert "ATSH72B" not in fake.commands[fake.commands.index("STP53", again) :]
 
 
 def test_ms_can_on_125k_is_found_by_listening() -> None:
@@ -274,6 +293,149 @@ def test_hard_reset_waits() -> None:
     assert result.outcome == "ok"
     assert fake.unit.resets == 1
     assert fake.now - start >= 25
+
+
+# --- журнал, обрывы и закрытие порта -------------------------------------------------------
+
+
+def test_every_exchange_is_logged_with_time_and_without_vin() -> None:
+    lines: list[dict[str, object]] = []
+    fake = FakeELS27(HeadUnit(vin=VIN_A, pending={"22F190": (2, "prompt")}))
+    session = connect(fake, journal=lines.append)
+    sent = [str(line["tx"]) for line in lines if line["tx"]]
+    assert sent[0] == "ATI"
+    assert sent[1] == "ATZ"
+    assert "22F190" in sent
+    assert all(re.fullmatch(r"[\d-]{10}T[\d:.]{12}\+00:00", str(line["at"])) for line in lines)
+    assert all(line["port"] == "COM7" and isinstance(line["ms"], int) for line in lines)
+    text = json.dumps([lines, probe_report(session)], ensure_ascii=False).upper()
+    for piece in (VIN_A, VIN_A.encode().hex().upper(), VIN_A[3:10].encode().hex().upper()):
+        assert piece not in text, "VIN скрыт и в мониторе после 0x78, и при ручном FC"
+    assert "ОТВЕТ С VIN СКРЫТ" in text
+
+
+def test_timeout_is_logged_with_what_arrived() -> None:
+    lines: list[dict[str, object]] = []
+    fake = FakeELS27(baud=38400)
+    connect(fake, journal=lines.append)
+    first = lines[0]
+    assert first["tx"] == "ATI"
+    assert "не ответил за 1.0 с" in str(first["error"])
+    assert first["rx"], "мусор чужой скорости виден в журнале"
+
+
+def test_full_disk_does_not_break_the_procedure() -> None:
+    def full(_item: dict[str, object]) -> None:
+        raise OSError(28, "No space left on device")
+
+    fake = FakeELS27()
+    session = connect(fake, journal=full)
+    result = run_procedure(session, "prepare_usb_service", dry_run=False, sleep=fake.advance)
+    assert result.outcome == "ok"
+
+
+class ForeignPort(FakeELS27):
+    """Чужой USB-COM: печатает своё и никогда не отвечает «>»."""
+
+    def write(self, data: bytes) -> None:
+        self._out += b"$GPRMC,120000,V*3A\r\n"
+
+
+def test_auto_skips_busy_and_foreign_ports_and_closes_them() -> None:
+    foreign, good = ForeignPort(name="COM4"), FakeELS27(HeadUnit(vin=VIN_A), name="COM7")
+    lines: list[dict[str, object]] = []
+
+    def factory(port: str) -> FakeELS27:
+        if port == "COM3":
+            raise ObdError("порт COM3 не открылся: PermissionError(13)")
+        return foreign if port == "COM4" else good
+
+    session = open_session(
+        "auto",
+        PROFILE,
+        transport_factory=factory,
+        port_lister=lambda: ["COM3", "COM4", "COM7"],
+        latency=lambda _port: None,
+        cache_path=None,
+        sleep=good.advance,
+        monotonic=lambda: foreign.now + good.now,
+        notify=lambda _text: None,
+        journal=lines.append,
+    )
+    assert session.info.port == "COM7"
+    assert foreign.closed, "чужой порт отпущен"
+    assert foreign.now < 10, "на чужом порту не дольше пяти рукопожатий"
+    assert not good.closed
+    assert "COM3" in str(lines[0]["error"])
+    session.close()
+    assert good.closed
+
+
+class Interrupted(FakeELS27):
+    """Ctrl+C посреди обмена."""
+
+    def __init__(self, on: str) -> None:
+        super().__init__()
+        self.on = on
+
+    def write(self, data: bytes) -> None:
+        if data.startswith(self.on.encode()):
+            raise KeyboardInterrupt
+        super().write(data)
+
+
+@pytest.mark.parametrize("command", ["ATE0", "ATRV", "22F190"])
+def test_port_is_released_on_ctrl_c(command: str) -> None:
+    fake = Interrupted(command)
+    with pytest.raises(KeyboardInterrupt):
+        connect(fake)
+    assert fake.closed
+
+
+def test_late_answer_is_not_taken_for_the_next_command() -> None:
+    fake = FakeELS27(HeadUnit(vin=VIN_A))
+    session = connect(fake)
+    link = session.adapter.link
+    fake.lose_atrv = frozenset({fake.atrv_count + 1})
+    with pytest.raises(ObdTimeout):
+        link.command("ATRV")
+    fake._out += b"13.8V\r\r>"  # ответ всё-таки пришёл, но позже срока
+    assert read_mcu_serial(session) == fake.unit.mcu_serial
+
+
+class DiesAfterRefusal(FakeELS27):
+    """Адаптер зависает сразу после отказа ГУ в служебной процедуре."""
+
+    def _at(self, cmd: str) -> None:
+        if cmd == "AT1" and "3101AE65" in self.commands:
+            return
+        super()._at(cmd)
+
+
+def test_adapter_failure_does_not_hide_security_refusal() -> None:
+    """Иначе отказ доступа выглядел бы сбоем связи и процедура ушла бы повторно."""
+    fake = DiesAfterRefusal(HeadUnit(refuse={"3101AE65": 0x36}))
+    session = connect(fake)
+    result = run_procedure(session, "prepare_usb_service", dry_run=False, sleep=fake.advance)
+    assert result.outcome == "refused"
+    assert fake.commands.count("3101AE65") == 1
+    assert any("ATAT1" in step["request"] for step in result.steps), "сбой записан в шаги"
+
+
+def test_steps_are_sent_exactly_as_in_profile() -> None:
+    base = PROFILE.profile
+    reset = base.procedures["ecu_hard_reset"].model_copy(
+        update={"steps": ("session_extended", "read_mcu_serial", "ecu_reset")}
+    )
+    changed = base.model_copy(update={"procedures": {**base.procedures, "ecu_hard_reset": reset}})
+    fake = FakeELS27()
+    session = connect(fake, profile=LoadedProfile(changed, PROFILE.sha256, "test"))
+    before = len(fake.commands)
+    dry = run_procedure(session, "ecu_hard_reset", dry_run=True)
+    result = run_procedure(session, "ecu_hard_reset", dry_run=False, sleep=fake.advance)
+    assert result.outcome == "ok"
+    assert fake.commands[before:] == ["1003", "22F18C", "1101"]
+    assert dry.message == "сухой прогон: 1003 → 22F18C → 1101"
 
 
 # --- 0x78 ---------------------------------------------------------------------------------

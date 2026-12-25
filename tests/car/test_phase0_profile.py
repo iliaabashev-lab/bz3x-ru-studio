@@ -208,17 +208,19 @@ def test_answers_round_trip(tmp_path: Path) -> None:
 
 
 def test_unchecked_owner_data_warns_but_allows_writing(tmp_path: Path) -> None:
-    """Без входа в профиль владельца: «не проверить» не блокирует, «нет» блокирует."""
+    """Проверки владельца запись не запрещают; неисправное до визита попадает в отчёт."""
     unchecked = replace(ANSWERS, seat_memory_ok=None, face_id_ok=None, keys_ok=None)
     built = passport(FakeCar.android11(), answers=unchecked)
-    assert "owner_data" not in {b.code for b in built.profile.write_blockers()}
+    assert built.profile.write_blockers() == []
+    assert built.profile.broken_before() == []
     assert built.profile.attestation("att-face").result.value == "unchecked"
     assert any("не смог проверить" in note and "Face ID" in note for note in built.notes)
     path = tmp_path / "answers.json"
     path.write_text(unchecked.to_json(), encoding="utf-8")
     assert load_answers(path) == unchecked
     failed = passport(FakeCar.android11(), answers=replace(ANSWERS, face_id_ok=False))
-    assert "owner_data" in {b.code for b in failed.profile.write_blockers()}
+    assert failed.profile.write_blockers() == []
+    assert any("Face ID" in item for item in failed.profile.broken_before())
 
 
 def test_critical_answers_have_no_unchecked(tmp_path: Path) -> None:

@@ -58,6 +58,10 @@ class ExecutionError(RuntimeError):
     """Запись или откат не могут продолжаться без оператора."""
 
 
+class RollbackLinkLost(ExecutionError, DeviceLost):
+    """Связь пропала посреди отката: журнал цел, повтор продолжит с того же шага."""
+
+
 class RollbackRequired(RuntimeError):
     """Сторожевой таймер увидел сбой системы: всё сделанное откатывается."""
 
@@ -257,7 +261,7 @@ class Executor:
                     apply_action(self._ctx, step.compensation)
                     mismatch = verify_action(self._ctx, step.compensation)
             except DeviceLost as exc:
-                raise ExecutionError(
+                raise RollbackLinkLost(
                     f"Связь с машиной пропала на откате шага {step.seq}: {exc}. "
                     "Подключите машину и повторите откат."
                 ) from exc

@@ -113,6 +113,7 @@ def test_required_part_refused_stops_backup(tmp_path: Path, registry: VehicleReg
 
 def test_partial_from_other_car_is_not_mixed(tmp_path: Path) -> None:
     car = FakeCar()
+    car.install(MEDIA, 0, 11)
     items = snapshot_items([0, 11], 11, [])
     destination = tmp_path / "FACTORY_ORIGINAL"
     car.lose_link_before = "settings --user 11 list secure"
@@ -123,12 +124,39 @@ def test_partial_from_other_car_is_not_mixed(tmp_path: Path) -> None:
         )
     car.lose_link_before = None
     car.link_lost = False
-    with pytest.raises(BackupError, match="другой машины"):
-        take_snapshot(
-            car,
-            destination,
-            kind="FACTORY_ORIGINAL",
-            header={"device_serial": "HU0002"},
-            items=items,
-            notify=quiet,
-        )
+    said: list[str] = []
+    result = take_snapshot(
+        car,
+        destination,
+        kind="FACTORY_ORIGINAL",
+        header={"device_serial": "HU0002"},
+        items=items,
+        notify=said.append,
+    )
+    assert verify_snapshot(destination, result.index_sha256) == []
+    assert any("не от этой машины" in line for line in said)
+    aside = tmp_path / f"FACTORY_ORIGINAL{PARTIAL_SUFFIX}.other-1"
+    assert (aside / "meta.json").is_file(), "чужая часть отложена, а не удалена"
+
+
+def test_empty_required_part_is_not_a_backup(tmp_path: Path, registry: VehicleRegistry) -> None:
+    car = FakeCar()
+    car.settings = {key: value for key, value in car.settings.items() if key[0] != "secure"}
+    with pytest.raises(BackupError, match="снимка пустая"):
+        snapshot(car, registry, tmp_path, make_profile())
+
+
+def test_snapshot_without_registry_record_is_adopted(tmp_path: Path) -> None:
+    """Ноутбук погас между снимком и записью в реестр: второй раз машина не читается."""
+    car = FakeCar()
+    car.install(MEDIA, 0, 11)
+    profile = make_profile()
+    first = VehicleRegistry.open(tmp_path / "first.sqlite3")
+    first.register_vehicle(VIN_A, model_name="Toyota bZ3X")
+    taken = snapshot(car, first, tmp_path, profile)
+    car.log.clear()
+    second = VehicleRegistry.open(tmp_path / "second.sqlite3")
+    second.register_vehicle(VIN_A, model_name="Toyota bZ3X")
+    again = snapshot(car, second, tmp_path, profile)
+    assert again.backup.index_sha256 == taken.backup.index_sha256
+    assert ("getprop",) not in car.log

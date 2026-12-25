@@ -820,12 +820,13 @@ class VehicleProfile(Contract):
             block(
                 "driver_not_foreground", "На экране не профиль водителя: войдите в профиль Driver."
             )
-        for attestation_id in (
-            self.owner_data.seat_memory_attestation,
-            self.owner_data.face_id_attestation,
-            self.owner_data.key_binding_attestation,
-        ):
-            item = self.attestation(attestation_id)
-            if item.result is AttestationResult.FAILED:
-                block("owner_data", f"Проверка данных владельца не пройдена: {item.statement}")
         return blockers
+
+    def broken_before(self) -> list[str]:
+        """Что у владельца не работало ещё до записи: в отчёт, чтобы не списали на программу."""
+        items = (
+            self.attestation(self.owner_data.seat_memory_attestation),
+            self.attestation(self.owner_data.face_id_attestation),
+            self.attestation(self.owner_data.key_binding_attestation),
+        )
+        return [item.statement for item in items if item.result is AttestationResult.FAILED]

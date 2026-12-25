@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from bz3x_studio import cli as base
+from bz3x_studio.car.device import DebugLog
 from bz3x_studio.identity import mask_vin
 from bz3x_studio.obd import power
 from bz3x_studio.obd.dtc import Dtc
@@ -67,19 +68,29 @@ def open_obd(
 ) -> ObdSession:
     loaded = profile_for(layout)
     base._print(f"Профиль диагностики: {loaded.source} (SHA-256 {loaded.sha256[:12]}…).")
-    session = open_session(
-        port or "auto",
-        loaded,
-        transport_factory=TRANSPORT,
-        port_lister=PORTS,
-        latency=LATENCY,
-        cache_path=cache_path(layout),
-        voltage_offset=offset,
-        sleep=base.SLEEP,
-        monotonic=CLOCK,
-        notify=base._print,
-        find_head_unit=find_head_unit,
-    )
+    # Журнал пишется по ходу обмена: он остаётся, даже если адаптер не ответил или выдернут.
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%SZ")
+    log = DebugLog(layout.logs / f"obd-{stamp}.jsonl")
+    try:
+        session = open_session(
+            port or "auto",
+            loaded,
+            transport_factory=TRANSPORT,
+            port_lister=PORTS,
+            latency=LATENCY,
+            cache_path=cache_path(layout),
+            voltage_offset=offset,
+            sleep=base.SLEEP,
+            monotonic=CLOCK,
+            notify=base._print,
+            find_head_unit=find_head_unit,
+            journal=lambda item: log.write("obd", **item),
+        )
+    except BaseException:
+        log.close()
+        base._print(f"Журнал обмена с адаптером: {log.path}")
+        raise
+    session.on_close = log.close
     for warning in session.warnings:
         base._print(f"ВНИМАНИЕ: {warning}")
     return session

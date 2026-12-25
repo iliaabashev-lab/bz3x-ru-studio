@@ -233,6 +233,11 @@ class FakeCar:
     shell_permissions: frozenset[str] = SHELL_PERMISSIONS
     pm_commands: tuple[str, ...] = PM_COMMANDS
     cmd_services: tuple[str, ...] = CMD_SERVICES
+    features: tuple[str, ...] = (
+        "android.hardware.wifi",
+        "android.hardware.location.gps",
+        "android.hardware.type.automotive",
+    )
     data_total_kib: int = 64 * 1024**2
     data_free_kib: int = 20 * 1024**2
     wakefulness: str = "Awake"
@@ -331,6 +336,11 @@ class FakeCar:
                 "com.android.car": 1300,
                 self.launcher.split("/")[0]: 1400,
             }
+        # Списки настроек загруженного Android пустыми не бывают.
+        self.settings.setdefault(("global", None, "device_provisioned"), "1")
+        for user in self.users:
+            self.settings.setdefault(("system", user.user_id, "screen_brightness"), "102")
+            self.settings.setdefault(("secure", user.user_id, "user_setup_complete"), "1")
 
     # --- профили -----------------------------------------------------------------
 
@@ -702,7 +712,9 @@ class FakeCar:
 
     def _service_list(self, argv: tuple[str, ...]) -> CommandResult:
         lines = ["Found 4 services:"]
-        names = ["car_service: [android.car.ICar]", "package: [android.content.pm.IPackageManager]"]
+        names = ["package: [android.content.pm.IPackageManager]"]
+        if "car_service" in self.cmd_services:
+            names.insert(0, "car_service: [android.car.ICar]")
         names.append("vendor.gac.vehicle@1.0::IVehicleExt/default: []")
         names.append("activity: [android.app.IActivityManager]")
         lines += [f"{index}\t{name}" for index, name in enumerate(names)]
@@ -913,12 +925,7 @@ class FakeCar:
                 lines.append(f"\tUserInfo{{{item.user_id}:{item.name}:{item.flags_hex}}}{running}")
             return self._ok(argv, "\n".join(lines) + "\n")
         if rest[0] == "features":
-            features = [
-                "android.hardware.wifi",
-                "android.hardware.location.gps",
-                "android.hardware.type.automotive",
-            ]
-            return self._ok(argv, "".join(f"feature:{name}\n" for name in features))
+            return self._ok(argv, "".join(f"feature:{name}\n" for name in self.features))
         flags = set(rest[1:])
         lines = []
         for package in sorted(self.packages.values(), key=lambda item: item.name):

@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from bz3x_studio.obd.profile import Bus, BusName, Ecu
-from bz3x_studio.obd.transport import ElmLink, ObdError, ObdTimeout, Transport
+from bz3x_studio.obd.transport import ElmLink, ObdError, ObdTimeout, Transport, WireRecord
 
 BAUD_RATES = (115200, 2000000, 500000, 38400, 9600)
 SETUP_COMMANDS = ("ATE0", "ATL0", "ATS0", "ATH1", "ATAL", "ATCAF1", "ATAT1")
@@ -83,12 +83,13 @@ class ElmAdapter:
         *,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
-        on_exchange: Callable[[str, str], None] | None = None,
+        on_exchange: Callable[[WireRecord], None] | None = None,
     ) -> None:
         self.link = ElmLink(transport, monotonic=monotonic, on_exchange=on_exchange)
         # Найденная живая скорость нестандартной шины (MS-CAN) для перенастройки.
         self.live_bauds: dict[BusName, int] = {}
         self._sleep = sleep
+        self._refused_bauds: list[str] = []
         self.info: AdapterInfo | None = None
         self.bus: BusName | None = None
 
@@ -98,7 +99,12 @@ class ElmAdapter:
 
     def _try_baud(self, baud: int) -> str | None:
         transport = self.link.transport
-        transport.set_baudrate(baud)
+        try:
+            transport.set_baudrate(baud)
+        except ObdError as exc:
+            # Драйвер клона может не знать 2 Мбод: остальные скорости всё равно проверяются.
+            self._refused_bauds.append(str(exc))
+            return None
         # Пустую строку адаптеру не шлём: ELM327 повторяет по ней прошлую команду.
         transport.reset_input()
         try:
@@ -115,6 +121,7 @@ class ElmAdapter:
         raise AdapterNotFound(
             f"{self.link.transport.name}: адаптер не ответил на ATI ни на одной скорости "
             f"({', '.join(map(str, order))})"
+            + "".join(f"; {text}" for text in dict.fromkeys(self._refused_bauds))
         )
 
     def open(self, baud_hint: int | None = None) -> AdapterInfo:
@@ -152,7 +159,16 @@ class ElmAdapter:
         return volts
 
     def attest(self, requests: int = ATTEST_REQUESTS) -> Attestation:
-        """Локальные запросы без шины машины: каждый должен вернуть напряжение."""
+        """Локальные запросы без шины машины: каждый должен вернуть напряжение.
+
+        Потеря в первом проходе может быть разовой помехой: решает второй проход.
+        """
+        try:
+            return self._attest_once(requests)
+        except CableRejected:
+            return self._attest_once(requests)
+
+    def _attest_once(self, requests: int) -> Attestation:
         lost = 0
         voltages: list[float] = []
         for _ in range(requests):

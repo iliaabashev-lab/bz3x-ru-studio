@@ -25,6 +25,7 @@ Enter для повтора. --non-interactive (тесты, CI) вместо о�
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import os
 import subprocess
@@ -40,9 +41,9 @@ from bz3x_studio import cli_drivers, cli_obd, cli_visit
 from bz3x_studio.apps.catalog import CatalogError, load_catalog
 from bz3x_studio.bundle import Bundle, find_bundle
 from bz3x_studio.car import windows_drivers
-from bz3x_studio.car.connect import CAR_ADB_PORT, CarConnectError, CarLink
+from bz3x_studio.car.connect import CAR_ADB_PORT, OTHER_WINDOW, CarConnectError, CarLink
 from bz3x_studio.car.phase0 import Probe, capabilities
-from bz3x_studio.identity import mask_vin
+from bz3x_studio.identity import mask_vin, normalize_vin
 from bz3x_studio.introspector.profile_builder import CYRILLIC_IME_PACKAGES
 from bz3x_studio.localization.center import hide_protected
 from bz3x_studio.obd import power
@@ -66,6 +67,7 @@ from bz3x_studio.orchestrator.actions import (
     push_checked,
     run_checked,
 )
+from bz3x_studio.orchestrator.executor import ExecutionError
 from bz3x_studio.orchestrator.report import VisitReport
 from bz3x_studio.orchestrator.visit import Rebootable, send_reboot, wait_for_link
 from bz3x_studio.registry import Vehicle
@@ -175,7 +177,7 @@ def _adb_states(args: argparse.Namespace) -> dict[str, str]:
 
 
 ADB_STATES: Callable[[argparse.Namespace], dict[str, str]] = _adb_states
-PROMPT: Callable[[str], str] = input
+PROMPT: Callable[[str], str] = base.ask
 
 
 def _stdin_tty() -> bool:
@@ -196,6 +198,17 @@ ADVICE_ADAPTER = (
 ADVICE_READY = (
     "Включите READY: нога на тормозе, кнопка START, на приборке READY. Селектор в P, "
     "стояночный тормоз затянут, двери закрыты."
+)
+ADVICE_UNDO = (
+    "Нажмите Enter: программа повторит шаг, который не вернулся. Если не выйдет и со второго "
+    "раза, введите q и запустите ОТКАТ: он вернёт всё остальное, включая язык."
+)
+# Ответы ГУ, после которых служебная процедура больше не отправляется.
+DENIED = frozenset({"refused", "unsupported"})
+ADVICE_VIN = "Нажмите Enter и введите VIN: он в СТС и на табличке под лобовым стеклом."
+ADVICE_MENU = (
+    "Включите «Отладку по USB» в меню ГУ (Параметры разработчика), проверьте кабель USB и нажмите "
+    "Enter: служебная процедура больше не отправляется, программа только поищет ГУ по кабелю."
 )
 ADVICE_SLOW = (
     "Подождите минуту: магнитола могла задуматься (обновляет приложения после включения). "
@@ -227,6 +240,15 @@ def again(args: argparse.Namespace, problem: str, advice: str) -> bool:
 
 def adb_advice(problem: str) -> str:
     """Совет по сбою подключения adb: лишнее устройство, «Разрешить», драйвер, кабель."""
+    if "ещё загружается" in problem:
+        return ADVICE_SLOW
+    if OTHER_WINDOW in problem:
+        return "Закройте другое окно программы и нажмите Enter."
+    if "adb не запус" in problem:
+        return (
+            "Если антивирус спрашивает про adb.exe, разрешите его. Потом нажмите Enter: "
+            "программа запустит adb снова."
+        )
     if "несколько устройств" in problem or "другое устройство" in problem:
         return (
             "Отключите от ноутбука телефон и другие устройства Android: остаётся только "
@@ -316,6 +338,23 @@ def _vehicle_for(vin: str) -> tuple[Vehicle, bool]:
         return registry.register_vehicle(vin, model_name=DEFAULT_MODEL), True
 
 
+def _vin_from_papers(args: argparse.Namespace) -> str | None:
+    """ГУ ответило, но VIN не отдало: единственная машина реестра или номер с документов."""
+    with base._open_registry() as registry:
+        vehicles = registry.list_vehicles()
+    if len(vehicles) == 1:
+        base._print(f"VIN по CAN не прочитан, машина из реестра: {mask_vin(vehicles[0].vin)}.")
+        return vehicles[0].vin
+    if not _interactive(args):
+        return None
+    answer = PROMPT("ГУ не отдало VIN. Введите VIN из документов (17 знаков) и нажмите Enter: ")
+    try:
+        return normalize_vin(answer)
+    except ValueError as exc:
+        base._print(str(exc))
+        return None
+
+
 def cable_test(device: Device) -> str:
     """1 МБ случайных байт: push → pull → SHA-256. Временный файл убирается в finally."""
     if not isinstance(device, Pullable):
@@ -371,6 +410,8 @@ class AutopilotHooks:
     refused: str | None = None
     # Служебный режим USB включила эта программа: в конце его закрывает перезагрузка.
     opened_usb: bool = False
+    # Серийник ГУ, которое в этом запуске уже подтвердило свой VIN (первый визит).
+    seen_serial: str | None = None
     _base_warnings: list[str] | None = None
 
     def reset(self) -> None:
@@ -399,6 +440,9 @@ class AutopilotHooks:
             return str(exc)
         return None
 
+    def _vin_source(self) -> str:
+        return "по CAN" if self.session.vin else "из документов"
+
     def check_vin(self, probes: dict[str, Probe], context: cli_visit._Context) -> str | None:
         props = capabilities(probes).props
         android = {
@@ -410,17 +454,20 @@ class AutopilotHooks:
         for source, value in known.items():
             if value != self.vin:
                 return (
-                    f"VIN по CAN ({mask_vin(self.vin)}) не совпал с VIN Android из {source} "
+                    f"VIN {self._vin_source()} ({mask_vin(self.vin)}) не совпал с VIN Android "
+                    f"из {source} "
                     f"({mask_vin(value) if len(value) == 17 else value}). Адаптер и кабель USB "
                     "подключены к разным машинам или ГУ переставлено: работа остановлена."
                 )
         if known:
+            self.seen_serial = context.serial
             self.lines.append(
-                f"VIN по CAN совпал с Android ({', '.join(known)}): {mask_vin(self.vin)}."
+                f"VIN {self._vin_source()} совпал с "
+                f"Android ({', '.join(known)}): {mask_vin(self.vin)}."
             )
         else:
             context.report.warnings.append(
-                "Android не сообщил VIN: сверка с VIN по CAN не выполнена."
+                f"Android не сообщил VIN: сверка с VIN {self._vin_source()} не выполнена."
             )
         return None
 
@@ -610,13 +657,16 @@ def _stop(session: ObdSession, parent: Path, text: str, *, code: int = 2, **extr
 
 
 def cmd_autopilot(args: argparse.Namespace) -> int:
-    laptop = cli_obd.LAPTOP()
-    base._print(laptop.text().capitalize() + ".")
-    if not args.dry_run and not laptop.write_allowed:
-        raise base.CliError(
-            f"Заряд ноутбука ниже {power.MIN_LAPTOP_PERCENT} % без сети: подключите зарядку. "
-            "Разряд посреди записи оставит машину на полпути."
-        )
+    while True:
+        laptop = cli_obd.LAPTOP()
+        base._print(laptop.text().capitalize() + ".")
+        if args.dry_run or laptop.write_allowed:
+            break
+        problem = f"Заряд ноутбука ниже {power.MIN_LAPTOP_PERCENT} % без сети"
+        if not again(args, problem, "Подключите зарядку и нажмите Enter."):
+            raise base.CliError(
+                f"{problem}: подключите зарядку. Разряд посреди записи оставит машину на полпути."
+            )
     warnings = preflight(args)
     for line in warnings:
         base._print(f"ВНИМАНИЕ: {line}")
@@ -634,6 +684,35 @@ def cmd_autopilot(args: argparse.Namespace) -> int:
                 session.close()
 
 
+def _usb_anyway(
+    args: argparse.Namespace,
+    session: ObdSession,
+    procedure: ProcedureResult,
+    bound: str | None,
+    vin: str,
+) -> bool:
+    """Процедура не удалась, но ГУ всё равно видно по adb: ответ потерялся или отладку включили
+    в меню. True: можно работать дальше; False: оператор вышел.
+
+    Молчание, обрыв и условия (NRC 0x22) устранимы: Enter начинает с адаптера и шлёт процедуру
+    ещё раз. После отказа ГУ (0x33/35/36/37, нет такой процедуры) она больше не шлётся: повтор
+    только продлил бы блокировку ЭБУ, Enter лишь снова ищет ГУ по кабелю.
+    """
+    fixable = procedure.outcome not in DENIED
+    if procedure.outcome == "no_response":
+        # Ответ мог потеряться, а отладка включиться: ГУ нужно время показаться по USB.
+        base.SLEEP(session.loaded.profile.procedures["prepare_usb_service"].pause_after_s)
+    while True:
+        with contextlib.suppress(CarConnectError):
+            if ADB_VISIBLE(args, bound, vin):
+                base._print("ГУ видно по кабелю USB: работаю дальше.")
+                return True
+        if not again(args, procedure.message, ADVICE_READY if fixable else ADVICE_MENU):
+            return False
+        if fixable:
+            raise _Retry
+
+
 def _open_adapter(args: argparse.Namespace) -> ObdSession:
     """ELS27: порт, скорость, чип, аттестация; не найден или занят — совет и Enter."""
     while True:
@@ -647,15 +726,16 @@ def _open_adapter(args: argparse.Namespace) -> ObdSession:
 def _autopilot(args: argparse.Namespace, session: ObdSession, warnings: list[str]) -> int:
     layout = base._layout()
     cli_obd.print_session(session)
-    if session.voltage.zone == "red" or session.vin is None:
-        text = session.voltage.text()
-        if session.voltage.zone != "red":
-            text = "ГУ не сообщило VIN по CAN."
-        advice = ADVICE_READY if session.voltage.zone == "red" else ADVICE_ADAPTER
-        if again(args, text, advice):
+    if session.voltage.zone == "red":
+        if again(args, session.voltage.text(), ADVICE_READY):
+            raise _Retry
+        return _stop(session, layout.root / "obd", session.voltage.text())
+    vin = session.vin or _vin_from_papers(args)
+    if vin is None:
+        text = "ГУ не сообщило VIN по CAN, а в реестре машины нет: нужен VIN из документов."
+        if again(args, text, ADVICE_VIN):
             raise _Retry
         return _stop(session, layout.root / "obd", text)
-    vin = session.vin
     serial, codes, problems = cli_obd.read_snapshot(session)
     warnings += session.warnings + problems
     vehicle, added = _vehicle_for(vin)
@@ -665,7 +745,14 @@ def _autopilot(args: argparse.Namespace, session: ObdSession, warnings: list[str
     procedure: ProcedureResult | None = None
     args.address = args.adb_address
     bound = vehicle.device_serial
-    if not args.adb_address and not ADB_VISIBLE(args, bound, vin):
+    try:
+        need_usb = not args.adb_address and not ADB_VISIBLE(args, bound, vin)
+    except CarConnectError as exc:
+        # Сервер adb не запустился: без него не узнать, нужна ли служебная процедура.
+        if again(args, str(exc), adb_advice(str(exc))):
+            raise _Retry from exc
+        raise
+    if need_usb:
         if args.dry_run:
             dry = run_procedure(session, "prepare_usb_service", dry_run=True)
             return _stop(
@@ -683,12 +770,7 @@ def _autopilot(args: argparse.Namespace, session: ObdSession, warnings: list[str
             session, "prepare_usb_service", dry_run=False, sleep=base.SLEEP, notify=base._print
         )
         cli_obd.print_procedure(procedure)
-        # NRC 0x22 или молчание ГУ: условия устранимы на месте. Отказ доступа
-        # (0x33/35/36/37) сюда не попадает: повтор только продлил бы блокировку ЭБУ.
-        fixable = procedure.outcome in {"conditions", "no_response"}
-        if fixable and again(args, procedure.message, ADVICE_READY):
-            raise _Retry
-        if procedure.outcome != "ok":
+        if procedure.outcome != "ok" and not _usb_anyway(args, session, procedure, bound, vin):
             return _stop(
                 session,
                 vehicle_obd,
@@ -711,7 +793,8 @@ def _autopilot(args: argparse.Namespace, session: ObdSession, warnings: list[str
         warnings=[],
         usb_procedure=procedure,
         bound_serial=bound,
-        opened_usb=procedure is not None,
+        opened_usb=procedure is not None and procedure.outcome not in DENIED,
+        refused=procedure.message if procedure and procedure.outcome in DENIED else None,
     )
     hooks.warnings += warnings
     return _visit_until_done(args, vehicle, hooks)
@@ -723,19 +806,16 @@ def _visit_until_done(args: argparse.Namespace, vehicle: Vehicle, hooks: Autopil
         hooks.reset()
         try:
             code = cli_visit.run_visit(args, vehicle, hooks)
-        except (CarConnectError, DeviceLost) as exc:
+        except (CarConnectError, DeviceLost, ExecutionError) as exc:
             if isinstance(exc, DeviceLost):
                 problem, advice = f"магнитола не ответила вовремя: {exc}", ADVICE_SLOW
+            elif isinstance(exc, ExecutionError):
+                problem, advice = str(exc), ADVICE_UNDO
             else:
                 problem, advice = str(exc), adb_advice(str(exc))
             if not again(args, problem, advice):
                 raise
-            # Пока оператор ставил драйвер или менял кабель, ГУ могло закрыть служебный
-            # режим USB: без новой процедуры повтор ждал бы adb впустую.
-            if not args.adb_address and not ADB_VISIBLE(args, hooks.bound_serial, hooks.vin):
-                failed = hooks.reenable_usb(hooks.bound_serial)
-                if failed is not None:
-                    base._print(f"USB-отладка через ELS27 не включена снова: {failed}")
+            _usb_back(args, hooks)
             continue
         report = hooks.report
         if code != 2 or report is None or report.retry is None:
@@ -747,6 +827,21 @@ def _visit_until_done(args: argparse.Namespace, vehicle: Vehicle, hooks: Autopil
         except ObdError as exc:
             base._print(f"ATRV не прочитан повторно ({exc}): напряжение прежнее.")
         base._print(hooks.session.voltage.text())
+        _usb_back(args, hooks)
+
+
+def _usb_back(args: argparse.Namespace, hooks: AutopilotHooks) -> None:
+    """Пока оператор менял кабель или ставил драйвер, ГУ могло закрыть служебный режим USB:
+    без новой процедуры повтор ждал бы adb впустую."""
+    serial = hooks.bound_serial or hooks.seen_serial
+    try:
+        if args.adb_address or ADB_VISIBLE(args, serial, hooks.vin):
+            return
+        failed = hooks.reenable_usb(serial)
+    except CarConnectError as lost:
+        failed = str(lost)
+    if failed is not None:
+        base._print(f"USB-отладка через ELS27 не включена снова: {failed}")
 
 
 def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:

@@ -8,8 +8,10 @@
 5. Лаунчер водителя работает 15 с без перезапуска, слот A/B тот же, что до записи.
 
 Проверки повторяются до INVARIANTS_TIMEOUT_S: службы Android после загрузки
-поднимаются не сразу. Сбой 1, 2, 3 или 5 откатывает весь визит, сбой только 4
-откатывает прогоны, к которым относятся расхождения (слой автономности изолирован).
+поднимаются не сразу. Не сохранившийся шаг откатывает только свой прогон: из-за одного
+приложения или сброшенного языка остальное не теряется. Весь визит откатывается, когда
+беда у самой системы: на экране не водитель, лаунчер не держится, сменился слот A/B.
+Наложения, которые программа не трогала (дневная и ночная тема), только отмечаются.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ from bz3x_studio.orchestrator.actions import (
     parse_overlay_list,
     run_checked,
 )
+from bz3x_studio.orchestrator.plan import load_run
 from bz3x_studio.twin.parity import parse_user_list
 
 INVARIANTS_TIMEOUT_S = 120.0
@@ -66,7 +69,6 @@ TITLES = {
     AUTONOMY: "автономность и разрешения",
     LAUNCHER: "лаунчер стабилен 15 с, слот A/B тот же",
 }
-CRITICAL = (LOCALE, USERS, OVERLAYS, LAUNCHER)
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +98,13 @@ class InvariantResult:
     key: str
     problems: tuple[str, ...] = ()
     mismatches: tuple[Mismatch, ...] = ()
+    # Перемены не от программы: в отчёт, приёмку не проваливают.
+    notes: tuple[str, ...] = ()
+
+    @property
+    def isolated(self) -> bool:
+        """Не на месте только шаги программы: откатываются их прогоны, а не весь визит."""
+        return self.key == LOCALE or len(self.problems) == len(self.mismatches)
 
     @property
     def ok(self) -> bool:
@@ -127,6 +136,9 @@ def _driver_flags(shell: DeviceShell, user_id: int) -> int | None:
 
 def take_baseline(shell: DeviceShell, driver_user_id: int, launcher: str | None) -> Baseline:
     user = str(driver_user_id)
+    if launcher is not None and not parse_pids(_read(shell, "pidof", launcher) or ""):
+        # Процесс лаунчера называется иначе, чем пакет, или его нет: сравнивать не с чем.
+        launcher = None
     return Baseline(
         driver_user_id=driver_user_id,
         driver_flags=_driver_flags(shell, driver_user_id),
@@ -175,10 +187,6 @@ def _users(shell: DeviceShell, baseline: Baseline) -> tuple[str, ...]:
         if volatile:
             problems.append(
                 f"у профиля водителя флаги {', '.join(volatile)}: настройки не сохраняются"
-            )
-        if baseline.driver_flags is not None and flags != baseline.driver_flags:
-            problems.append(
-                f"флаги профиля водителя изменились: {baseline.driver_flags:#x} -> {flags:#x}"
             )
     return tuple(problems)
 
@@ -238,8 +246,9 @@ def check_once(
         InvariantResult(USERS, _users(shell, baseline) + texts(USERS), tuple(by_key[USERS])),
         InvariantResult(
             OVERLAYS,
-            _overlays(shell, baseline, overlay_changes) + texts(OVERLAYS),
+            texts(OVERLAYS),
             tuple(by_key[OVERLAYS]),
+            _overlays(shell, baseline, overlay_changes),
         ),
         InvariantResult(AUTONOMY, texts(AUTONOMY), tuple(by_key[AUTONOMY])),
         InvariantResult(LAUNCHER, _launcher(shell, baseline, sleep)),
@@ -279,11 +288,19 @@ def check_invariants(
 
 
 def failed_runs(results: Sequence[InvariantResult], all_runs: Sequence[Path]) -> list[Path]:
-    """Прогоны к откату: весь визит при сбое 1, 2, 3, 5; при сбое только 4: его прогоны."""
+    """Прогоны к откату: весь визит при беде самой системы, иначе только прогоны расхождений."""
     failed = [result for result in results if not result.ok]
     if not failed:
         return []
-    if any(result.key in CRITICAL for result in failed):
+    if any(not result.isolated for result in failed):
         return list(all_runs)
     owners = {item.directory for result in failed for item in result.mismatches}
+    if any(result.key == LOCALE for result in failed):
+        # Язык записан, но магнитола показывает другой: шаг журнала на месте, прогон всё равно его.
+        owners |= {path for path in all_runs if _writes_locale(path)}
     return [directory for directory in all_runs if directory in owners]
+
+
+def _writes_locale(directory: Path) -> bool:
+    manifest, info = load_run(directory)
+    return any(category(info.module, step.action) == LOCALE for step in manifest.steps)

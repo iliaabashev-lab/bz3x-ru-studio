@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import zipfile
 from collections.abc import Callable
 from datetime import datetime
 from enum import StrEnum
@@ -46,6 +47,8 @@ TARGET_SDK = 30
 
 ASSISTANT_PACKAGE = "ru.bz3x.assistant"
 ASSISTANT_MAIN = ".MainActivity"
+# Внутри APK Тоя: перевод экранов магнитолы и предупреждения приборки.
+DICTIONARIES = ("assets/zh-ru.tsv", "assets/meter-ru.tsv")
 ASSISTANT_LISTENER = ".cluster.NavListener"
 ASSISTANT_CLUSTER = ".cluster.ClusterActivity"
 
@@ -215,6 +218,22 @@ def verify_app_files(repo: Path, app: CatalogApp) -> list[str]:
         if (sha, size) != (item.sha256, item.size_bytes):
             problems.append(f"файл {item.path} изменён или повреждён")
     return problems
+
+
+def dictionary_sizes(repo: Path, app: CatalogApp) -> dict[str, int]:
+    """Строк в словарях перевода внутри APK Тоя; словаря нет или он пуст: 0.
+
+    Перевод экрана появился в Тое 1.0.11: с прежней версией визит пройдёт, а экран
+    останется китайским.
+    """
+    sizes = dict.fromkeys(DICTIONARIES, 0)
+    try:
+        with zipfile.ZipFile(repo / app.files[0].path) as archive:
+            for name in set(DICTIONARIES) & set(archive.namelist()):
+                sizes[name] = len(archive.read(name).splitlines())
+    except (OSError, zipfile.BadZipFile):
+        pass  # целость файла сверяет verify_app_files
+    return sizes
 
 
 def file_index(repo: Path, apps: tuple[CatalogApp, ...]) -> dict[str, Path]:

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import time
 from dataclasses import dataclass
@@ -21,6 +22,13 @@ LATENCY_NORMAL_MS = (1, 2)
 LATENCY_WARN_ABOVE_MS = 4
 # Запись в адаптер: сколько ждать, пока байты уйдут из буфера порта.
 WRITE_TIMEOUT_S = 2.0
+# Чем порт отвечает на выдернутый кабель: SerialException — это OSError, но в Linux и macOS
+# pyserial 3.5 пропускает наружу и голый OSError (in_waiting), и termios.error (скорость, буфер).
+_PORT_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError)
+if sys.platform != "win32":
+    import termios
+
+    _PORT_ERRORS = (*_PORT_ERRORS, termios.error)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +75,7 @@ class SerialTransport:
             self._port = serial.Serial(
                 device, baudrate=baud, timeout=0.1, write_timeout=WRITE_TIMEOUT_S
             )
-        except serial.SerialException as exc:
+        except _PORT_ERRORS as exc:
             raise ObdError(f"порт {device} не открылся: {exc}") from exc
         self._device = device
 
@@ -78,13 +86,13 @@ class SerialTransport:
     def set_baudrate(self, baud: int) -> None:
         try:
             self._port.baudrate = baud
-        except (serial.SerialException, ValueError) as exc:
+        except _PORT_ERRORS as exc:
             raise ObdError(f"{self._device}: скорость {baud} не поставлена: {exc}") from exc
 
     def write(self, data: bytes) -> None:
         try:
             self._port.write(data)
-        except serial.SerialException as exc:
+        except _PORT_ERRORS as exc:
             raise ObdError(f"{self._device}: запись не прошла: {exc}") from exc
         self._drain()
 
@@ -98,7 +106,7 @@ class SerialTransport:
         while True:
             try:
                 waiting = int(self._port.out_waiting)
-            except (OSError, serial.SerialException, ValueError):
+            except _PORT_ERRORS:
                 return  # драйвер не сообщает очередь: запись уже прошла с write_timeout
             if waiting <= 0:
                 return
@@ -117,17 +125,19 @@ class SerialTransport:
                 return b""
             waiting = min(int(self._port.in_waiting), max(size - 1, 0))
             return first + (bytes(self._port.read(waiting)) if waiting else b"")
-        except serial.SerialException as exc:
+        except _PORT_ERRORS as exc:
             raise ObdError(f"{self._device}: чтение не прошло (кабель выдернут?): {exc}") from exc
 
     def reset_input(self) -> None:
         try:
             self._port.reset_input_buffer()
-        except serial.SerialException as exc:
+        except _PORT_ERRORS as exc:
             raise ObdError(f"{self._device}: буфер не очищен: {exc}") from exc
 
     def close(self) -> None:
-        self._port.close()
+        # Кабель могли уже выдернуть: сбой закрытия не заслоняет причину, по которой закрываем.
+        with contextlib.suppress(*_PORT_ERRORS):
+            self._port.close()
 
 
 def ftdi_latency_ms(device: str) -> int | None:

@@ -149,7 +149,8 @@ class Mouth(private val ctx: Context) {
         }
     }
 
-    /** Остановить звук и освободить синтез: зовёт служба в onDestroy. */
+    /** Остановить звук и освободить синтез: зовёт служба в onDestroy и загрузка, если службу уже остановили. */
+    @Synchronized
     fun close() {
         stop()
         maker.shutdownNow()

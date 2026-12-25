@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -31,8 +32,14 @@ from bz3x_studio.bundle import (
     verify_code,
     verify_runtime,
 )
-from bz3x_studio.car.attest import OperatorAnswers, ask_answers, load_answers
-from bz3x_studio.car.connect import CAR_ADB_PORT, CarConnectError, CarLink
+from bz3x_studio.car.attest import OperatorAnswers, ask_answers, load_answers, yes_no
+from bz3x_studio.car.connect import (
+    CAR_ADB_PORT,
+    CarConnectError,
+    CarLink,
+    foreign_adb,
+    only_one_window,
+)
 from bz3x_studio.car.device import AdbCar, DebugLog
 from bz3x_studio.car.driver_profile import (
     DriverProfileError,
@@ -74,6 +81,7 @@ from bz3x_studio.identity import (
 from bz3x_studio.introspector.profile_builder import ProfileBuildError, build_profile
 from bz3x_studio.localization.center import MODULE as CENTER_MODULE
 from bz3x_studio.localization.center import CenterPlan, plan_center, read_center_state
+from bz3x_studio.obd.power import keep_awake
 from bz3x_studio.obd.transport import ObdError
 from bz3x_studio.offline_repo import (
     AssetKind,
@@ -109,6 +117,7 @@ from bz3x_studio.orchestrator.session import LEASE_FILE, write_session
 from bz3x_studio.orchestrator.visit import heartbeat_from
 from bz3x_studio.orchestrator.watchdog import Watchdog, launcher_package
 from bz3x_studio.paths import DataLayout, UnsafePathError
+from bz3x_studio.redact import redact
 from bz3x_studio.registry import (
     RegistryError,
     Vehicle,
@@ -137,7 +146,7 @@ from bz3x_studio.twin.runner import (
     provision,
 )
 from bz3x_studio.twin.sdk import SdkInstallError, install_package
-from bz3x_studio.winconsole import disable_quick_edit
+from bz3x_studio.winconsole import disable_quick_edit, flush_input
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 ENV_TWIN_HOME = "BZ3X_TWIN_HOME"
@@ -525,7 +534,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         if any(step.level == "ОШИБКА" for step in steps):
             say("Подготовка НЕ закончена: исправьте пункт «ОШИБКА» и нажмите кнопку 1 ещё раз.")
             return 1
-        say("ГОТОВО. Ноутбук подготовлен. У машины нажмите кнопку 2.")
+        say("ГОТОВО. Ноутбук подготовлен.")
         from bz3x_studio.car.windows_drivers import pending
 
         missing = pending(Path(args.bundle).resolve())
@@ -535,6 +544,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 f"Ещё дома: ДРАЙВЕРЫ.cmd ставит в Windows драйверы ({names}). Провода и "
                 "интернет не нужны, Windows спросит «Да»."
             )
+        say(
+            "Перед выездом нажмите САМОПРОВЕРКА. У машины АВТОПИЛОТ-ELS27: "
+            "порядок в ИНСТРУКЦИЯ-НА-ВИЗИТ.txt."
+        )
         return 0
 
 
@@ -556,7 +569,7 @@ def _pick_vehicle(registry: VehicleRegistry, vin: str | None) -> Vehicle:
         raise CliError("В реестре несколько машин: укажите --vin.")
     for number, vehicle in enumerate(vehicles, start=1):
         _print(f"  {number}. {vehicle.model_name} {vehicle.model_year or ''}  VIN {vehicle.vin}")
-    answer = input("Номер машины: ").strip()
+    answer = ask("Номер машины: ").strip()
     if not answer.isdigit() or not 1 <= int(answer) <= len(vehicles):
         raise CliError(f"Нужен номер от 1 до {len(vehicles)}.")
     return vehicles[int(answer) - 1]
@@ -603,6 +616,20 @@ def _open_file(path: Path) -> None:
         return
 
 
+def ask(prompt: str) -> str:
+    """Вопрос оператору. Нажатое раньше не считается; закрытый ввод: пустой ответ."""
+    flush_input()
+    try:
+        return input(prompt)
+    except EOFError:
+        return ""
+
+
+def _why_not_visible(driver_dir: Path) -> str | None:
+    """Почему Windows не отдаёт машину: драйвер отладки или adb другой программы."""
+    return windows_driver_check(driver_dir) or foreign_adb()
+
+
 def _bundle_adb() -> Path:
     """adb только из папки переноса: runtime/<платформа>/sdk/platform-tools."""
     bundle = find_bundle()
@@ -616,7 +643,7 @@ def _bundle_adb() -> Path:
 def _ask_address(args: argparse.Namespace) -> None:
     if not getattr(args, "ask_address", False) or args.address or not sys.stdin.isatty():
         return
-    answer = input(
+    answer = ask(
         "Машина подключена кабелем USB: нажмите Enter. По Wi-Fi: введите её IP-адрес: "
     ).strip()
     if answer:
@@ -631,21 +658,22 @@ def _car_session(args: argparse.Namespace, log: DebugLog | None) -> Iterator[tup
     diagnose = None
     if sys.platform == "win32" and not args.address:
         driver_dir = find_bundle().runtime / "usb_driver"
-        diagnose = functools.partial(windows_driver_check, driver_dir)
-    link = CarLink(adb, port=args.adb_port, notify=_print, diagnose=diagnose)
-    link.start()
-    try:
-        serial = args.serial
-        if args.address:
-            serial = link.connect(args.address)
-        _print("Ищу машину ...")
-        serial = link.wait_for_car(
-            serial=serial, allow_emulator=args.allow_emulator, timeout_s=args.wait
-        )
-        runner = AdbRunner(adb, server_port=args.adb_port, serial=serial, harness=False)
-        yield AdbCar(runner, log=log), serial
-    finally:
-        link.stop()
+        diagnose = functools.partial(_why_not_visible, driver_dir)
+    with only_one_window(_layout().root / "car.lock"), keep_awake():
+        link = CarLink(adb, port=args.adb_port, notify=_print, diagnose=diagnose)
+        link.start()
+        try:
+            serial = args.serial
+            if args.address:
+                serial = link.connect(args.address)
+            _print("Ищу машину ...")
+            serial = link.wait_for_car(
+                serial=serial, allow_emulator=args.allow_emulator, timeout_s=args.wait
+            )
+            runner = AdbRunner(adb, server_port=args.adb_port, serial=serial, harness=False)
+            yield AdbCar(runner, log=log), serial
+        finally:
+            link.stop()
 
 
 @contextlib.contextmanager
@@ -666,7 +694,7 @@ def _operator_answers(args: argparse.Namespace) -> OperatorAnswers | None:
     if args.no_questions or not sys.stdin.isatty():
         return None
     measured = getattr(args, "atrv_voltage", None) is not None
-    return ask_answers(input, _print, args.operator, ask_voltage=not measured)
+    return ask_answers(ask, _print, args.operator, ask_voltage=not measured)
 
 
 def _vhal_vin(probes: dict[str, Probe]) -> str | None:
@@ -898,7 +926,12 @@ def _confirm(question: str, *, assume_yes: bool) -> bool:
         return True
     if not sys.stdin.isatty():
         raise CliError("Нужно подтверждение оператора: запустите в окне терминала или с --yes.")
-    return input(f"{question} [да/нет]: ").strip().lower() in {"да", "д", "yes", "y"}
+    for _ in range(5):
+        answer = yes_no(ask(f"{question} [да/нет]: "))
+        if answer is not None:
+            return answer
+        _print("Напишите «да» или «нет» и нажмите Enter.")
+    return False
 
 
 def _require_same_car(
@@ -1207,7 +1240,7 @@ def cmd_firmware(args: argparse.Namespace) -> int:
                 if sys.platform == "win32"
                 else ("Путь к флешке (например /Volumes/USB): ")
             )
-            drive = input(hint).strip()
+            drive = ask(hint).strip()
         if not drive:
             raise CliError("Не указана флешка: --drive E:")
         system = os.environ.get("SYSTEMDRIVE", "C:") + "\\" if sys.platform == "win32" else "/"
@@ -1254,12 +1287,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("paths", help="показать папки данных").set_defaults(handler=cmd_paths)
     # Кнопка 3 и каталог приложений живут в cli_visit: он сам импортирует этот модуль.
-    from bz3x_studio import cli_autopilot, cli_drivers, cli_obd, cli_visit
+    from bz3x_studio import cli_autopilot, cli_drivers, cli_obd, cli_selfcheck, cli_visit
 
     cli_visit.add_parsers(sub)
     cli_obd.add_parsers(sub)
     cli_autopilot.add_parsers(sub)
     cli_drivers.add_parsers(sub)
+    cli_selfcheck.add_parsers(sub)
 
     vin = sub.add_parser("vin", help="проверить VIN и показать ключ автомобиля")
     vin.add_argument("vin")
@@ -1469,5 +1503,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         sqlite3.Error,
     ) as exc:
         _print(f"Ошибка: {exc}")
+        return 2
+    except Exception as exc:
+        # Непредвиденный сбой: оператору слова, а не стек Python; стек уходит в файл.
+        _print(f"Сбой программы: {type(exc).__name__}: {exc}")
+        _print(
+            "Записанное в машину не теряется: нажмите ту же кнопку ещё раз, визит продолжится по "
+            "журналу. Вернуть всё как было: кнопка ОТКАТ."
+        )
+        with contextlib.suppress(OSError, UnsafePathError):
+            stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%SZ")
+            path = _layout().logs / f"crash-{stamp}.txt"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(redact("".join(traceback.format_exception(exc))), encoding="utf-8")
+            _print(f"Подробности для разработчика: {path}")
         return 2
     return result

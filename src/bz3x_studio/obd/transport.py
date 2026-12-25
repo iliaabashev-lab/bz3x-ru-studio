@@ -9,7 +9,11 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
+
+from bz3x_studio.contracts.common import utc_now
 
 PROMPT = b">"
 DEFAULT_TIMEOUT_S = 2.0
@@ -22,11 +26,27 @@ class ObdError(RuntimeError):
 
 
 class ObdTimeout(ObdError):
-    """Адаптер не ответил приглашением «>» за отведённое время."""
+    """Адаптер не ответил приглашением «>» за отведённое время; partial: что успело прийти."""
+
+    partial: str = ""
 
 
 class NvmWriteRefused(ObdError):
     """Команда записала бы настройки в память адаптера."""
+
+
+@dataclass(frozen=True, slots=True)
+class WireRecord:
+    """Одна команда адаптеру (TX) и ответ (RX). at: время отправки (UTC), ms: сколько ждали.
+
+    Пустой tx: строки, которые адаптер печатает сам (мониторинг шины и его остановка).
+    """
+
+    at: str
+    tx: str
+    rx: str
+    ms: int
+    error: str | None = None
 
 
 class Transport(Protocol):
@@ -54,11 +74,27 @@ class ElmLink:
         transport: Transport,
         *,
         monotonic: Callable[[], float] = time.monotonic,
-        on_exchange: Callable[[str, str], None] | None = None,
+        on_exchange: Callable[[WireRecord], None] | None = None,
+        clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self.transport = transport
         self._monotonic = monotonic
         self._on_exchange = on_exchange
+        self._clock = clock
+        # Прошлая команда не уложилась в срок: её ответ может прийти позже.
+        self._late = False
+
+    def _record(
+        self, sent: tuple[str, float], tx: str, rx: str, error: ObdError | None = None
+    ) -> None:
+        if self._on_exchange is None:
+            return
+        at, begin = sent
+        ms = int((self._monotonic() - begin) * 1000)
+        self._on_exchange(WireRecord(at, tx, rx, ms, str(error) if error else None))
+
+    def _now(self) -> tuple[str, float]:
+        return self._clock().isoformat(timespec="milliseconds"), self._monotonic()
 
     def _read_until_prompt(self, timeout_s: float, shown: str) -> str:
         deadline = self._monotonic() + timeout_s
@@ -66,7 +102,9 @@ class ElmLink:
         while PROMPT not in buffer:
             left = deadline - self._monotonic()
             if left <= 0:
-                raise ObdTimeout(f"{shown}: адаптер не ответил за {timeout_s:.1f} с")
+                error = ObdTimeout(f"{shown}: адаптер не ответил за {timeout_s:.1f} с")
+                error.partial = buffer.decode("ascii", errors="replace")
+                raise error
             buffer += self.transport.read(256, min(left, 0.2))
         text = buffer[: buffer.index(PROMPT)].decode("ascii", errors="replace")
         return text
@@ -75,32 +113,59 @@ class ElmLink:
         """Ответ адаптера без эха и приглашения; строки через \\n."""
         if _NVM_WRITES.match(command.replace(" ", "")):
             raise NvmWriteRefused(f"{command}: запись в память адаптера запрещена программой")
-        self.transport.write(command.encode("ascii") + b"\r")
-        raw = self._read_until_prompt(timeout_s, command)
+        sent = self._now()
+        try:
+            if self._late:
+                # Поздний ответ на прошлую команду нельзя принять за ответ на эту.
+                self.transport.reset_input()
+                self._late = False
+            self.transport.write(command.encode("ascii") + b"\r")
+            raw = self._read_until_prompt(timeout_s, command)
+        except ObdError as exc:
+            self._late = True
+            self._record(sent, command, getattr(exc, "partial", ""), exc)
+            raise
         lines = [line.strip() for line in re.split(r"[\r\n]+", raw)]
         compact = command.replace(" ", "").upper()
         lines = [line for line in lines if line and line.replace(" ", "").upper() != compact]
         answer = "\n".join(lines)
-        if self._on_exchange is not None:
-            self._on_exchange(command, answer)
+        self._record(sent, command, answer)
         return answer
 
     def start_raw(self, command: str) -> None:
         """Команда без ожидания «>»: мониторинг шины (ATMA, STM) печатает строки до остановки."""
-        self.transport.write(command.encode("ascii") + b"\r")
-        if self._on_exchange is not None:
-            self._on_exchange(command, "(мониторинг)")
+        sent = self._now()
+        try:
+            self.transport.write(command.encode("ascii") + b"\r")
+        except ObdError as exc:
+            self._record(sent, command, "", exc)
+            raise
+        self._record(sent, command, "(мониторинг)")
 
     def read_lines(self, timeout_s: float) -> list[str]:
         """Строки, пришедшие за timeout_s, без ожидания приглашения."""
-        data = self.transport.read(4096, timeout_s)
+        sent = self._now()
+        try:
+            data = self.transport.read(4096, timeout_s)
+        except ObdError as exc:
+            self._record(sent, "", "", exc)
+            raise
         text = data.decode("ascii", errors="replace")
-        return [line.strip() for line in re.split(r"[\r\n>]+", text) if line.strip()]
+        lines = [line.strip() for line in re.split(r"[\r\n>]+", text) if line.strip()]
+        if lines:
+            self._record(sent, "", "\n".join(lines))
+        return lines
 
     def stop_raw(self, timeout_s: float = DEFAULT_TIMEOUT_S) -> str:
         """Любой символ останавливает мониторинг; адаптер печатает STOPPED и «>»."""
-        self.transport.write(b"\r")
+        sent = self._now()
         try:
-            return self._read_until_prompt(timeout_s, "остановка мониторинга")
-        finally:
-            self.transport.reset_input()
+            self.transport.write(b"\r")
+            text = self._read_until_prompt(timeout_s, "остановка мониторинга")
+        except ObdError as exc:
+            self._late = True
+            self._record(sent, "", getattr(exc, "partial", ""), exc)
+            raise
+        self._record(sent, "", text.strip())
+        self.transport.reset_input()
+        return text

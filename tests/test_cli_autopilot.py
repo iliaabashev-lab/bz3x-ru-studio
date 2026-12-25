@@ -70,6 +70,29 @@ def test_autopilot_full_visit(
     assert "/data/local/tmp/bz3x/cable-test.bin" not in car.files, "уборка теста кабеля"
 
 
+def test_obd_journal_stays_on_disk_even_without_adapter(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attach(monkeypatch, FakeCar.android14(vin=VIN_A))
+    fake = FakeELS27(HeadUnit(vin=VIN_A))
+    plug(monkeypatch, fake)
+    assert main(["obd", "check"]) == 0
+    logs = sorted(bundle.rglob("obd-*.jsonl"))
+    assert len(logs) == 1
+    text = logs[0].read_text(encoding="utf-8")
+    rows = [json.loads(line) for line in text.splitlines()]
+    assert {"at", "kind", "port", "tx", "rx", "ms"} <= set(rows[0])
+    assert VIN_A not in text
+    assert VIN_A.encode().hex().upper() not in text
+    assert fake.closed
+    logs[0].rename(logs[0].with_suffix(".old"))  # файл закрыт: Windows даёт его переименовать
+    monkeypatch.setattr(cli_obd, "PORTS", lambda: ["COM7"])
+    fake.real_baud = 1
+    assert main(["obd", "check"]) == 2
+    rows = [json.loads(line) for line in next(bundle.rglob("obd-*.jsonl")).open(encoding="utf-8")]
+    assert len([row for row in rows if row["tx"] == "ATI" and "error" in row]) == 5
+
+
 def test_autopilot_refused_usb_wifi_path_only(
     bundle: Path,
     tmp_path: Path,

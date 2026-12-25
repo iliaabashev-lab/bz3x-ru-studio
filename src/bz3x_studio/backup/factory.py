@@ -17,12 +17,12 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from bz3x_studio.contracts.common import sha256_hex, utc_now
 from bz3x_studio.contracts.vehicle_profile import VehicleProfile
@@ -39,6 +39,10 @@ PARTIAL_SUFFIX = ".partial"
 
 class BackupError(RuntimeError):
     """Снимок не снят: причина для оператора."""
+
+
+class BackupLinkLost(BackupError, DeviceLost):
+    """Связь пропала посреди снимка: снятое цело, повтор продолжит с того же места."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +113,15 @@ def _write_atomic(path: Path, data: bytes) -> None:
     temporary.replace(path)
 
 
+def _set_aside(path: Path, word: str) -> Path:
+    """Папка снимка, которой нельзя пользоваться, остаётся рядом под другим именем."""
+    number = 1
+    while (target := path.with_name(f"{path.name}.{word}-{number}")).exists():
+        number += 1
+    path.replace(target)
+    return target
+
+
 def _done_items(partial: Path) -> dict[str, dict[str, object]]:
     """Уже снятые файлы частичного снимка, у которых совпал SHA-256."""
     progress = partial / PROGRESS_FILE
@@ -124,6 +137,13 @@ def _done_items(partial: Path) -> dict[str, dict[str, object]]:
         if path.is_file() and sha256_hex(path.read_bytes()) == record.get("sha256"):
             done[str(record["name"])] = record
     return done
+
+
+def _partial_header(meta: Path) -> object:
+    try:
+        return json.loads(meta.read_text(encoding="utf-8")).get("header")
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def take_snapshot(
@@ -143,16 +163,15 @@ def take_snapshot(
     if destination.exists():
         raise BackupError(f"Папка снимка {destination} уже есть: снимок не перезаписывается.")
     partial = destination.with_name(destination.name + PARTIAL_SUFFIX)
-    (partial / ITEMS_DIR).mkdir(parents=True, exist_ok=True)
     meta = partial / "meta.json"
-    if meta.is_file():
-        previous = json.loads(meta.read_text(encoding="utf-8"))
-        if previous.get("header") != header:
-            raise BackupError(
-                f"Частичный снимок {partial.name} снят с другой машины или сборки: "
-                "удалите папку вручную после проверки."
-            )
-    else:
+    if partial.exists() and _partial_header(meta) != header:
+        # Другая машина, сборка или профиль водителя: части разных снимков не смешиваются.
+        kept = _set_aside(partial, "other")
+        notify(
+            f"Начатый раньше снимок не от этой машины, сборки или профиля: отложен в {kept.name}."
+        )
+    (partial / ITEMS_DIR).mkdir(parents=True, exist_ok=True)
+    if not meta.is_file():
         _write_atomic(meta, json.dumps({"header": header}, ensure_ascii=False).encode("utf-8"))
     done = _done_items(partial)
     if done:
@@ -166,19 +185,24 @@ def take_snapshot(
             try:
                 result = shell(item.argv)
             except subprocess.TimeoutExpired as exc:
-                raise BackupError(
+                raise BackupLinkLost(
                     f"Машина не ответила за {exc.timeout:.0f} с на «{' '.join(item.argv)}». "
                     "Снимок продолжится с этого места при повторном запуске."
                 ) from exc
             output = (result.stderr + "\n" + result.stdout).strip()
             if result.returncode != 0 and isinstance(classify(output), DeviceLost):
-                raise BackupError(
+                raise BackupLinkLost(
                     f"Связь с машиной пропала: {output}. Снимок продолжится при повторном запуске."
                 )
             if result.returncode != 0 and item.required:
                 raise BackupError(
                     f"Обязательная часть снимка не прочитана: {' '.join(item.argv)}: "
                     f"код {result.returncode}: {output or 'нет вывода'}"
+                )
+            if item.required and not result.stdout.strip():
+                raise BackupError(
+                    f"Обязательная часть снимка пустая: {' '.join(item.argv)}. В машине ничего не "
+                    "менялось."
                 )
             data = result.stdout.encode("utf-8")
             _write_atomic(partial / ITEMS_DIR / f"{item.name}.txt", data)
@@ -211,9 +235,36 @@ def take_snapshot(
     (partial / PROGRESS_FILE).unlink()
     meta.unlink()
     partial.replace(destination)
-    failed = tuple(str(record["name"]) for record in records if record["returncode"] != 0)
-    size = sum(int(str(record["bytes"])) for record in records) + len(index_bytes)
-    return SnapshotResult(destination, sha256_hex(index_bytes), size, failed)
+    digest = sha256_hex(index_bytes)
+    # Снимок перечитывается с диска: без подтверждения запись в машину не начинается.
+    problems = verify_snapshot(destination, digest)
+    if problems:
+        kept = _set_aside(destination, "broken")
+        raise BackupError(
+            f"Снимок не подтвердился при чтении с диска ({'; '.join(problems)}), отложен в "
+            f"{kept.name}. Проверьте диск ноутбука. В машине ничего не менялось."
+        )
+    return _result(destination, index, digest, len(index_bytes))
+
+
+def _result(path: Path, index: dict[str, Any], digest: str, index_bytes: int) -> SnapshotResult:
+    records = index["items"]
+    failed = tuple(str(item["name"]) for item in records if item["returncode"] != 0)
+    size = sum(int(str(item["bytes"])) for item in records) + index_bytes
+    return SnapshotResult(path, digest, size, failed)
+
+
+def _adopt(path: Path, header: dict[str, object]) -> SnapshotResult | None:
+    """Целый снимок этой же машины без записи в реестре (сбой ноутбука сразу после снимка)."""
+    try:
+        data = (path / INDEX_FILE).read_bytes()
+        index = json.loads(data.decode("utf-8"))
+        digest = sha256_hex(data)
+        if index["header"] != header or verify_snapshot(path, digest):
+            return None
+        return _result(path, index, digest, len(data))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def verify_snapshot(path: Path, index_sha256: str) -> list[str]:
@@ -293,15 +344,22 @@ def ensure_snapshot(
     items = snapshot_items(
         [user.user_id for user in profile.users.users], profile.users.driver_user_id, packages
     )
-    result = take_snapshot(
-        shell,
-        destination,
-        kind=kind,
-        header=snapshot_header(profile),
-        items=items,
-        notify=notify,
-        clock=clock,
-    )
+    header = snapshot_header(profile)
+    result = _adopt(destination, header) if destination.exists() else None
+    if result is not None:
+        notify("Снимок этой машины уже лежит на диске и цел: вношу его в реестр.")
+    else:
+        if destination.exists():
+            _set_aside(destination, "unregistered")
+        result = take_snapshot(
+            shell,
+            destination,
+            kind=kind,
+            header=header,
+            items=items,
+            notify=notify,
+            clock=clock,
+        )
     relpath = destination.relative_to(data_root).as_posix()
     try:
         backup = registry.register_backup(
@@ -316,6 +374,6 @@ def ensure_snapshot(
         # Без записи в реестре снимок не учитывается: папка уходит в *.unregistered
         # (для разбора), и повторный запуск снимает архив заново.
         if destination.exists():
-            shutil.move(str(destination), str(destination.with_name(name + ".unregistered")))
+            _set_aside(destination, "unregistered")
         raise
     return BackupOutcome(backup, True, result.failed_optional)

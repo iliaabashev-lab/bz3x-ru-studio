@@ -77,7 +77,7 @@ if (Test-Path -LiteralPath $checklist) {
 }
 $launchers = Join-Path $project "scripts\launchers"
 # Кнопки 0–4 и автопилот: каждая для Windows (.cmd) и для macOS/Linux (.command).
-$buttons = "0-ФЛЕШКА", "1-ПОДГОТОВКА", "2-МАШИНА", "3-ЗАПИСЬ", "4-АССИСТЕНТ", "АВТОПИЛОТ-ELS27", "ОТКАТ", "ДРАЙВЕРЫ"
+$buttons = "0-ФЛЕШКА", "1-ПОДГОТОВКА", "2-МАШИНА", "3-ЗАПИСЬ", "4-АССИСТЕНТ", "АВТОПИЛОТ-ELS27", "ОТКАТ", "ДРАЙВЕРЫ", "САМОПРОВЕРКА"
 $missing = foreach ($name in $buttons) {
     foreach ($ext in ".cmd", ".command") {
         if (-not (Test-Path -LiteralPath (Join-Path $launchers "$name$ext"))) { "$name$ext" }
@@ -94,4 +94,4 @@ foreach ($file in Get-ChildItem -LiteralPath $launchers -File) {
 Write-Host ""
 Write-Host "Готово: $Destination. Скопируйте папку целиком."
 Write-Host "На ноутбуке: 1-ПОДГОТОВКА.cmd; у машины 2-МАШИНА.cmd (только чтение), затем 3-ЗАПИСЬ.cmd."
-Write-Host "Дома на ноутбуке один раз ДРАЙВЕРЫ.cmd (без кабелей и интернета). С кабелем ELS27 весь визит делает АВТОПИЛОТ-ELS27.cmd, вернуть машину как было: ОТКАТ.cmd; 0-ФЛЕШКА.cmd пишет флешку прошивки, 4-АССИСТЕНТ.cmd читает ассистента машины."
+Write-Host "Дома на ноутбуке один раз ДРАЙВЕРЫ.cmd, перед каждым выездом САМОПРОВЕРКА.cmd (без кабелей и интернета). С кабелем ELS27 весь визит делает АВТОПИЛОТ-ELS27.cmd, вернуть машину как было: ОТКАТ.cmd; 0-ФЛЕШКА.cmd пишет флешку прошивки, 4-АССИСТЕНТ.cmd читает ассистента машины."

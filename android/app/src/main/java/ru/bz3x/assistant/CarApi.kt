@@ -27,6 +27,15 @@ class CarApi(private val ctx: Context) {
         }
     }
 
+    fun close() {
+        pm = null
+        try {
+            car?.disconnect()
+        } catch (_: Throwable) {
+        }
+        car = null
+    }
+
     fun can(perm: String) = ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
 
     private fun value(prop: Int, area: Int = 0): Any? = try {

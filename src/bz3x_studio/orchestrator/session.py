@@ -173,26 +173,39 @@ def write_session(
             report.warnings.append(warning)
         yield report
     finally:
+        report.warnings += _clean_up(shell, hold, ledger, notify)
+
+
+def _clean_up(
+    shell: DeviceShell, hold: PowerHold, ledger: Path, notify: Callable[[str], None]
+) -> list[str]:
+    """Каждый шаг уборки сам по себе: сбой одного не отменяет остальные."""
+    steps: tuple[tuple[Callable[[], None], str], ...] = (
+        (lambda: abandon_sessions(shell, ledger, notify), "Сессии установки не закрыты"),
+        (lambda: clean_tmp(shell), f"Временная папка {TMP_DIR} не удалена"),
+        (hold.release, "Удержание экрана не снято"),
+    )
+    problems: list[str] = []
+    for step, title in steps:
         try:
-            abandon_sessions(shell, ledger, notify)
+            step()
         except ActionError as exc:
-            message = f"Сессии установки не закрыты: {exc}. Их закроет следующая сессия записи."
+            message = f"{title}: {exc}. Это доделает следующее нажатие кнопки."
             notify(message)
-            report.warnings.append(message)
-        try:
-            clean_tmp(shell)
-        except ActionError as exc:
-            message = (
-                f"Временная папка {TMP_DIR} не удалена: {exc}. Удалится в начале следующей сессии."
-            )
-            notify(message)
-            report.warnings.append(message)
-        try:
-            hold.release()
-        except ActionError as exc:
-            message = (
-                f"Удержание экрана не снято: {exc}. Исходное значение сохранено в "
-                f"{lease_path.name}, его вернёт следующая сессия."
-            )
-            notify(message)
-            report.warnings.append(message)
+            problems.append(message)
+    return problems
+
+
+def settle_session(
+    shell: DeviceShell, lease_path: Path, notify: Callable[[str], None]
+) -> list[str]:
+    """Уборка за прошлой записью, у которой кабель выпал в самом конце.
+
+    Записывать или откатывать уже нечего, новой сессии не будет, а удержание экрана осталось
+    в машине. Без аренды и незакрытых установок в машину ничего не пишется.
+    """
+    ledger = lease_path.with_name(SESSION_LEDGER)
+    if read_lease(lease_path) is None and not read_sessions(ledger):
+        return []
+    notify("Прошлая запись не успела убрать за собой: возвращаю настройку экрана ...")
+    return _clean_up(shell, PowerHold(shell, lease_path, notify), ledger, notify)

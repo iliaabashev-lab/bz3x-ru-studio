@@ -259,7 +259,8 @@ def test_failed_attestations_block_writes() -> None:
     data = profile_data()
     attestation_result(data, "att-ready", "failed")
     attestation_result(data, "att-face", "failed")
-    assert _blockers(data) == {"not_ready", "owner_data"}
+    assert _blockers(data) == {"not_ready"}
+    assert len(VehicleProfile.model_validate(data).broken_before()) == 1
 
 
 def test_not_applicable_owner_check_does_not_block() -> None:

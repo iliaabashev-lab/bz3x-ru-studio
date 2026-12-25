@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+import subprocess
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,10 @@ def test_validate_address_rejects(raw: str) -> None:
         validate_address(raw)
 
 
+def _probe(stdout: str, code: int = 0, stderr: str = "") -> CommandResult:
+    return CommandResult(("shell",), code, stdout, stderr)
+
+
 class FakeAdb:
     """adb-сервер машины: отвечает по сценарию, считает время по фальшивым часам."""
 
@@ -64,13 +69,23 @@ class FakeAdb:
         self.calls: list[list[str]] = []
         self.now = 0.0
         self.connect_output = "connected to 192.168.1.50:5555"
+        # Ответы на контрольный отклик по порядку; последний повторяется.
+        self.probe: list[CommandResult | type[Exception]] = [_probe("1\n")]
+        self.fail_devices: list[Callable[[], Exception]] = []
 
     def execute(self, argv: Sequence[str], timeout: float) -> CommandResult:
         args = list(argv[3:])
         self.calls.append(args)
+        if args[0] == "-s":
+            answer = self.probe.pop(0) if len(self.probe) > 1 else self.probe[0]
+            if isinstance(answer, type):
+                raise subprocess.TimeoutExpired(list(argv), timeout)
+            return answer
         if args[0] == "start-server":
             return CommandResult(tuple(argv), 0, "", self.start_output)
         if args[0] == "devices":
+            if self.fail_devices:
+                raise self.fail_devices.pop(0)()
             text = (
                 self.devices_outputs.pop(0)
                 if len(self.devices_outputs) > 1
@@ -116,7 +131,61 @@ def test_wait_for_car_walks_through_states() -> None:
     assert _link(fake, messages).wait_for_car(timeout_s=60, poll_s=3) == "CAR1"
     # Каждая подсказка печатается один раз, а не на каждом опросе.
     assert messages == [HINTS["none"], HINTS["unauthorized"]]
-    assert all(call[:2] == ["devices", "-l"] for call in fake.calls)
+    assert all(call[:2] == ["devices", "-l"] for call in fake.calls[:-1])
+    assert fake.calls[-1] == ["-s", "CAR1", "shell", "getprop sys.boot_completed"]
+
+
+def test_device_is_ready_only_after_it_answers() -> None:
+    """«device» без отклика (adbd перезапускается, Android грузится) дальше не передаётся."""
+    fake = FakeAdb([HEADER + "CAR1\tdevice\n"])
+    fake.probe = [
+        _probe("", 1, "adb.exe: device offline"),
+        subprocess.TimeoutExpired,
+        _probe("\n"),
+        _probe("1\n"),
+    ]
+    messages: list[str] = []
+    assert _link(fake, messages).wait_for_car(timeout_s=60, poll_s=3) == "CAR1"
+    assert messages == [HINTS["offline"], HINTS["booting"]]
+    assert fake.now == 9
+
+
+def test_silent_device_never_passes() -> None:
+    fake = FakeAdb([HEADER + "CAR1\tdevice\n"])
+    fake.probe = [_probe("", 1, "error: closed")]
+    with pytest.raises(CarConnectError, match="не отвечает"):
+        _link(fake, []).wait_for_car(timeout_s=9, poll_s=3)
+
+
+def test_hung_adb_server_is_polled_again_then_named() -> None:
+    def hung() -> Exception:
+        return subprocess.TimeoutExpired(["adb", "devices"], 30)
+
+    fake = FakeAdb([HEADER + "CAR1\tdevice\n"])
+    fake.fail_devices = [hung]
+    messages: list[str] = []
+    assert _link(fake, messages).wait_for_car(timeout_s=60, poll_s=3) == "CAR1"
+    assert messages == ["adb devices: нет ответа 30 с"]
+    fake.fail_devices = [hung] * 10
+    with pytest.raises(CarConnectError, match="adb devices: нет ответа"):
+        _link(fake, []).wait_for_car(timeout_s=9, poll_s=3)
+
+
+def test_blocked_or_hung_adb_gives_text_not_traceback() -> None:
+    def blocked(_argv: Sequence[str], _timeout: float) -> CommandResult:
+        raise PermissionError(5, "Отказано в доступе")
+
+    def hung(argv: Sequence[str], timeout: float) -> CommandResult:
+        raise subprocess.TimeoutExpired(list(argv), timeout)
+
+    with pytest.raises(CarConnectError, match="adb не запускается"):
+        CarLink(Path("adb"), executor=blocked).start()
+    link = CarLink(Path("adb"), executor=hung)
+    with pytest.raises(CarConnectError, match="нет ответа 60 с"):
+        link.start()
+    link.started_server = True
+    link.stop()  # сбой остановки из finally не заслоняет главную причину
+    assert not link.started_server
 
 
 def test_emulator_is_not_a_car_unless_allowed() -> None:

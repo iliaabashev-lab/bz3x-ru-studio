@@ -6,15 +6,24 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
+import socket
+import subprocess
+import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from bz3x_studio.twin.runner import Executor, subprocess_executor
+from bz3x_studio.twin.runner import AdbRunner, Executor, remote_command, subprocess_executor
 
 CAR_ADB_PORT = 5039
+COMMON_ADB_PORT = 5037  # сервер adb программ для телефонов и Android Studio
+# Контрольный отклик перед передачей машины дальше: та же команда и срок, что у двойника
+# (AdbRunner.wait_for_boot).
+BOOT_PROBE = ("getprop", "sys.boot_completed")
+BOOT_PROBE_TIMEOUT_S = 15.0
 _HOST_PORT = re.compile(r"^[A-Za-z0-9.\-]{1,253}(:\d{1,5})?$")
 
 # Что сказать оператору, пока машина не готова. Ключ: состояние из `adb devices`.
@@ -34,6 +43,10 @@ HINTS: dict[str, str] = {
         "Машина видна, но не отвечает. Выньте и снова вставьте кабель или выключите "
         "и включите «Отладку по USB»."
     ),
+    "booting": (
+        "Машина на связи, но Android ещё загружается. Подождите: программа продолжит сама, как "
+        "только загрузка закончится."
+    ),
     "no permissions": (
         "Linux не даёт доступа к USB-устройству. Добавьте правило udev для adb "
         "(пакет android-sdk-platform-tools-common) и переподключите кабель."
@@ -43,6 +56,47 @@ HINTS: dict[str, str] = {
 
 class CarConnectError(RuntimeError):
     """Машину не удалось найти или она не разрешила отладку."""
+
+
+OTHER_WINDOW = "Программа уже работает с машиной в другом окне"
+
+
+@contextlib.contextmanager
+def only_one_window(path: Path) -> Iterator[None]:
+    """Две копии программы не пишут в машину сразу. Замок снимает сама ОС, даже при сбое."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        handle.seek(0)
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise CarConnectError(f"{OTHER_WINDOW}: закройте его и повторите.") from exc
+        try:
+            yield
+        finally:
+            if sys.platform == "win32":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def foreign_adb(port: int = COMMON_ADB_PORT) -> str | None:
+    """Чужой сервер adb на ноутбуке: Windows отдаёт USB-отладку только одному из серверов."""
+    with socket.socket() as probe:
+        probe.settimeout(0.5)
+        if probe.connect_ex(("127.0.0.1", port)) != 0:
+            return None
+    return (
+        "На ноутбуке работает adb другой программы, он мог забрать магнитолу себе. Закройте "
+        "Android Studio и программы для телефонов, затем в Диспетчере задач завершите adb.exe: "
+        "свой adb программа запустит снова."
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +159,12 @@ class CarLink:
         self.started_server = False
 
     def _adb_cmd(self, args: Sequence[str], timeout: float = 30) -> tuple[int, str]:
-        result = self._execute([str(self._adb), "-P", str(self.port), *args], timeout)
+        try:
+            result = self._execute([str(self._adb), "-P", str(self.port), *args], timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise CarConnectError(f"adb {args[0]}: нет ответа {timeout:.0f} с") from exc
+        except OSError as exc:
+            raise CarConnectError(f"adb не запускается ({self._adb}): {exc}") from exc
         return result.returncode, (result.stdout + result.stderr).strip()
 
     def start(self) -> None:
@@ -117,8 +176,10 @@ class CarLink:
 
     def stop(self) -> None:
         if self.started_server:
-            self._adb_cmd(["kill-server"])
             self.started_server = False
+            # Зовётся из finally: сбой остановки не заслоняет причину, по которой вышли.
+            with contextlib.suppress(CarConnectError):
+                self._adb_cmd(["kill-server"])
 
     def connect(self, address: str) -> str:
         target = validate_address(address)
@@ -137,6 +198,23 @@ class CarLink:
             raise CarConnectError(f"adb devices: {output}")
         return parse_devices(output)
 
+    def _response(self, serial: str) -> str | None:
+        """Контрольный отклик устройства в состоянии device; None: Android загружен и отвечает.
+
+        Одного «device» мало: adbd на миг перезапускается после загрузки, а сразу после
+        включения USB-отладки связь есть, но команды ещё не проходят.
+        """
+        runner = AdbRunner(self._adb, server_port=self.port, serial=serial, executor=self._execute)
+        try:
+            result = runner.execute(
+                ["shell", remote_command(BOOT_PROBE)], timeout=BOOT_PROBE_TIMEOUT_S
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return "offline"
+        if result.returncode != 0:
+            return "offline"
+        return None if result.stdout.strip() == "1" else "booting"
+
     def wait_for_car(
         self,
         *,
@@ -145,14 +223,19 @@ class CarLink:
         timeout_s: float = 180,
         poll_s: float = 3,
     ) -> str:
-        """Ждёт ровно одно устройство в состоянии device и возвращает его serial."""
+        """Ждёт ровно одно устройство, которое отвечает на команды, и возвращает его serial."""
         deadline = self._clock() + timeout_s
         last_state = ""
         told: list[str] = []
         diagnosis: str | None = None
         next_diagnose = self._clock() + self._diagnose_every_s
         while True:
-            found = self.devices()
+            failure: str | None = None
+            try:
+                found = self.devices()
+            except CarConnectError as exc:
+                # Сервер adb перезапускается или завис: следующий опрос поднимет его снова.
+                found, failure = [], str(exc)
             if serial is not None:
                 candidates = [device for device in found if device.serial == serial]
             else:
@@ -174,13 +257,19 @@ class CarLink:
                 raise CarConnectError(
                     f"Подключено несколько устройств: {names}. Оставьте только машину."
                 )
-            if ready:
-                return ready[0].serial
             state = candidates[0].state if candidates else "none"
+            if ready:
+                silent = self._response(ready[0].serial)
+                if silent is None:
+                    return ready[0].serial
+                state = silent
+            if failure is not None:
+                state = "adb"
             if state == "no permissions":
                 raise CarConnectError(HINTS[state])
+            hint = failure or HINTS.get(state)
             if state != last_state:
-                self._notify(HINTS.get(state, f"Состояние устройства: {state}. Ждём ..."))
+                self._notify(hint or f"Состояние устройства: {state}. Ждём ...")
                 last_state = state
             if state == "none" and self._diagnose is not None and self._clock() >= next_diagnose:
                 reason = self._diagnose()
@@ -192,6 +281,6 @@ class CarLink:
                 why = diagnosis if state == "none" and diagnosis else None
                 raise CarConnectError(
                     f"Машина не подключилась за {timeout_s:.0f} с. "
-                    + (why or HINTS.get(state, f"Последнее состояние: {state}."))
+                    + (why or hint or f"Последнее состояние: {state}.")
                 )
             self._sleep(poll_s)

@@ -12,7 +12,10 @@ if not exist "%ADB%" (
     pause
     exit /b 1
 )
-"%ADB%" -P %PORT% start-server 1>nul 2>nul
+set "OWN="
+"%ADB%" -P %PORT% start-server 1>"%LIST%" 2>&1
+findstr /c:"started successfully" "%LIST%" 1>nul 2>nul && set "OWN=1"
+set "LIST=%TEMP%\bz3x-assistant-list-%RANDOM%.txt"
 "%ADB%" -P %PORT% devices 1>"%LIST%" 2>nul
 set "SERIAL="
 set "READY=0"
@@ -33,13 +36,13 @@ if %READY%==0 (
     ) else (
         echo The car is not connected. Plug in the USB cable, allow USB debugging on the car screen and run this again.
     )
-    pause
-    exit /b 1
+    set "CODE=1"
+    goto finish
 )
 if %READY% GTR 1 (
     echo More than one Android device is connected. Leave only the car USB cable and run this again.
-    pause
-    exit /b 1
+    set "CODE=1"
+    goto finish
 )
 set "D="%ADB%" -P %PORT% -s %SERIAL%"
 echo Car %SERIAL%: reading the car assistant, about 1 minute...
@@ -55,4 +58,10 @@ echo Car %SERIAL%: reading the car assistant, about 1 minute...
 echo.
 echo DONE. The file assistant-report.txt is in this folder. Send it to the person who set up Toy.
 echo It holds only names of programs in the car, no personal data.
+set "CODE=0"
+:finish
+rem Stop only the adb server that this button started: it would keep the folder busy.
+if defined OWN "%ADB%" -P %PORT% kill-server 1>nul 2>nul
+del "%TEMP%\bz3x-assistant-devices-*.txt" 1>nul 2>nul
 pause
+exit /b %CODE%

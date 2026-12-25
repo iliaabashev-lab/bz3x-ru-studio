@@ -6,7 +6,7 @@ VIN в тестах синтетические: настоящие VIN клие�
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -319,8 +319,14 @@ def data_home(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture
-def bundle(data_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Папка переноса для кнопки 3 (tests/visit_kit.py); возвращает папку данных."""
+def bundle(data_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """Папка переноса для кнопки 3 (tests/visit_kit.py); возвращает папку данных.
+
+    Непредвиденный сбой программа превращает в понятный текст и файл crash-*.txt; в тестах
+    такой файл означает ошибку в коде, даже если код выхода совпал с ожидаемым.
+    """
     from tests.visit_kit import make_bundle
 
-    return make_bundle(data_home, tmp_path, monkeypatch)
+    yield make_bundle(data_home, tmp_path, monkeypatch)
+    crashes = [path.read_text(encoding="utf-8") for path in tmp_path.rglob("crash-*.txt")]
+    assert not crashes, crashes[0]

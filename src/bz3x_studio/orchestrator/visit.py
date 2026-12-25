@@ -45,6 +45,7 @@ from bz3x_studio.orchestrator.actions import (
 )
 from bz3x_studio.orchestrator.executor import (
     CanaryCheck,
+    ExecutionError,
     Executor,
     Guard,
     RollbackRequired,
@@ -251,7 +252,7 @@ def wait_until_booted(
     restore_link: adb не вернулся после перезагрузки (служебный режим USB закрылся вместе с
     ней): автопилот снова включает его через ELS27; вернёт текст проблемы или None.
     """
-    before = _boot_id(shell)
+    before = read_boot_id(shell)
     notify(f"Жду {FLUSH_BEFORE_REBOOT_S:.0f} с: Android сохраняет записанное на диск ...")
     try:
         run_checked(shell, "appops", "write-settings")
@@ -282,7 +283,7 @@ def wait_until_booted(
         return run_checked(shell, "getprop", "sys.boot_completed").strip() == "1"
 
     if not _poll(booted, BOOT_TIMEOUT_S, sleep):
-        if before is not None and _boot_id(shell, quiet=True) == before:
+        if before is not None and read_boot_id(shell, quiet=True) == before:
             return (
                 "магнитола не перезагрузилась по команде adb reboot (номер загрузки Android не "
                 f"сменился за {BOOT_TIMEOUT_S:.0f} с). Перезагрузите её сами: заглушите машину, "
@@ -318,7 +319,9 @@ def wait_until_booted(
 BOOT_ID = ("cat", "/proc/sys/kernel/random/boot_id")
 
 
-def _boot_id(shell: Callable[[Sequence[str]], CommandResult], *, quiet: bool = False) -> str | None:
+def read_boot_id(
+    shell: Callable[[Sequence[str]], CommandResult], *, quiet: bool = False
+) -> str | None:
     """Номер текущей загрузки ядра; None, если не прочитан (тогда ожидание как раньше).
 
     quiet=True: и потеря связи даёт None (после неудачного ожидания, для текста причины).
@@ -417,15 +420,34 @@ def overlay_changes(directories: Sequence[Path]) -> set[str]:
 def rollback_runs(
     directories: Sequence[Path], *, ctx: ActionContext, notify: Callable[[str], None]
 ) -> list[str]:
-    """Откат прогонов в обратном порядке; строки для отчёта. Пропажа связи: DeviceLost."""
+    """Откат прогонов в обратном порядке; строки для отчёта. Пропажа связи: DeviceLost.
+
+    Шаг, который машина не даёт вернуть, останавливает только свой прогон: остальные
+    (в том числе язык, он записан первым и возвращается последним) всё равно откатываются.
+    """
     lines: list[str] = []
+    failed: list[str] = []
     for directory in reversed(directories):
         manifest, info = load_run(directory)
         executor = Executor(
             manifest, WalJournal(directory / WAL_FILE, manifest), ctx, notify=notify
         )
-        compensated = executor.rollback()
+        try:
+            compensated = executor.rollback()
+        except DeviceLost:
+            raise
+        except ExecutionError as exc:
+            notify(f"{info.module}: {exc}")
+            failed.append(f"{info.module}: {exc}")
+            continue
         lines.append(f"{info.module}: откачено шагов {len(compensated)}")
+    if failed:
+        raise ExecutionError(
+            "вернулось не всё: "
+            + "; ".join(failed)
+            + ". Возвращено: "
+            + ("; ".join(lines) or "ничего")
+        )
     return lines
 
 

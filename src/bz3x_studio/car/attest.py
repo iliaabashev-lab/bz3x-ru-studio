@@ -47,7 +47,10 @@ QUESTIONS: tuple[tuple[str, str], ...] = (
     ("seat_memory_ok", "Память положений сидений у владельца работает (проверено до начала)"),
     ("face_id_ok", "Распознавание лица (Face ID) у владельца работает или не настроено"),
     ("keys_ok", "Ключи владельца (карта, телефон, брелок) работают"),
-    ("ota_auto_update_off", "В меню машины выключено автообновление ПО по воздуху"),
+    (
+        "ota_auto_update_off",
+        "В меню машины выключено автообновление ПО по воздуху (или такого пункта в меню нет)",
+    ),
     ("no_pending_update", "В меню обновлений нет скачанного или ожидающего установки обновления"),
 )
 # Вопросы, на которые без входа в профиль владельца можно ответить «не проверить».
@@ -89,13 +92,22 @@ def load_answers(path: Path) -> OperatorAnswers:
     )
 
 
+def yes_no(answer: str) -> bool | None:
+    """Да или нет, в том числе набранные в английской раскладке (lf, ytn); None: не понято."""
+    word = answer.strip().lower().rstrip(".!")
+    if word in {"да", "д", "lf", "l", "ok", "ок", "yes", "y"}:
+        return True
+    if word in {"нет", "н", "ytn", "no", "n"}:
+        return False
+    return None
+
+
 def _yes(answer: str, *, allow_unchecked: bool = False) -> tuple[bool, bool | None]:
     """(понят ли ответ, значение): None — «не проверить», только если это разрешено."""
     word = " ".join(answer.strip().lower().replace("ё", "е").split())
-    if word in {"да", "д", "yes", "y"}:
-        return True, True
-    if word in {"нет", "н", "no", "n"}:
-        return True, False
+    plain = yes_no(answer)
+    if plain is not None:
+        return True, plain
     if allow_unchecked and word in _UNCHECKED_WORDS:
         return True, None
     return False, None

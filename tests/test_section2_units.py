@@ -14,9 +14,11 @@ from bz3x_studio.contracts.rollback_manifest import LocaleSet, SettingPut
 from bz3x_studio.contracts.vehicle_profile import CyrillicCoverage, HeadUnitFacts
 from bz3x_studio.introspector.fonts import RUSSIAN_CODEPOINTS, pick_font, russian_coverage
 from bz3x_studio.introspector.profile_builder import _flags, firmware_branch
+from bz3x_studio.orchestrator import invariants
 from bz3x_studio.orchestrator.actions import ActionContext, ActionError
 from bz3x_studio.orchestrator.invariants import (
     AUTONOMY,
+    LAUNCHER,
     LOCALE,
     InvariantResult,
     Mismatch,
@@ -99,7 +101,9 @@ def test_mask_vins_only_valid() -> None:
 # --- приёмка ------------------------------------------------------------------------------
 
 
-def test_invariants_detect_locale_and_pick_runs(tmp_path: Path) -> None:
+def test_invariants_detect_locale_and_pick_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     car = FakeCar.android11()
     ctx = ActionContext(car)
     baseline = take_baseline(car, 10, None)
@@ -110,7 +114,10 @@ def test_invariants_detect_locale_and_pick_runs(tmp_path: Path) -> None:
     assert not locale.ok, "язык не ru-RU: проверка 1 не проходит"
     assert car.elapsed >= 10, "повторы шли до предела времени"
     runs = [tmp_path / "center", tmp_path / "autonomy"]
-    assert failed_runs(results, runs) == runs, "сбой критичной проверки: откат всего визита"
+    monkeypatch.setattr(invariants, "_writes_locale", lambda path: path.name == "center")
+    assert failed_runs(results, runs) == [runs[0]], "язык не закрепился: только его прогон"
+    system = [InvariantResult(LAUNCHER, ("лаунчер не работает",))]
+    assert failed_runs(system, runs) == runs, "беда у самой системы: откат всего визита"
     autonomy_only = [
         InvariantResult(
             AUTONOMY,

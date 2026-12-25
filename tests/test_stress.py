@@ -286,6 +286,18 @@ def test_idempotent_second_press(
 
 
 @pytest.mark.parametrize("profile", PROFILES)
+def test_systemui_restarted_once_does_not_stop_visit(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    """Один перезапуск интерфейса: процесс поднялся и держится, визит идёт до конца."""
+    car = make_car(profile)
+    attach(monkeypatch, car)
+    car.hooks.append(("pm install-commit", lambda target: target.restart("com.android.systemui")))
+    assert press(tmp_path) == 0
+    assert_complete(car, profile)
+
+
+@pytest.mark.parametrize("profile", PROFILES)
 def test_systemui_crashing_twice_rolls_back_module(
     bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str
 ) -> None:
@@ -295,12 +307,16 @@ def test_systemui_crashing_twice_rolls_back_module(
     def crash(target: FakeCar) -> None:
         target.restart("com.android.systemui")
 
-    # SystemUI падает сразу после установки ассистента (пробный шаг модуля).
-    car.hooks.append(("pm install-commit", crash))
+    def crash_loop(target: FakeCar) -> None:
+        crash(target)
+        target.hooks += [("pidof com.android.systemui", crash)] * 2
+
+    # SystemUI падает по кругу сразу после установки ассистента (пробный шаг модуля).
+    car.hooks.append(("pm install-commit", crash_loop))
     assert press(tmp_path) == 2
     report = stopped(bundle)
     assert "откат выполнен" in report
-    assert "после пробных шагов перезапускался com.android.systemui" in report
+    assert "процесс com.android.systemui перезапускался 2 раза" in report
     assert not installed(car, ASSISTANT), "модуль с ассистентом откатился целиком"
     assert car.locale(DRIVER) == RUSSIAN, "модуль 1 записан раньше и не тронут"
     assert_session_closed(car)

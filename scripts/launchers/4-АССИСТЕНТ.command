@@ -16,7 +16,9 @@ adb="$here/runtime/$os-$arch/sdk/platform-tools/adb"
 out="$here/assistant-report.txt"
 port=5039
 
+own=
 finish() {
+    [ -z "$own" ] || "$adb" -P "$port" kill-server >/dev/null 2>&1
     printf '\nНажмите Enter, чтобы закрыть окно. '
     read -r _ || true
     exit "$1"
@@ -26,7 +28,10 @@ if [ ! -x "$adb" ]; then
     echo "Нет adb ($adb): сначала кнопка 1."
     finish 1
 fi
-"$adb" -P "$port" start-server >/dev/null 2>&1
+# Свой сервер adb закрывается в finish: иначе он держит папку занятой.
+case "$("$adb" -P "$port" start-server 2>&1)" in
+    *"started successfully"*) own=1 ;;
+esac
 devices=$("$adb" -P "$port" devices 2>/dev/null | sed '1d' | tr -d '\r' | grep .)
 ready=$(printf '%s\n' "$devices" | awk '$2 == "device" { print $1 }')
 count=$(printf '%s\n' "$ready" | grep -c .)

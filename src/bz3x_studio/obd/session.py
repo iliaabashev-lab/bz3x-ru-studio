@@ -7,6 +7,8 @@ ATRV с поправкой и зоной, шина HS-CAN, затем MS-CAN, п
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import json
 import os
 import re
@@ -23,12 +25,20 @@ from bz3x_studio.obd.elm import AdapterInfo, Attestation, BusUnavailable, ElmAda
 from bz3x_studio.obd.power import VoltageReading, classify_voltage
 from bz3x_studio.obd.profile import BusName, LoadedProfile, OperationName, ProcedureName
 from bz3x_studio.obd.serial_transport import LATENCY_WARN_ABOVE_MS
-from bz3x_studio.obd.transport import ObdError, Transport
-from bz3x_studio.obd.uds import NegativeResponse, NoResponse, TesterPresent, UdsClient, UdsError
+from bz3x_studio.obd.transport import ObdError, Transport, WireRecord
+from bz3x_studio.obd.uds import (
+    FLOW_CONTROL,
+    NegativeResponse,
+    NoResponse,
+    TesterPresent,
+    UdsClient,
+    UdsError,
+)
 
 CACHE_FILE = "obd_last_known.json"
 REPORT_FILE = "obd_probe_report.json"
 DEFAULT_TIMEOUT_HEX = "32"
+RX_LIMIT = 2000
 _VIN = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")
 
 Outcome = Literal["ok", "refused", "conditions", "unsupported", "no_response", "error", "dry_run"]
@@ -46,10 +56,54 @@ class ObdSession:
     vin: str | None
     latency_ms: int | None
     warnings: list[str] = field(default_factory=list)
-    exchanges: list[dict[str, str]] = field(default_factory=list)
+    exchanges: list[dict[str, object]] = field(default_factory=list)
+    # Что закрыть вместе с портом (журнал TX/RX).
+    on_close: Callable[[], None] = lambda: None
 
     def close(self) -> None:
-        self.adapter.close()
+        try:
+            self.adapter.close()
+        finally:
+            self.on_close()
+
+
+class WireLog:
+    """TX/RX с метками времени: в память для отчёта и сразу в журнал на диск.
+
+    Ответ с VIN скрывается до записи, в том числе когда он пришёл не вслед за запросом, а в
+    мониторе после 0x78 или после ручного управления потоком.
+    """
+
+    def __init__(
+        self, vin_request: str, journal: Callable[[dict[str, object]], None] | None = None
+    ) -> None:
+        self.exchanges: list[dict[str, object]] = []
+        self._vin_request = vin_request
+        self._journal = journal
+        self._vin_answer = False
+
+    def add(self, port: str, record: WireRecord) -> None:
+        tx = record.tx.replace(" ", "").upper()
+        service = tx.startswith(("AT", "ST"))
+        if tx and not service and tx != FLOW_CONTROL:
+            self._vin_answer = tx == self._vin_request
+        rx = record.rx[:RX_LIMIT]
+        if self._vin_answer and not service and rx:
+            rx = f"(ответ с VIN скрыт, {len(rx)} знаков)"
+        item: dict[str, object] = {"at": record.at, "tx": record.tx, "rx": rx, "ms": record.ms}
+        if record.error is not None:
+            item["error"] = record.error
+        self.exchanges.append(item)
+        self._write({"port": port, **item})
+
+    def port_failed(self, port: str, error: ObdError) -> None:
+        self._write({"port": port, "error": str(error)})
+
+    def _write(self, item: dict[str, object]) -> None:
+        # Полный диск не должен прервать обмен с ГУ посреди служебной процедуры.
+        if self._journal is not None:
+            with contextlib.suppress(OSError):
+                self._journal(item)
 
 
 def read_cache(path: Path) -> dict[str, object]:
@@ -104,10 +158,14 @@ def _ascii(payload: bytes, skip: int) -> str:
     return payload[skip:].decode("ascii", errors="replace").strip("\x00 ").strip()
 
 
+class VinUnreadable(ObdError):
+    """ГУ ответило, но это не VIN."""
+
+
 def read_vin(session: ObdSession) -> str:
     vin = _ascii(operation(session, "read_vin"), 3)[:17]
     if not _VIN.match(vin):
-        raise ObdError(f"VIN из ГУ не похож на VIN: {vin!r}")
+        raise VinUnreadable(f"VIN из ГУ не похож на VIN: {vin!r}")
     return vin
 
 
@@ -136,8 +194,13 @@ def open_session(
     monotonic: Callable[[], float] = time.monotonic,
     notify: Callable[[str], None] = print,
     find_head_unit: bool = True,
+    journal: Callable[[dict[str, object]], None] | None = None,
 ) -> ObdSession:
-    """find_head_unit=False: только адаптер, кабель и напряжение (замер для run)."""
+    """find_head_unit=False: только адаптер, кабель и напряжение (замер для run).
+
+    journal получает каждую команду и ответ сразу после обмена, в том числе неудачные.
+    При любом выходе без сеанса (ошибка, Ctrl+C) порт закрыт.
+    """
     cache = read_cache(cache_path) if cache_path else {}
     candidates = _ports(port, cache, port_lister)
     if not candidates:
@@ -145,42 +208,46 @@ def open_session(
             "ELS27 не найден: нет USB-COM портов. Подключите адаптер кабелем USB напрямую "
             "(не через Bluetooth) и проверьте драйвер в диспетчере устройств."
         )
-    exchanges: list[dict[str, str]] = []
-
-    def record(command: str, answer: str) -> None:
-        exchanges.append({"tx": command, "rx": answer[:2000]})
-
+    wire = WireLog(loaded.profile.operation("read_vin").request, journal)
     hint = cache.get("baud") if isinstance(cache.get("baud"), int) else None
     failures: list[str] = []
     for candidate in candidates:
         try:
             transport = transport_factory(candidate)
         except ObdError as exc:
+            wire.port_failed(candidate, exc)
             failures.append(str(exc))
             continue
-        adapter = ElmAdapter(transport, sleep=sleep, monotonic=monotonic, on_exchange=record)
+        adapter = ElmAdapter(
+            transport,
+            sleep=sleep,
+            monotonic=monotonic,
+            on_exchange=functools.partial(wire.add, candidate),
+        )
+        session: ObdSession | None = None
         try:
-            info = adapter.open(hint if isinstance(hint, int) else None)
-        except ObdError as exc:
-            failures.append(f"{candidate}: {exc}")
-            adapter.close()
-            continue
-        try:
-            return _finish_open(
+            try:
+                info = adapter.open(hint if isinstance(hint, int) else None)
+            except ObdError as exc:
+                failures.append(f"{candidate}: {exc}")
+                continue
+            session = _finish_open(
                 adapter,
                 info,
                 loaded,
                 latency,
                 voltage_offset,
-                exchanges,
+                wire.exchanges,
                 cache_path,
                 notify,
                 monotonic,
                 find_head_unit,
+                sleep,
             )
-        except Exception:
-            adapter.close()
-            raise
+            return session
+        finally:
+            if session is None:
+                adapter.close()
     raise ObdError("ELS27 не ответил: " + "; ".join(failures))
 
 
@@ -190,11 +257,12 @@ def _finish_open(
     loaded: LoadedProfile,
     latency: Callable[[str], int | None],
     voltage_offset: float,
-    exchanges: list[dict[str, str]],
+    exchanges: list[dict[str, object]],
     cache_path: Path | None,
     notify: Callable[[str], None],
     monotonic: Callable[[], float],
     find_head_unit: bool,
+    sleep: Callable[[float], None],
 ) -> ObdSession:
     warnings: list[str] = []
     kind = f"STN ({info.stn_identity})" if info.is_stn else "ELM327 без STN: MS-CAN недоступна"
@@ -229,7 +297,12 @@ def _finish_open(
     if voltage.zone == "red" or not find_head_unit:
         return session
     tried: list[str] = []
-    for name in profile.bus_order:
+    # Второй круг: спавшему ГУ после первого запроса нужна пара секунд.
+    for name in (*profile.bus_order, *profile.bus_order):
+        if len(tried) == len(profile.bus_order):
+            pause = profile.procedures["prepare_usb_service"].pause_after_s
+            notify(f"ГУ не ответило сразу: жду {pause:.0f} с и спрашиваю ещё раз ...")
+            sleep(pause)
         bus = profile.buses[name]
         try:
             adapter.select_bus(name, bus, profile.head_unit)
@@ -245,14 +318,17 @@ def _finish_open(
         session.bus = name
         try:
             session.vin = read_vin(session)
-        except NoResponse as exc:
+        except (NegativeResponse, VinUnreadable) as exc:
+            # ГУ на этой шине есть, но VIN не отдало: дальше работать можно, VIN из документов.
+            warnings.append(f"VIN по CAN не прочитан: {exc}")
+        except ObdError as exc:
             tried.append(f"{bus.title}: {exc}")
             continue
         notify(f"ГУ ответило на шине {bus.title}.")
         if cache_path is not None:
             write_cache(cache_path, session)
         return session
-    raise ObdError("ГУ не ответило ни на одной шине: " + "; ".join(tried))
+    raise ObdError("ГУ не ответило ни на одной шине: " + "; ".join(dict.fromkeys(tried)))
 
 
 @dataclass
@@ -295,6 +371,16 @@ def _back_to_default(session: ObdSession, steps: list[dict[str, str]]) -> None:
         steps.append({"request": "1001", "response": f"не принят: {exc}"})
 
 
+# Процедура → что сказать на время паузы и итог.
+_PROCEDURE_TEXT: dict[ProcedureName, tuple[str, str]] = {
+    "prepare_usb_service": (
+        "USB-отладка включена, жду {pause:.0f} с, пока ГУ поднимет adb",
+        "USB-отладка ГУ включена",
+    ),
+    "ecu_hard_reset": ("ГУ перезапускается, жду {pause:.0f} с", "ГУ перезапущено"),
+}
+
+
 def run_procedure(
     session: ObdSession,
     name: ProcedureName,
@@ -314,13 +400,16 @@ def run_procedure(
         return ProcedureResult(name, session.bus, "error", session.voltage.text())
     steps: list[dict[str, str]] = []
     try:
-        if name == "prepare_usb_service":
-            return _prepare_usb(session, procedure.pause_after_s, steps, sleep, notify)
-        _step(session, "session_extended", steps)
-        _step(session, "ecu_reset", steps)
-        notify(f"ГУ перезапускается, жду {procedure.pause_after_s:.0f} с ...")
+        # Шаги и порядок только из профиля: сухой прогон показывает ровно то, что уйдёт в ГУ.
+        for step in procedure.steps:
+            if step == "routine_usb":
+                _routine_usb(session, steps)
+            else:
+                _step(session, step, steps)
+        waiting, done = _PROCEDURE_TEXT[name]
+        notify(f"{waiting.format(pause=procedure.pause_after_s)} ...")
         sleep(procedure.pause_after_s)
-        return ProcedureResult(name, session.bus, "ok", "ГУ перезапущено", steps)
+        return ProcedureResult(name, session.bus, "ok", done, steps)
     except NegativeResponse as exc:
         return _refused(session, name, exc, steps)
     except NoResponse as exc:
@@ -340,29 +429,25 @@ def remeasure_voltage(session: ObdSession) -> VoltageReading:
     return session.voltage
 
 
-def _prepare_usb(
-    session: ObdSession,
-    pause_s: float,
-    steps: list[dict[str, str]],
-    sleep: Callable[[float], None],
-    notify: Callable[[str], None],
-) -> ProcedureResult:
+def _routine_usb(session: ObdSession, steps: list[dict[str, str]]) -> None:
+    """Процедура с долгим ожиданием ответа (ATAT0, ATST) и TesterPresent из профиля."""
     adapter = session.adapter
-    _step(session, "session_extended", steps)
-    timeout_hex = session.loaded.profile.operation("routine_usb").timeout_hex or "FF"
+    profile = session.loaded.profile
+    timeout_hex = profile.operation("routine_usb").timeout_hex or "FF"
+    alive = profile.operation("tester_present").request
     try:
         adapter.link.command("ATAT0")
         adapter.set_timeout(timeout_hex)
-        with TesterPresent(session.client, session.loaded.profile.tester_present_period_s):
+        with TesterPresent(session.client, profile.tester_present_period_s, alive):
             _step(session, "routine_usb", steps)
     finally:
-        adapter.link.command("ATAT1")
-        adapter.set_timeout(DEFAULT_TIMEOUT_HEX)
-    notify(f"USB-отладка включена, жду {pause_s:.0f} с, пока ГУ поднимет adb ...")
-    sleep(pause_s)
-    return ProcedureResult(
-        "prepare_usb_service", session.bus, "ok", "USB-отладка ГУ включена", steps
-    )
+        # Сбой адаптера здесь не заслоняет ответ ГУ: иначе отказ доступа (0x33/35/36/37)
+        # выглядел бы ошибкой связи, и процедура ушла бы в ГУ ещё раз.
+        try:
+            adapter.link.command("ATAT1")
+            adapter.set_timeout(DEFAULT_TIMEOUT_HEX)
+        except ObdError as exc:
+            steps.append({"request": "ATAT1, ATST32", "response": f"не принят: {exc}"})
 
 
 def _refused(
@@ -426,19 +511,14 @@ def probe_report(
         "procedure": procedure.to_json() if procedure else None,
         "warnings": list(session.warnings),
         "exchanges": [
-            {"tx": item["tx"], "rx": _mask(item["tx"], item["rx"], session)}
-            for item in session.exchanges[-400:]
+            {**item, "rx": _mask(str(item["rx"]), session)} for item in session.exchanges[-400:]
         ],
     }
 
 
-def _mask(tx: str, rx: str, session: ObdSession) -> str:
-    """VIN в ответе идёт по кадрам ISO-TP: ответ на запрос VIN скрывается целиком."""
-    if tx.replace(" ", "").upper() == session.loaded.profile.operation("read_vin").request:
-        return f"(ответ с VIN скрыт, {len(rx)} знаков)"
-    if session.vin:
-        return rx.replace(session.vin, mask_vin(session.vin))
-    return rx
+def _mask(rx: str, session: ObdSession) -> str:
+    """VIN текстом; ответ на запрос VIN (кадры ISO-TP) скрыт раньше, в WireLog."""
+    return rx.replace(session.vin, mask_vin(session.vin)) if session.vin else rx
 
 
 def write_probe_report(directory: Path, report: dict[str, object]) -> Path:

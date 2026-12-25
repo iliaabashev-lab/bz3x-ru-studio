@@ -124,9 +124,12 @@ def load_run(directory: Path) -> tuple[RollbackManifest, RunInfo]:
 
 
 def list_runs(vehicle_dir: Path) -> list[Path]:
-    """Папки прогонов по времени создания манифеста, старые первыми."""
+    """Папки прогонов по времени создания из самого манифеста, старые первыми.
+
+    Время файла не годится: копия папки данных меняет его, а с ним и порядок отката.
+    """
     root = runs_dir(vehicle_dir)
     if not root.is_dir():
         return []
     found = [path for path in root.iterdir() if (path / MANIFEST_FILE).is_file()]
-    return sorted(found, key=lambda path: (path / MANIFEST_FILE).stat().st_mtime)
+    return sorted(found, key=lambda path: load_run(path)[0].created_at)

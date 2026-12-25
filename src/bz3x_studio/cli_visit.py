@@ -28,6 +28,7 @@ from bz3x_studio.apps.catalog import (
     CatalogError,
     add_app,
     asset_resolver,
+    dictionary_sizes,
     load_catalog,
     verify_app_files,
 )
@@ -47,11 +48,12 @@ from bz3x_studio.car.phase0 import (
     Probe,
     capabilities,
     capability_lines,
+    out,
     outputs,
     run_phase0,
     save_phase0,
 )
-from bz3x_studio.car.survey import SurveyFacts, analyze, vin_verdict
+from bz3x_studio.car.survey import AUTOMOTIVE_FEATURE, SurveyFacts, analyze, vin_verdict
 from bz3x_studio.cli_obd import measure_voltage
 from bz3x_studio.contracts.vehicle_profile import LocalizationLevel, VehicleProfile
 from bz3x_studio.identity import mask_vin
@@ -80,9 +82,11 @@ from bz3x_studio.orchestrator.actions import (
     describe_action,
 )
 from bz3x_studio.orchestrator.crashes import Crash, looping, new_crashes, read_crashes
+from bz3x_studio.orchestrator.executor import ExecutionError
+from bz3x_studio.orchestrator.invariants import AUTONOMY as AUTONOMY_CHECK
 from bz3x_studio.orchestrator.invariants import (
-    CRITICAL,
     INVARIANTS_TIMEOUT_S,
+    LOCALE,
     InvariantResult,
     check_invariants,
     failed_runs,
@@ -91,7 +95,7 @@ from bz3x_studio.orchestrator.invariants import (
 from bz3x_studio.orchestrator.plan import list_runs, load_run
 from bz3x_studio.orchestrator.preflight import factory_ref, open_visit
 from bz3x_studio.orchestrator.report import VisitReport, module_title, write_report
-from bz3x_studio.orchestrator.session import LEASE_FILE, write_session
+from bz3x_studio.orchestrator.session import LEASE_FILE, settle_session, write_session
 from bz3x_studio.orchestrator.visit import (
     ModuleOutcome,
     Rebootable,
@@ -103,6 +107,7 @@ from bz3x_studio.orchestrator.visit import (
     locale_problem,
     overlay_changes,
     persistence_mismatches,
+    read_boot_id,
     rollback_runs,
     run_states,
     unfinished_runs,
@@ -114,10 +119,15 @@ from bz3x_studio.registry import Vehicle
 MODULES = ("center", "cluster", "voice", "apps", "autonomy")
 AUTONOMY = "autonomy"
 DECLINED = "оператор отказался от записи"
+REBOOT_NOTE = "undo-reboot.json"  # откат закончен, перезагрузки после него ещё не было
 CENTER_TITLE = MODULE_TITLES["center"]
 # Приложения раздела 5.1 ТЗ, которых ждёт визит (MISSING_ASSETS.md, раздел 1).
 # Яндекс Навигатор и Музыку водитель ставит сам из RuStore (решение владельца 14.12.2026).
 EXPECTED_APPS = {"ru.vk.store": "RuStore"}
+NO_TRANSLATION = (
+    "Той {version} не переводит экран: в его APK нет словаря, китайские надписи останутся "
+    "китайскими. Нужен Той 1.0.11 или новее (MISSING_ASSETS.md, раздел 2)."
+)
 SCENARIOS = {
     "A": "отдельный дисплей Android (сценарий A)",
     "B": "рисует QNX, из Android не видна (сценарий B)",
@@ -206,6 +216,9 @@ def asset_check(repo: Path, catalog: AppCatalog) -> tuple[list[str], AppCatalog]
             )
             continue
         good.append(app)
+    for app in good:
+        if app.role is AppRole.ASSISTANT and not all(dictionary_sizes(repo, app).values()):
+            lines.append(NO_TRANSLATION.format(version=app.version_name or app.version_code))
     if not any(app.role is AppRole.ASSISTANT for app in good):
         lines.append(
             "Нет приложения ассистента ru.bz3x.assistant (MISSING_ASSETS.md, раздел 2): "
@@ -359,11 +372,16 @@ def run_visit(args: argparse.Namespace, vehicle: Vehicle, hooks: VisitHooks | No
     layout = base._layout()
     modules = _modules(args.only)
     repo = _repo(args)
+    undoing = bool(getattr(args, "undo", False))
+    preflight: list[str] = []
     try:
-        listed = load_catalog(repo)
+        listed = catalog = load_catalog(repo)
     except CatalogError as exc:
-        raise base.CliError(str(exc)) from exc
-    preflight, catalog = asset_check(repo, listed)
+        if not undoing:
+            raise base.CliError(str(exc)) from exc
+        listed = catalog = AppCatalog()  # вернуть машину можно и без файлов приложений
+    if not undoing:
+        preflight, catalog = asset_check(repo, listed)
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%SZ")
     visits_dir = layout.vehicle_dir(vehicle.vehicle_key) / "phase0"
     directory = visits_dir / stamp
@@ -422,6 +440,11 @@ def run_visit(args: argparse.Namespace, vehicle: Vehicle, hooks: VisitHooks | No
     return code
 
 
+RETRY_SAME_PLACE = (
+    "Проверьте кабель USB, READY и что экран магнитолы не погас, и нажмите Enter: программа "
+    "продолжит с того же места."
+)
+
 # Запреты записи, которые оператор устраняет у машины сам (READY, P, тормоз, меню OTA).
 FIXABLE_BLOCKERS = frozenset(
     {
@@ -435,6 +458,35 @@ FIXABLE_BLOCKERS = frozenset(
         "inactive_slot",
     }
 )
+
+
+def _model(caps: Capabilities) -> str:
+    parts = (caps.props.get("ro.product.manufacturer"), caps.props.get("ro.product.model"))
+    return " ".join(part for part in parts if part) or "модель не прочитана"
+
+
+def _is_car(context: _Context, probes: dict[str, Probe], caps: Capabilities) -> bool:
+    """Телефон оператора на зарядке от ноутбука тоже виден по adb: в него писать нельзя.
+
+    Машину выдаёт любой признак: серийник из реестра, Android Automotive, CarService или VIN.
+    Ни одного нет: решает человек, а не догадка программы.
+    """
+    serial = caps.props.get("ro.serialno") or context.serial
+    if (
+        serial == context.vehicle.device_serial
+        or context.serial.startswith("emulator-")
+        or AUTOMOTIVE_FEATURE in out(probes, "features")
+        or "car_service" in out(probes, "cmd_services")
+        or "car_service" in out(probes, "services")
+        or caps.props.get("persist.sys.vehicle.vin")
+        or base._vhal_vin(probes)
+    ):
+        return True
+    return base._confirm(
+        f"По кабелю подключено устройство {_model(caps)}, признаков магнитолы у него нет. "
+        "Это точно экран машины, а не телефон",
+        assume_yes=False,
+    )
 
 
 def _bring_driver(context: _Context) -> str | None:
@@ -492,6 +544,10 @@ def _visit(context: _Context) -> int:
     problems = caps.problems()
     if problems:
         report.stop = " ".join(problems)
+        report.retry = (
+            "Машина ответила не на всё. Проверьте кабель USB, дождитесь рабочего стола магнитолы "
+            "и нажмите Enter: чтение повторится."
+        )
         return 2
     emulator = context.serial.startswith("emulator-")
     vin_item = vin_verdict(base._vhal_vin(probes), context.vehicle.vin, emulator=emulator)
@@ -504,7 +560,17 @@ def _visit(context: _Context) -> int:
             report.stop = conflict
             return 2
     if getattr(args, "undo", False):
+        # После отката Тоя в машине нет: обещать его перевод в этом отчёте нельзя.
+        promise = ": ".join(RUSSIAN_LINES[caps.stock_russian])
+        report.capabilities = [line for line in report.capabilities if line != promise]
         return _undo(context, caps)
+    if not _is_car(context, probes, caps):
+        report.stop = (
+            f"Подключено не похожее на магнитолу устройство ({_model(caps)}), в него ничего не "
+            "записано."
+        )
+        report.retry = "Отключите телефон от ноутбука, подключите магнитолу и нажмите Enter."
+        return 2
     answers = base._operator_answers(args)
     if answers is None:
         report.stop = (
@@ -534,6 +600,10 @@ def _visit(context: _Context) -> int:
     report.driver_user_id = profile.users.driver_user_id
     report.scenario = SCENARIOS[profile.displays.scenario.value]
     report.preflight += built.notes
+    report.preflight += [
+        f"Ещё до записи не работало: {item}. Программа это не меняет."
+        for item in profile.broken_before()
+    ]
     audit = run_audit(probes, profile, context.directory)
     report.sections.append(
         (
@@ -592,16 +662,24 @@ def _undo(context: _Context, caps: Capabilities) -> int:
         fingerprints.add(manifest.build_fingerprint)
         stamp = manifest.created_at.strftime("%Y-%m-%d %H:%M UTC")
         plan.append(f"{module_title(info.module)} ({stamp}): вернуть шагов {len(steps)}")
-    if not pending:
-        report.sections.append(
-            (
-                "Откат",
-                ["Откатывать нечего: записей программы в этой машине нет или они уже возвращены."],
-            )
-        )
-        return 0
-    report.sections.append(("Что вернётся, новое первым", list(reversed(plan))))
     serial = caps.props.get("ro.serialno") or caps.props.get("ro.boot.serialno") or ""
+    if not pending:
+        waiting = _reboot_due(context, device)
+        text = (
+            "Всё записанное уже возвращено, не хватает перезагрузки: без неё на экране русский."
+            if waiting is not None
+            else "Откатывать нечего: записей программы в этой машине нет или они уже возвращены."
+        )
+        report.sections.append(("Откат", [text]))
+        if args.dry_run:
+            return 0
+        if vehicle.device_serial in (None, serial):
+            report.warnings += settle_session(device, vehicle_dir / LEASE_FILE, base._print)
+        if waiting is None:
+            return 0
+        report.driver_user_id = waiting
+        return _undo_reboot(context, waiting)
+    report.sections.append(("Что вернётся, новое первым", list(reversed(plan))))
     if vehicle.device_serial is not None and serial != vehicle.device_serial:
         report.stop = (
             f"Подключена другая магнитола: серийный номер {serial or 'не прочитан'}, у этой "
@@ -640,14 +718,18 @@ def _undo(context: _Context, caps: Capabilities) -> int:
         secrets=secret_resolver(),
         sdk=caps.sdk or DEFAULT_SDK,
     )
+    _note_reboot(context, device)
     with write_session(device, vehicle_dir / LEASE_FILE, base._print):
         try:
             done = rollback_runs(pending, ctx=ctx, notify=base._print)
-        except ActionError as exc:
+        except (ActionError, ExecutionError) as exc:
             report.stop = f"Откат прерван: {exc}"
             report.retry = (
                 "Проверьте кабель USB к магнитоле и нажмите Enter: откат продолжится с того "
                 "же шага."
+                if isinstance(exc, DeviceLost)
+                else "Нажмите Enter: программа ещё раз попробует вернуть то, что не вернулось. "
+                "Возвращённое вступит в силу после перезапуска магнитолы."
             )
             return 2
     report.sections.append(("Откат", done))
@@ -655,6 +737,38 @@ def _undo(context: _Context, caps: Capabilities) -> int:
         with base._open_registry() as registry:
             registry.finish_visit(visit.visit_id, status="rolled_back", pdi_status="failed")
         report.visit_status = "закрыт: откачен"
+    return _undo_reboot(context, driver)
+
+
+def _reboot_note(context: _Context) -> Path:
+    return base._layout().vehicle_dir(context.vehicle.vehicle_key) / REBOOT_NOTE
+
+
+def _note_reboot(context: _Context, device: Device) -> None:
+    """Перед откатом: номер загрузки Android. Пока он тот же, прежний язык ещё не на экране."""
+    path = _reboot_note(context)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {"boot_id": read_boot_id(device), "driver": context.report.driver_user_id}
+    path.write_text(json.dumps(data) + "\n", encoding="utf-8")
+
+
+def _reboot_due(context: _Context, device: Device) -> int | None:
+    """Водитель, если откат закончен, а перезагрузки после него не было (выпал кабель)."""
+    path = _reboot_note(context)
+    try:
+        note = json.loads(path.read_text(encoding="utf-8"))
+        driver, before = int(note["driver"]), note["boot_id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if before is None or read_boot_id(device) == before:
+        return driver
+    path.unlink(missing_ok=True)
+    return None
+
+
+def _undo_reboot(context: _Context, driver: int) -> int:
+    """Перезагрузка после отката: без неё откаченный язык остаётся на экране."""
+    args, device, report = context.args, context.device, context.report
     later = "Прежний язык вернётся после перезапуска магнитолы."
     if args.no_reboot or not isinstance(device, Rebootable):
         report.reboot = f"не выполнялась. {later}"
@@ -689,6 +803,7 @@ def _undo(context: _Context, caps: Capabilities) -> int:
             "за 5 минут, выключите машину, закройте её на минуту и включите снова."
         )
         return 1
+    _reboot_note(context).unlink(missing_ok=True)
     report.reboot = "выполнена, магнитола загрузилась, на экране водитель."
     return report.exit_code()
 
@@ -786,7 +901,13 @@ def _write(
                     f"Прогон модуля {last.module} {word}: {last.detail}. "
                     "Устраните причину и нажмите кнопку ещё раз."
                 )
+                report.retry = RETRY_SAME_PLACE
                 return 2
+        together = args.yes or base._confirm(
+            "Записать всё подряд и в конце один раз перезагрузить магнитолу? (нет: спрашивать "
+            "перед каждым модулем)",
+            assume_yes=False,
+        )
         for module in context.modules:
             plan = plan_module(
                 module, device, profile, caps, context.catalog, frozenset(), timezone=_tz(context)
@@ -796,7 +917,7 @@ def _write(
                 report.outcomes.append(ModuleOutcome(plan))
                 continue
             question = f"{plan.title}: записать в машину шагов {len(plan.steps)}?"
-            if not base._confirm(question, assume_yes=args.yes):
+            if not base._confirm(question, assume_yes=together):
                 report.outcomes.append(ModuleOutcome(dataclasses.replace(plan, skipped=DECLINED)))
                 continue
             outcome = execute_module(
@@ -828,11 +949,18 @@ def _write(
                     f"{plan.title}: {outcome.summary}. Нажмите кнопку ещё раз: "
                     "программа продолжит с того же места."
                 )
+                report.retry = RETRY_SAME_PLACE
                 return 2
         directories = applied_runs(vehicle_dir, visit.visit_id)
         wrote = bool(report.resumed) or any(o.result for o in report.outcomes)
         verdict = _reboot_and_verify(
-            context, ctx, profile, directories, wrote=wrote, launcher=watchdog.launcher
+            context,
+            ctx,
+            profile,
+            directories,
+            wrote=wrote,
+            launcher=watchdog.launcher,
+            agreed=together,
         )
     _close_visit(context, visit.visit_id, verdict)
     return report.exit_code()
@@ -862,6 +990,8 @@ def _nothing_to_write(context: _Context, profile: VehicleProfile, caps: Capabili
     for plan in plans:
         print_plan(plan)
         report.outcomes.append(ModuleOutcome(plan))
+    lease = base._layout().vehicle_dir(profile.vehicle_key) / LEASE_FILE
+    report.warnings += settle_session(context.device, lease, base._print)
     driver = profile.users.driver_user_id
     watchdog = base._watchdog(context.device, driver)
     ctx = ActionContext(context.device, sdk=profile.build.sdk_int)
@@ -887,6 +1017,7 @@ def _invariant_lines(results: list[InvariantResult]) -> list[str]:
     return [
         f"{number}. {result.title}: "
         + ("в норме" if result.ok else "НЕ ПРОЙДЕНО: " + "; ".join(result.problems))
+        + (f" (не от программы: {'; '.join(result.notes)})" if result.notes else "")
         for number, result in enumerate(results, start=1)
     ]
 
@@ -914,7 +1045,10 @@ def _close_visit(context: _Context, visit_id: str, verdict: str) -> None:
         )
     ]
     if verdict == "open" or (verdict == "passed" and (unfinished or report.stop)):
-        reason = "; ".join(unfinished) or report.stop or report.reboot or "работа не закончена"
+        lost = "часть записанного не сохранилась" if report.invariants_failed else ""
+        reason = (
+            "; ".join(unfinished) or report.stop or lost or report.reboot or "работа не закончена"
+        )
         report.visit_status = f"остаётся открытым ({reason}). Следующее нажатие его продолжит."
         return
     status: Literal["completed", "rolled_back"] = (
@@ -948,6 +1082,7 @@ def _reboot_and_verify(
     *,
     wrote: bool,
     launcher: str | None,
+    agreed: bool,
 ) -> str:
     """Перезагрузка и приёмка. passed / rolled_back: финальный исход; open: визит продолжится."""
     args, device, report = context.args, context.device, context.report
@@ -969,7 +1104,8 @@ def _reboot_and_verify(
 
     def judged(results: list[InvariantResult]) -> str:
         verdict = _judge(context, ctx, results, directories)
-        if verdict == "rolled_back":
+        language = any(result.key == LOCALE and not result.ok for result in results)
+        if verdict == "rolled_back" or (language and report.rollback):
             _reboot_after_rollback(context, driver)
         return verdict
 
@@ -990,7 +1126,7 @@ def _reboot_and_verify(
         "Перезагрузить магнитолу и проверить, что всё сохранилось? "
         "Оператор подтвердил, что скачанного обновления нет"
     )
-    if not base._confirm(question, assume_yes=args.yes):
+    if not base._confirm(question, assume_yes=agreed):
         report.reboot = f"оператор отказался. {later}"
         return "open"
 
@@ -1019,6 +1155,10 @@ def _reboot_and_verify(
         report.stop = (
             f"Проверка после перезагрузки не выполнена: {problem}. Когда магнитола "
             "загрузится, подключите её и нажмите кнопку ещё раз: программа проверит записанное."
+        )
+        report.retry = (
+            "Дождитесь рабочего стола магнитолы, проверьте кабель USB и нажмите Enter: программа "
+            "проверит записанное."
         )
         return "open"
     report.reboot = "выполнена, магнитола загрузилась, на экране водитель."
@@ -1076,7 +1216,7 @@ def _check_crashes(
     if _attended(context.args):
         base._print()
         base._print(WALK_TEXT)
-        input(WALK_PROMPT)
+        base.ask(WALK_PROMPT)
         walked = read_crashes(device)
         if walked is None:
             report.warnings.append("Журнал падений после обхода экранов не прочитан.")
@@ -1100,9 +1240,10 @@ def _undo_visit(context: _Context, ctx: ActionContext, directories: list[Path], 
     """Откат всего записанного из-за падений и ещё одна перезагрузка."""
     report = context.report
     base._print("Откатываю записанное ...")
+    _note_reboot(context, ctx.device)
     try:
         report.rollback = rollback_runs(directories, ctx=ctx, notify=base._print)
-    except ActionError as exc:
+    except (ActionError, ExecutionError) as exc:
         report.stop = (
             f"Откат прерван: {exc}. Подключите машину и нажмите кнопку ОТКАТ: "
             "он продолжится с того же шага."
@@ -1154,6 +1295,7 @@ def _reboot_after_rollback(context: _Context, driver: int) -> None:
             "не ожил за 5 минут, выключите машину, закройте её на минуту и включите снова."
         )
         return
+    _reboot_note(context).unlink(missing_ok=True)
     report.reboot = (
         report.reboot or "выполнена."
     ) + " После автоотката магнитола перезагружена ещё раз и загрузилась."
@@ -1176,12 +1318,19 @@ def _judge(
     if all(result.ok for result in results):
         return "passed"
     report.invariants_failed = True
-    critical = any(not result.ok and result.key in CRITICAL for result in results)
+    failed = [result for result in results if not result.ok]
+    # Не осталось ничего записанного (или беда у самой системы): визит откачен целиком.
+    critical = any(not result.isolated for result in failed) or (
+        len(to_undo) == len(directories) and any(result.key != AUTONOMY_CHECK for result in failed)
+    )
+    language = any(result.key == LOCALE and not result.ok for result in results)
+    if to_undo:
+        _note_reboot(context, ctx.device)
     if to_undo:
         base._print("Приёмка не пройдена: откатываю записанное ...")
         try:
             report.rollback = rollback_runs(to_undo, ctx=ctx, notify=base._print)
-        except ActionError as exc:
+        except (ActionError, ExecutionError) as exc:
             report.stop = (
                 f"Автооткат прерван: {exc}. Подключите машину и нажмите кнопку ещё раз: "
                 "откат продолжится с того же шага."
@@ -1194,10 +1343,23 @@ def _judge(
             + " Причины перечислены выше."
         )
         return "rolled_back" if to_undo else "open"
-    report.warnings.append(
-        "Расхождения автономности и разрешений: их прогоны откачены, остальное на месте."
-    )
-    return "passed"
+    if language:
+        report.warnings.append(
+            "Язык не закрепился: магнитола при загрузке вернула свой. Настройка языка возвращена "
+            "к прежней, остальное на месте: китайские надписи переводит Той. Нажмите кнопку ещё "
+            "раз, чтобы записать язык снова, или ОТКАТ, чтобы вернуть всё как было."
+        )
+    if all(result.ok or result.key == AUTONOMY_CHECK for result in results):
+        report.warnings.append(
+            "Расхождения автономности и разрешений: их прогоны откачены, остальное на месте."
+        )
+        return "passed"
+    if not language:
+        report.warnings.append(
+            "Часть записанного не сохранилась после перезагрузки: эти модули откачены, остальное "
+            "на месте. Нажмите кнопку ещё раз, чтобы записать их снова."
+        )
+    return "open"
 
 
 # --- разбор аргументов --------------------------------------------------------------------

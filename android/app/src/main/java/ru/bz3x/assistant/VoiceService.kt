@@ -25,6 +25,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Сердце Той: служба на переднем плане держит микрофон, ведёт состояния и связывает слух, облако, руки и голос.
@@ -44,6 +45,7 @@ class VoiceService : Service(), Ear.Listener {
         CALL("Идёт звонок", 0xFF5C6B73.toInt()),
         SLEEP("Сон", 0xFF1A2226.toInt()),
         NO_MIC("Нет микрофона", 0xFFE0745C.toInt()),
+        BROKEN("Слух не загрузился", 0xFFE0745C.toInt()),
     }
 
     private lateinit var ear: Ear
@@ -55,6 +57,10 @@ class VoiceService : Service(), Ear.Listener {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var running = false
     @Volatile private var asleep = false
+    /** Служба остановлена: то, что ещё доделывают её потоки, не открывает микрофон и ничего не рисует. */
+    @Volatile private var gone = false
+    /** Слух не загрузился: микрофон не открывается, работают только набранные команды. */
+    @Volatile private var broken = false
     @Volatile private var pendingCall: Hands.Call? = null
     private var audio: Thread? = null
     private var orb: View? = null
@@ -90,10 +96,25 @@ class VoiceService : Service(), Ear.Listener {
             addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT)
         })
         set(State.LOADING)
-        work.execute {
+        job {
             car.connect()
             mouth.load()
-            ear.load()
+            try {
+                ear.load()
+            } catch (t: Throwable) {
+                Journal.w("ear", "слух не загрузился: $t")
+                broken = true
+            }
+            // Тоя выключили, пока он загружался.
+            if (gone) {
+                mouth.close()
+                car.close()
+                return@job
+            }
+            if (broken) {
+                idle()
+                return@job
+            }
             running = true
             startAudio()
             idle()
@@ -104,13 +125,14 @@ class VoiceService : Service(), Ear.Listener {
         if (!::ear.isInitialized) return START_NOT_STICKY
         when (intent?.action) {
             ACTION_TALK -> talk()
-            ACTION_SAY -> intent.getStringExtra("text")?.let { t -> work.execute { speak(t); idle() } }
+            ACTION_SAY -> intent.getStringExtra("text")?.let { t -> job { speak(t); idle() } }
             ACTION_ASK -> intent.getStringExtra("text")?.let { t -> onCommand(t) }
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        gone = true
         running = false
         try { unregisterReceiver(screen) } catch (_: Exception) {}
         orb?.let { try { getSystemService(WindowManager::class.java).removeView(it) } catch (_: Exception) {} }
@@ -118,14 +140,35 @@ class VoiceService : Service(), Ear.Listener {
         // Очередь команд и синтез не переживают службу: иначе поток держит микрофон и звук после остановки.
         work.shutdownNow()
         if (::mouth.isInitialized) mouth.close()
+        if (::car.isInitialized) car.close()
         super.onDestroy()
+    }
+
+    /**
+     * Работа в очереди службы. Ошибка в ней не роняет приложение: вместе с ним пропал бы и перевод экрана.
+     * После остановки службы очередь закрыта, поздние события отбрасываются.
+     */
+    private fun job(f: () -> Unit) {
+        try {
+            work.execute {
+                try {
+                    f()
+                } catch (t: Throwable) {
+                    Journal.w("toy", "сбой: $t")
+                    if (running || broken) idle()
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+        }
     }
 
     // ---------- состояния ----------
 
     private fun set(s: State) {
+        if (gone) return
         state = s
         main.post {
+            if (gone) return@post
             getSystemService(NotificationManager::class.java).notify(1, note(s))
             showOrb(s)
         }
@@ -133,13 +176,14 @@ class VoiceService : Service(), Ear.Listener {
 
     private fun idle() {
         if (asleep) return set(State.SLEEP)
+        if (broken) return set(State.BROKEN)
         ear.wakeMode()
         set(if (Prefs.wake) State.IDLE else State.READY)
     }
 
     private fun sleep(on: Boolean) {
         asleep = on
-        if (on) { ear.off(); mouth.stop(); set(State.SLEEP) } else if (running) idle()
+        if (on) { ear.off(); mouth.stop(); set(State.SLEEP) } else if (running || broken) idle()
     }
 
     /**
@@ -166,7 +210,7 @@ class VoiceService : Service(), Ear.Listener {
     fun talk() {
         if (!ear.ready || asleep) return
         mouth.stop()
-        work.execute {
+        job {
             mouth.beep()
             ear.commandMode(8000)
             set(State.LISTENING)
@@ -177,7 +221,7 @@ class VoiceService : Service(), Ear.Listener {
 
     override fun onWake() {
         set(State.LISTENING)
-        main.post { work.execute { mouth.beep() } }
+        main.post { job { mouth.beep() } }
     }
 
     override fun onPartial(text: String) {
@@ -188,7 +232,7 @@ class VoiceService : Service(), Ear.Listener {
         val c = pendingCall
         if (c != null) {
             pendingCall = null
-            work.execute { hands.dial(c); set(State.CALL); idle() }
+            job { hands.dial(c); set(State.CALL); idle() }
             return
         }
         main.post { idle() }
@@ -199,14 +243,14 @@ class VoiceService : Service(), Ear.Listener {
         val c = pendingCall
         if (c != null) {
             pendingCall = null
-            work.execute {
+            job {
                 if (Router.parse(text) is Router.Hit.Cancel || Regex("отмен|не надо|не звони|стоп", RegexOption.IGNORE_CASE).containsMatchIn(text)) speak("Не звоню.")
                 else hands.dial(c)
                 idle()
             }
             return
         }
-        work.execute { handle(text) }
+        job { handle(text) }
     }
 
     // ---------- обработка фразы ----------
@@ -252,7 +296,7 @@ class VoiceService : Service(), Ear.Listener {
             set(State.CONFIRM)
             return
         }
-        if (dialog && Prefs.wake && !asleep) {
+        if (dialog && Prefs.wake && !asleep && !broken) {
             ear.commandMode(6000)
             set(State.DIALOG)
         } else idle()
@@ -320,7 +364,7 @@ class VoiceService : Service(), Ear.Listener {
             var rec: AudioRecord? = null
             var zeros = 0L
             val am = getSystemService(AudioManager::class.java)
-            while (running) {
+            while (running && !gone) {
                 try {
                     if (asleep) { rec?.release(); rec = null; Thread.sleep(300); continue }
                     // Пауза звонка: пока идёт разговор по телефону, Той не слушает.

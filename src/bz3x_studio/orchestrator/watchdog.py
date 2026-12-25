@@ -3,14 +3,17 @@
 Перед каждым шагом сторож читает состояние машины:
 * экран (`dumpsys power`, mWakefulness=Awake): иначе пауза, машина засыпает;
 * активный пользователь (`am get-current-user`): иначе пауза;
-* питание CarService (CarPowerManagementService в состоянии ON, если читается);
+* питание CarService (CarPowerManagementService не уходит в сон, если читается);
 * селектор и скорость по VHAL, если свойства читаются: не P или едет, значит пауза;
 * процессы system_server, SystemUI, SurfaceFlinger, CarService и лаунчер: номер
   процесса сменился, значит процесс перезапустился. Два перезапуска за сессию
-  означают, что запись ломает систему: сторож требует отката (RollbackRequired).
+  системного процесса означают, что запись ломает систему: сторож требует отката
+  (RollbackRequired). Лаунчер под другим приложением Android вправе выгрузить сам, о нём
+  только сообщение; его устойчивость проверяет приёмка после перезагрузки.
 
 Пробные шаги (canary) после записи выдерживаются 10 секунд, затем процессы
-проверяются ещё раз.
+проверяются ещё раз. Один перезапуск даёт ещё 10 секунд: процесс, который поднялся и
+держится, работе не мешает.
 """
 
 from __future__ import annotations
@@ -33,6 +36,8 @@ from bz3x_studio.orchestrator.executor import RollbackRequired
 
 CRITICAL_PROCESSES = ("system_server", "com.android.systemui", "surfaceflinger", "com.android.car")
 RESTART_LIMIT = 2
+# WAIT_FOR_VHAL: CarService ещё не получил от машины команду питания, это не сон.
+AWAKE_CPMS = frozenset({"ON", "WAIT_FOR_VHAL"})
 CANARY_SETTLE_S = 10.0
 MAX_SPEED_MPS = 0.5
 _COMPONENT = re.compile(r"^([A-Za-z][\w.]*)/[\w.$]+$", re.MULTILINE)
@@ -100,14 +105,16 @@ class Watchdog:
                 else:
                     self._count(name, "перезапустился")
                 self._pids[name] = pids
-            else:
+            elif name in self._down:
+                # Номер прежний: процесс не падал, не удалось одно чтение pidof.
                 self._down.discard(name)
+                self.restarts[name] -= 1
 
     def _count(self, name: str, what: str) -> None:
         self.restarts[name] = self.restarts.get(name, 0) + 1
         count = self.restarts[name]
         self.notify(f"Сторож: процесс {name} {what} (раз {count}).")
-        if count >= RESTART_LIMIT:
+        if count >= RESTART_LIMIT and name in CRITICAL_PROCESSES:
             raise RollbackRequired(f"процесс {name} перезапускался {count} раза за время записи")
 
     def _vhal(self, prop: StandardProperty) -> str | None:
@@ -136,7 +143,7 @@ class Watchdog:
         cpms = parse_cpms_state(
             self._read("dumpsys", "car_service", "--services", "CarPowerManagementService") or ""
         )
-        if cpms is not None and cpms != "ON":
+        if cpms is not None and cpms not in AWAKE_CPMS:
             return f"Питание CarService в состоянии {cpms}: машина уходит в сон."
         gear = self._vhal(StandardProperty.GEAR_SELECTION)
         if gear is not None and gear.isdigit() and int(gear) != VehicleGear.PARK:
@@ -160,7 +167,11 @@ class Watchdog:
         )
         self.sleep(self.settle_s)
         self.check_processes()
-        restarted = sorted(name for name, count in self.restarts.items() if count)
-        if restarted:
-            raise RollbackRequired("после пробных шагов перезапускался " + ", ".join(restarted))
+        if any(self.restarts.get(name) for name in CRITICAL_PROCESSES):
+            self.notify(f"Был перезапуск: жду ещё {self.settle_s:.0f} с, держится ли система ...")
+            self.sleep(self.settle_s)
+            self.check_processes()
+            down = sorted(self._down & set(CRITICAL_PROCESSES))
+            if down:
+                raise RollbackRequired("после пробных шагов не поднялся " + ", ".join(down))
         return True
