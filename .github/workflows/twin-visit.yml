@@ -301,6 +301,8 @@ jobs:
           D am start --user "$U" -W -n "$PKG/.MeterActivity" > /dev/null || true
           sleep 4
           timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out screencap -p > "$OUT/screen-meter.png" || true
+          status | tee "$OUT/toy-screen-meter.txt"
+          check "в списке приборки остались иероглифы (labels=0)" 'grep -q "labels=0" "$OUT/toy-screen-meter.txt"'
           D settings --user "$U" put system system_locales "$(cat "$OUT/locales-ru.txt")"
           status | tee "$OUT/toy-status-boot.txt"
           check "после перезагрузки Той выключен (on=0)" 'grep -q "on=0" "$OUT/toy-status-boot.txt"'
