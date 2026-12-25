@@ -70,6 +70,11 @@ class ZhTest {
         assertEquals("Закончится примерно: 25 декабря 2:30", real.tr("预计升级完成时间：12月25日 2:30"))
         assertEquals("Обновление займёт около 1 ч 20 мин", real.tr("本次升级预计需要：1小时20分钟"))
         assertEquals("3 января", real.tr("1月3日"))
+        // Окна самого Android: русского в этой прошивке у них нет, а при установке приложений они появляются.
+        assertEquals("Установить это приложение?", real.tr("要安装此应用吗？"))
+        assertEquals("При использовании приложения", real.tr("仅在使用该应用时允许"))
+        assertEquals("Приложения и уведомления", real.tr("应用和通知"))
+        assertEquals("Скорость слишком большая, притормозите", real.tr("车速过快，请减速"))
         val long = lines.map { it.substringBefore('\t').replace("\\n", "\n") }.filter { it.length > 600 }
         for (z in long) assertTrue(z.take(40), real.tr(z) != null)
         val t = System.nanoTime()
