@@ -1,0 +1,33 @@
+name: runs-log
+
+# Состояние последних прогонов и журналы упавших задач в ветку runs-log: их видно через git fetch,
+# без входа в GitHub. Запуск тегом runs-*.
+on:
+  push:
+    tags: ['runs-*']
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  log:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          mkdir "$RUNNER_TEMP/rl" && cd "$RUNNER_TEMP/rl"
+          gh run list --limit 25 --json databaseId,workflowName,headBranch,headSha,status,conclusion,createdAt,updatedAt \
+            --jq '.[] | [.databaseId,.workflowName,.headBranch,.headSha[0:7],.status,.conclusion,.createdAt,.updatedAt] | @tsv' > runs.txt
+          for id in $(awk -F'\t' '$2 ~ /twin-visit|toy-android|toy-release|^ci$/ {print $1}' runs.txt | head -8); do
+            { echo "== $id"; gh run view "$id" --json jobs --jq '.jobs[] | .name as $j | "\($j)\t\(.status)\t\(.conclusion)\t\(.startedAt)", (.steps[] | select(.status != "completed" or (.conclusion != "success" and .conclusion != "skipped")) | "    \(.name)\t\(.status)\t\(.conclusion)\t\(.startedAt)")'; } >> jobs.txt 2>&1 || true
+          done
+          for id in $(awk -F'\t' '$6 == "failure" && $2 != "mt-dict" {print $1}' runs.txt | head -3); do
+            gh run view "$id" --log-failed 2>&1 | tail -150 | cut -c1-400 > "failed-$id.txt" || true
+          done
+          git init -q -b x . && git add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "runs"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/runs-log
