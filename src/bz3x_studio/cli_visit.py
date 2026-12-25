@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Protocol
@@ -78,6 +79,7 @@ from bz3x_studio.orchestrator.actions import (
     DeviceLost,
     describe_action,
 )
+from bz3x_studio.orchestrator.crashes import Crash, looping, new_crashes, read_crashes
 from bz3x_studio.orchestrator.invariants import (
     CRITICAL,
     INVARIANTS_TIMEOUT_S,
@@ -106,6 +108,7 @@ from bz3x_studio.orchestrator.visit import (
     unfinished_runs,
     wait_until_booted,
 )
+from bz3x_studio.orchestrator.watchdog import CRITICAL_PROCESSES
 from bz3x_studio.registry import Vehicle
 
 MODULES = ("center", "cluster", "voice", "apps", "autonomy")
@@ -949,6 +952,7 @@ def _reboot_and_verify(
     args, device, report = context.args, context.device, context.report
     driver = profile.users.driver_user_id
     baseline = take_baseline(device, driver, launcher)
+    crashed_before = read_crashes(device)
     expect_ru = "center" in context.modules
 
     def accept(timeout_s: float) -> list[InvariantResult]:
@@ -1018,7 +1022,94 @@ def _reboot_and_verify(
         return "open"
     report.reboot = "выполнена, магнитола загрузилась, на экране водитель."
     base._print(f"Приёмка: 5 проверок, до {INVARIANTS_TIMEOUT_S:.0f} с ...")
-    return judged(accept(INVARIANTS_TIMEOUT_S))
+    verdict = judged(accept(INVARIANTS_TIMEOUT_S))
+    if verdict != "passed":
+        return verdict
+    return _check_crashes(context, ctx, directories, driver, crashed_before, launcher)
+
+
+WALK_TEXT = (
+    "Теперь проверьте штатные экраны с русским языком. Откройте на магнитоле по очереди: климат, "
+    "сиденья, заряд батареи, настройки машины, камеры, радио, Bluetooth. На каждом подождите "
+    "5 секунд и один раз что-нибудь переключите, например температуру, потом верните как было. "
+    "Подробнее в инструкции на визит, раздел 3, шаг 7."
+)
+WALK_PROMPT = "Прошли все экраны? Нажмите Enter: "
+CRASH_UNDO_QUESTION = (
+    "Вернуть машину в состояние до визита? Да: откат и перезагрузка. Нет: оставить как есть"
+)
+
+
+def _attended(args: argparse.Namespace) -> bool:
+    """Оператор у экрана и отвечает на вопросы (не CI и не --yes)."""
+    return not args.yes and not getattr(args, "non_interactive", False) and sys.stdin.isatty()
+
+
+def _check_crashes(
+    context: _Context,
+    ctx: ActionContext,
+    directories: list[Path],
+    driver: int,
+    before: dict[str, Crash] | None,
+    launcher: str | None,
+) -> str:
+    """Не падают ли приложения магнитолы с новыми настройками. passed / rolled_back / open.
+
+    Интерфейс, служба машины или лаунчер падают по кругу: откат сам. Другое приложение:
+    решает оператор, без него падение остаётся в отчёте.
+    """
+    device, report = context.device, context.report
+    after = read_crashes(device)
+    if before is None or after is None:
+        report.warnings.append(
+            "Журнал падений Android не прочитан: откройте климат, сиденья, заряд и настройки "
+            "машины и убедитесь, что они не закрываются сами."
+        )
+        return "passed"
+    watched = {*CRITICAL_PROCESSES, *([launcher] if launcher else [])}
+    broken = looping(new_crashes(before, after), watched)
+    if broken:
+        report.crashes = [crash.text() for crash in broken]
+        base._print("Важные процессы магнитолы падают: " + "; ".join(report.crashes))
+        return _undo_visit(context, ctx, directories, driver)
+    if _attended(context.args):
+        base._print()
+        base._print(WALK_TEXT)
+        input(WALK_PROMPT)
+        walked = read_crashes(device)
+        if walked is None:
+            report.warnings.append("Журнал падений после обхода экранов не прочитан.")
+        after = walked or after
+    fresh = new_crashes(before, after)
+    if not fresh:
+        report.sections.append(
+            ("Падения приложений", ["После записи ничего не падало (журнал crash Android)."])
+        )
+        return "passed"
+    report.crashes = [crash.text() for crash in fresh]
+    base._print("До записи не падали, а теперь падали:")
+    for line in report.crashes:
+        base._print(f"  {line}")
+    if _attended(context.args) and base._confirm(CRASH_UNDO_QUESTION, assume_yes=False):
+        return _undo_visit(context, ctx, directories, driver)
+    return "passed"
+
+
+def _undo_visit(context: _Context, ctx: ActionContext, directories: list[Path], driver: int) -> str:
+    """Откат всего записанного из-за падений и ещё одна перезагрузка."""
+    report = context.report
+    base._print("Откатываю записанное ...")
+    try:
+        report.rollback = rollback_runs(directories, ctx=ctx, notify=base._print)
+    except ActionError as exc:
+        report.stop = (
+            f"Откат прерван: {exc}. Подключите машину и нажмите кнопку ОТКАТ: "
+            "он продолжится с того же шага."
+        )
+        return "open"
+    report.stop = "Приложения магнитолы падали, записанное в этом визите откачено."
+    _reboot_after_rollback(context, driver)
+    return "rolled_back"
 
 
 def _reboot_after_rollback(context: _Context, driver: int) -> None:

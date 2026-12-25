@@ -251,6 +251,9 @@ class FakeCar:
     activities: dict[int, list[str]] = field(default_factory=dict)
     # Русский в прошивке: True/False — таблица строк прочитана, None — настроек bZ3X нет.
     stock_russian: bool | None = None
+    # Буфер crash сейчас и тот, что появится после перезагрузки с русским языком.
+    crash_log: str = ""
+    crash_after_boot: str = ""
     fonts: tuple[str, ...] = ("Roboto-Regular.ttf", "NotoSansCJK-Regular.ttc", "DroidSans.ttf")
     # Содержимое файлов шрифтов: по умолчанию Roboto с полной кириллицей.
     font_files: dict[str, bytes] = field(
@@ -461,6 +464,7 @@ class FakeCar:
             return lost
         self.log.append(argv)
         self.boots += 1
+        self.crash_log = self.crash_after_boot if self.locale() != "zh-CN" else ""
         for state, op, before in reversed(self.appops_unsaved):
             if before is None:
                 state.appops.pop(op, None)
@@ -636,11 +640,18 @@ class FakeCar:
             "cp": self._cp,
             "sync": lambda a: self._ok(a),
             "ime": self._ime,
+            "logcat": self._logcat,
         }
         handler = handlers.get(head)
         if handler is None:
             return self._err(argv, f"/system/bin/sh: {head}: inaccessible or not found", 127)
         return handler(argv)
+
+    def _logcat(self, argv: tuple[str, ...]) -> CommandResult:
+        """Буфер crash; журнал Тоя (-s Toy) у этой машины не читается."""
+        if argv[1:] == ("-b", "crash", "-d"):
+            return self._ok(argv, self.crash_log)
+        return self._err(argv, "logcat: Permission denied", 1)
 
     def _sh(self, argv: tuple[str, ...]) -> CommandResult:
         """sh -c из Фазы 0: число строк с китайским и русским в штатных настройках."""

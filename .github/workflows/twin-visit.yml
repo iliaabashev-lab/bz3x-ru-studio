@@ -178,6 +178,7 @@ jobs:
           check "процесс Тои работает через 90 с" 'D pidof "$PKG" | grep -q "[0-9]"'
           timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" logcat -d -b crash > "$OUT/crash-after-run.txt" 2>&1 || true
           check "падений Тои нет (буфер crash)" '! grep -q "$PKG" "$OUT/crash-after-run.txt"'
+          check "кнопка 3 сверила падения приложений" 'grep -q "ничего не падало (журнал crash Android)" "$OUT/run-1.txt"'
           D dumpsys activity services "$PKG" > "$OUT/toy-services.txt" || true
           check "служба голоса запущена" 'grep -q "VoiceService" "$OUT/toy-services.txt"'
           # На bZ3X заводская служба останавливает чужие приложения, оставшиеся в недавних окнах. После запуска
@@ -387,6 +388,27 @@ jobs:
           check "спецвозможности: службы Тои нет, прежние на месте" a11y_ok
           timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" logcat -d -b crash > "$OUT/crash-final.txt" 2>&1 || true
           exit $fail
+
+      - name: Разбор настоящего падения Android (orchestrator/crashes.py)
+        run: |
+          D() { timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell "$@" | tr -d '\r'; }
+          D am start --user "$DRIVER" -W -a android.settings.SETTINGS > /dev/null || true
+          sleep 5
+          D am crash --user "$DRIVER" com.android.car.settings || true
+          sleep 5
+          timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" logcat -b crash -d > "$OUT/crash-real.txt" 2>&1
+          head -5 "$OUT/crash-real.txt"
+          uv run --no-sync python - "$OUT/crash-real.txt" <<'PY'
+          import sys
+          from pathlib import Path
+
+          from bz3x_studio.orchestrator.crashes import parse_crashes
+
+          found = parse_crashes(Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace"))
+          for crash in found.values():
+              print("падение:", crash.text())
+          sys.exit(0 if "com.android.car.settings" in found else "падение настроек не найдено")
+          PY
 
       - name: Снимок экрана и журнал Android
         if: always()

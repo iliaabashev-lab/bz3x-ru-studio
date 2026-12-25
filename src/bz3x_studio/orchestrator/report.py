@@ -54,6 +54,8 @@ class VisitReport:
     invariants: list[str] | None = None
     invariants_failed: bool = False
     rollback: list[str] = field(default_factory=list)
+    # Процессы, которые начали падать после записи (orchestrator/crashes.py).
+    crashes: list[str] = field(default_factory=list)
     visit_status: str | None = None
     warnings: list[str] = field(default_factory=list)
     # Дополнительные разделы (автопилот: ELS27, коды неисправностей до и после).
@@ -75,7 +77,7 @@ class VisitReport:
         """0 готово, 1 записано или сохранилось не всё, 2 остановка."""
         if self.stop:
             return 2
-        return 1 if self.attention else 0
+        return 1 if self.attention or self.crashes else 0
 
     def verdict(self) -> str:
         if self.stop:
@@ -92,6 +94,11 @@ class VisitReport:
             return head + (" Помешает записи: " + "; ".join(attention) + "." if attention else "")
         if attention:
             return "ИТОГ: записано не всё: " + "; ".join(attention) + "."
+        if self.crashes:
+            return (
+                "ИТОГ: всё записано, но часть приложений магнитолы падала (список выше). Проверьте "
+                "их на экране. Если не работают, нажмите кнопку ОТКАТ."
+            )
         skipped = any(
             o.plan.skipped or (o.result is not None and o.result.skipped) for o in self.outcomes
         )
@@ -135,6 +142,7 @@ class VisitReport:
         if self.invariants is not None:
             lines += ["", "Приёмка (5 проверок):"]
             lines += [f"  {item}" for item in self.invariants]
+        _section(lines, "Падали после записи, а раньше нет", self.crashes)
         _section(lines, "Автооткат", self.rollback)
         _section(lines, "Предупреждения", self.warnings)
         for title, items in self.sections:
