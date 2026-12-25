@@ -152,6 +152,7 @@ jobs:
           esac
           # 0: всё записано и пережило перезагрузку. 1 (записано не всё) тоже провал визита.
           [ "$code" -eq 0 ] || exit 1
+          bash .github/scripts/wait_driver.sh
 
       - name: Что записалось и работает ли Той
         run: |
@@ -246,6 +247,7 @@ jobs:
           echo "код выхода: $code"
           [ "$code" -le 1 ] || exit 1
           grep -q "не нужна" "$OUT/run-2.txt" || { echo "повторное нажатие что-то записало"; exit 1; }
+          bash .github/scripts/wait_driver.sh
 
       - name: Кнопка 2 повторно (забирает журнал Тои)
         run: |
@@ -358,6 +360,7 @@ jobs:
           [ "$code" -eq 0 ] || exit 1
           grep -q "ИТОГ: машина возвращена в состояние до программы." "$OUT/undo-1.txt" || exit 1
           grep -q "Перезагрузка: выполнена" "$OUT/undo-1.txt" || exit 1
+          bash .github/scripts/wait_driver.sh
           uv run --no-sync bz3x-studio loc status | tee "$OUT/status-after.txt"
           if grep -E '^  [0-9]+\. (записан|проверен|пишется|откатывается) ' "$OUT/status-after.txt"; then
             echo "после отката остались невозвращённые шаги"; exit 1
@@ -366,6 +369,7 @@ jobs:
           uv run --no-sync $VISIT --undo --wait 120 2>&1 | tee "$OUT/undo-2.txt"
           code=${PIPESTATUS[0]}
           [ "$code" -eq 0 ] && grep -q "Откатывать нечего" "$OUT/undo-2.txt" || exit 1
+          bash .github/scripts/wait_driver.sh
 
       - name: Всё ли вернулось
         run: |
