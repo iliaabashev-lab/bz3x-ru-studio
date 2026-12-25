@@ -6,8 +6,9 @@ name: twin-visit
 # Ключ облака здесь случайный пробный: настоящий ключ в облако не попадает.
 on:
   workflow_dispatch:
+  # Ветка, а не тег: APK двойника подписан разовым ключом, а сборка по тегу без постоянного ключа запрещена.
   push:
-    tags: ['twin-v*']
+    branches: ['twin-run']
 
 permissions:
   contents: read
