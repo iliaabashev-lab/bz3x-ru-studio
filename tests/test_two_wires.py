@@ -226,6 +226,7 @@ def test_adapter_missing_then_plugged(
     plug(monkeypatch, fake)
     ports: list[str] = []
     monkeypatch.setattr(cli_obd, "PORTS", lambda: list(ports))
+    monkeypatch.setattr(cli_autopilot, "ADAPTER_HINT", lambda: "Windows видит устройство.")
     asked = operator(monkeypatch, lambda: ports.append(fake.name))
     assert autopilot(tmp_path, "--only", "center") == 0
     assert len(asked) == 1

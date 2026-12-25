@@ -11,6 +11,7 @@ import pytest
 from bz3x_studio.car.usb_driver import (
     DRIVER_INF,
     AdbInterface,
+    adapter_hint,
     adb_interfaces,
     driver_hint,
     parse_interfaces,
@@ -48,6 +49,29 @@ def test_hint_points_to_driver_folder(tmp_path: Path) -> None:
     assert with_driver is not None
     assert str(tmp_path) in with_driver
     assert "Android ADB Interface" in with_driver
+
+
+def test_adapter_hint_tells_driver_from_cable(monkeypatch: pytest.MonkeyPatch) -> None:
+    answer = {"text": "[]"}
+
+    def windows(argv: Sequence[str], timeout: float) -> CommandResult:
+        return CommandResult(tuple(argv), 0, answer["text"], "")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    nothing = adapter_hint(windows)
+    assert nothing is not None
+    assert "другой порт USB" in nothing
+    answer["text"] = (
+        '{"Name":"FT232R USB UART","PNPDeviceID":"USB\\\\VID_0403&PID_6001\\\\A50285BI",'
+        '"ConfigManagerErrorCode":28}'
+    )
+    seen = adapter_hint(windows)
+    assert seen is not None
+    assert "VID_0403&PID_6001, код 28" in seen
+    assert "A50285BI" not in seen
+    assert "ДРАЙВЕРЫ.cmd" in seen
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert adapter_hint(windows) is None
 
 
 def test_query_failure_is_not_an_error(monkeypatch: pytest.MonkeyPatch) -> None:

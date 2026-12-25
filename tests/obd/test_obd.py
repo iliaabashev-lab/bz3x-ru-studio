@@ -26,7 +26,13 @@ from bz3x_studio.obd.session import (
     read_mcu_serial,
     run_procedure,
 )
-from bz3x_studio.obd.transport import ElmLink, NvmWriteRefused, ObdError, ObdTimeout
+from bz3x_studio.obd.transport import (
+    ElmLink,
+    NoSerialPorts,
+    NvmWriteRefused,
+    ObdError,
+    ObdTimeout,
+)
 from bz3x_studio.obd.uds import PENDING_LIMIT_S, NegativeResponse, UdsClient
 from tests.conftest import VIN_A
 from tests.obd.fake_els27 import FakeELS27, HeadUnit, segment
@@ -130,6 +136,30 @@ def test_adapter_found_on_any_baud(baud: int) -> None:
     assert info.is_stn
     assert fake.commands.count("ATZ") == 1
     assert {"ATE0", "ATL0", "ATS0", "ATH1", "ATAL", "ATCAF1", "ATAT1"} <= set(fake.commands)
+
+
+class FakeChip(FakeELS27):
+    """Драйвер FTDI узнал подделку: на любую запись приходит его строка, адаптер молчит."""
+
+    def write(self, data: bytes) -> None:
+        self._out += b"NON GENUINE DEVICE FOUND!"
+
+
+def test_counterfeit_ftdi_is_named() -> None:
+    with pytest.raises(ObdError, match="поддельный"):
+        connect(FakeChip())
+
+
+def test_no_ports_is_a_separate_error() -> None:
+    with pytest.raises(NoSerialPorts, match="нет USB-COM портов"):
+        open_session(
+            "auto",
+            PROFILE,
+            transport_factory=lambda _port: FakeELS27(),
+            port_lister=list,
+            latency=lambda _port: None,
+            cache_path=None,
+        )
 
 
 def test_elm_without_stn_has_no_ms_can() -> None:

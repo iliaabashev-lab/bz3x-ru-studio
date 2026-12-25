@@ -40,7 +40,7 @@ from bz3x_studio import cli as base
 from bz3x_studio import cli_drivers, cli_obd, cli_visit
 from bz3x_studio.apps.catalog import CatalogError, load_catalog
 from bz3x_studio.bundle import Bundle, find_bundle
-from bz3x_studio.car import windows_drivers
+from bz3x_studio.car import usb_driver, windows_drivers
 from bz3x_studio.car.connect import CAR_ADB_PORT, OTHER_WINDOW, CarConnectError, CarLink
 from bz3x_studio.car.phase0 import Probe, capabilities
 from bz3x_studio.identity import mask_vin, normalize_vin
@@ -58,7 +58,7 @@ from bz3x_studio.obd.session import (
     run_procedure,
     write_probe_report,
 )
-from bz3x_studio.obd.transport import ObdError
+from bz3x_studio.obd.transport import NoSerialPorts, ObdError
 from bz3x_studio.orchestrator.actions import (
     TMP_DIR,
     ActionError,
@@ -188,12 +188,14 @@ STDIN_TTY: Callable[[], bool] = _stdin_tty
 DRIVER_INF = Path("runtime") / "windows-x86_64" / "usb_driver" / "android_winusb.inf"
 DRIVERS_PENDING: Callable[[Path], list[windows_drivers.DriverState]] = windows_drivers.pending
 DRIVERS_INSTALL: Callable[[Bundle], bool] = cli_drivers.ensure_installed
+ADAPTER_HINT: Callable[[], str | None] = usb_driver.adapter_hint
 ADVICE_ADAPTER = (
     "Проверьте ELS27: вставлен в разъём OBD до упора, кабель адаптера в USB ноутбука, "
     "READY включён. Закройте программы, которые держат COM-порт (Car Scanner, ELM-утилиты, "
     "другое окно автопилота). Если в Диспетчере устройств нет «USB Serial Port (COMn)», "
     "закройте окно, запустите ДРАЙВЕРЫ.cmd из папки переноса (интернет не нужен) и "
-    "переподключите кабель ELS27."
+    "переподключите кабель ELS27. Если ELS27 так и не заработает, визит можно сделать без "
+    "него: раздел «ЕСЛИ ELS27 НЕ ЗАРАБОТАЛ» инструкции."
 )
 ADVICE_READY = (
     "Включите READY: нога на тормозе, кнопка START, на приборке READY. Селектор в P, "
@@ -719,7 +721,8 @@ def _open_adapter(args: argparse.Namespace) -> ObdSession:
         try:
             return cli_obd.open_obd(args.obd_port, args.voltage_offset, base._layout())
         except ObdError as exc:
-            if not again(args, str(exc), ADVICE_ADAPTER):
+            seen = ADAPTER_HINT() if isinstance(exc, NoSerialPorts) else None
+            if not again(args, str(exc), f"{seen} {ADVICE_ADAPTER}" if seen else ADVICE_ADAPTER):
                 raise
 
 

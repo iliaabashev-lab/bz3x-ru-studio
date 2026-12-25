@@ -25,7 +25,7 @@ from bz3x_studio.obd.elm import AdapterInfo, Attestation, BusUnavailable, ElmAda
 from bz3x_studio.obd.power import VoltageReading, classify_voltage
 from bz3x_studio.obd.profile import BusName, LoadedProfile, OperationName, ProcedureName
 from bz3x_studio.obd.serial_transport import LATENCY_WARN_ABOVE_MS
-from bz3x_studio.obd.transport import ObdError, Transport, WireRecord
+from bz3x_studio.obd.transport import NoSerialPorts, ObdError, Transport, WireRecord
 from bz3x_studio.obd.uds import (
     FLOW_CONTROL,
     NegativeResponse,
@@ -204,7 +204,7 @@ def open_session(
     cache = read_cache(cache_path) if cache_path else {}
     candidates = _ports(port, cache, port_lister)
     if not candidates:
-        raise ObdError(
+        raise NoSerialPorts(
             "ELS27 не найден: нет USB-COM портов. Подключите адаптер кабелем USB напрямую "
             "(не через Bluetooth) и проверьте драйвер в диспетчере устройств."
         )

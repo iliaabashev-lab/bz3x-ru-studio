@@ -31,11 +31,16 @@ LISTEN_S = 1.5
 MS_CAN_BAUDS = (500000, 250000, 125000)
 LISTEN_POLL_S = 0.5
 _FRAME_LINE = re.compile(r"^[0-9A-F]{3,24}$")
+FAKE_FTDI = "NON GENUINE"  # строка драйвера FTDI для поддельного чипа
 _VOLTS = re.compile(r"(\d{1,2}(?:[.,]\d{1,2})?)\s*V", re.IGNORECASE)
 
 
 class AdapterNotFound(ObdError):
     """Адаптер не ответил ни на одной скорости порта."""
+
+
+class FakeFtdi(AdapterNotFound):
+    """Драйвер FTDI узнал подделку и вместо ответов адаптера отдаёт свою строку."""
 
 
 class CableRejected(ObdError):
@@ -109,9 +114,19 @@ class ElmAdapter:
         transport.reset_input()
         try:
             answer = self.link.command("ATI", HANDSHAKE_TIMEOUT_S)
-        except ObdTimeout:
+        except ObdTimeout as exc:
+            self._refuse_fake(exc.partial)
             return None
+        self._refuse_fake(answer)
         return answer if _is_identity(answer) else None
+
+    def _refuse_fake(self, text: str) -> None:
+        if FAKE_FTDI in text.upper():
+            raise FakeFtdi(
+                f"{self.link.transport.name}: драйвер FTDI пишет «NON GENUINE DEVICE FOUND»: чип "
+                "в адаптере поддельный, и драйвер не пускает к нему программы. С этим адаптером "
+                "на этом ноутбуке работать нельзя."
+            )
 
     def _find_baud(self, order: tuple[int, ...]) -> tuple[int, str]:
         for baud in order:

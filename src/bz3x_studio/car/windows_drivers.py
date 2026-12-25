@@ -7,12 +7,17 @@
 Пакеты:
 - FTDI 2.12.36.20 (ftdibus.inf и ftdiport.inf): чип ELS27, без него нет «USB Serial Port (COMn)»;
 - WCH CH341SER 3.9 (CH341SER.INF): клоны адаптеров на CH340;
+- Silicon Labs CP210x 11.0.0.509 (silabser.inf): клоны адаптеров на CP2102;
 - Google USB Driver r13 (android_winusb.inf): отладка USB для ГУ с кодом производителя Google.
 
-FTDI и WCH скачаны из каталога Центра обновления Microsoft, файлы подписаны Microsoft
-(WHQL); Google USB Driver из dl.google.com. SHA-256 архивов закреплены ниже. pnputil
+FTDI, WCH и Silicon Labs скачаны из каталога Центра обновления Microsoft, пакеты подписаны
+Microsoft (WHQL); Google USB Driver из dl.google.com. SHA-256 архивов закреплены ниже. pnputil
 сам проверяет подпись пакета перед установкой: изменённый файл не встанет. Установлен ли
 пакет, видно по папке `DriverStore\\FileRepository\\<имя inf>_<архитектура>_<хэш>`.
+
+Имени inf мало: в каталоге Microsoft под тем же именем ftdibus.inf лежат и узкие пакеты для
+одного чужого изделия (0403:7001). Обычный FT232R (0403:6001) Windows с таким пакетом не
+узнаёт, поэтому и в папке переноса, и в хранилище Windows проверяются коды USB внутри inf.
 """
 
 from __future__ import annotations
@@ -59,6 +64,7 @@ class DriverPackage:
     cab_sha256: str | None = None
     zip_prefix: str | None = None  # архив zip вместо CAB: папка внутри архива
     publisher: str | None = None  # не WHQL: Windows спросит про этого издателя
+    hardware_ids: tuple[str, ...] = ()  # коды USB, которые обязан знать каждый inf пакета
 
     def path(self, root: Path) -> Path:
         return root.joinpath(*self.folder)
@@ -70,9 +76,10 @@ PACKAGES: tuple[DriverPackage, ...] = (
         "адаптер ELS27 (чип FTDI)",
         (DRIVERS_DIR, "ftdi"),
         ("ftdibus.inf", "ftdiport.inf"),
-        f"{_CATALOG}/d/msdownload/update/driver/drvs/2025/07/"
-        "cd42ae07-8023-4e39-a7a2-94ff8d0c9fe5_b40b4bb5c2b3829d0b2d219ccb79ac6faaadbf3f.cab",
-        "0066749e26e7b3e7cd83c60db45478eae0e84bce5c760325ff1c2da3e1a18d90",
+        f"{_CATALOG}/d/msdownload/update/driver/drvs/2025/10/"
+        "3c6ba1b9-6ca5-4e0a-903e-d60cfcf0c09c_04780a77d96c6214457450540118639a2b542f31.cab",
+        "b9d9e8d3a0de3a0d29886141db3ee87856e0a8edbbeeadaaf52c37d5a2ec51f8",
+        hardware_ids=("VID_0403&PID_6001", "VID_0403&PID_6015"),  # FT232R, FT230X и FT231X
     ),
     DriverPackage(
         "ch341",
@@ -82,6 +89,17 @@ PACKAGES: tuple[DriverPackage, ...] = (
         f"{_CATALOG}/c/msdownload/update/driver/drvs/2024/12/"
         "d148221c-a849-4521-adab-75fe4eeaae9f_a88ef9d328c06688d2addaac6e1a501465c88326.cab",
         "e0ad5d1fbca18e20b3a7a6befacabdc7238c95a6adbffa53e1b24614f2674929",
+        hardware_ids=("VID_1A86&PID_7523",),
+    ),
+    DriverPackage(
+        "cp210x",
+        "клоны адаптера на чипе CP210x",
+        (DRIVERS_DIR, "cp210x"),
+        ("silabser.inf",),
+        f"{_CATALOG}/d/msdownload/update/driver/drvs/2022/03/"
+        "faa375bd-985a-45af-82d5-8c5ac6f1d142_eb854c90e557f3a5286c22a84035d0acd4224aaf.cab",
+        "c295137c774e097911c69ba1163bc65701cddf7af016bcf1ad63ca0736c262e5",
+        hardware_ids=("VID_10C4&PID_EA60",),
     ),
     DriverPackage(
         "android",
@@ -99,7 +117,7 @@ PACKAGES: tuple[DriverPackage, ...] = (
 @dataclass(frozen=True, slots=True)
 class DriverState:
     package: DriverPackage
-    missing_files: tuple[str, ...]  # inf, которых нет в папке переноса
+    missing_files: tuple[str, ...]  # inf, которых нет в папке переноса или они не те
     staged: bool  # все inf пакета уже в хранилище драйверов Windows
 
     @property
@@ -120,17 +138,39 @@ def store_listing(store: Path | None = None) -> frozenset[str] | None:
         return None
 
 
-def is_staged(inf: str, listing: frozenset[str]) -> bool:
+def _knows(path: Path, hardware_ids: Sequence[str]) -> bool | None:
+    """Есть ли в inf все коды USB; None, если файл не прочитать."""
+    try:
+        # inf бывает и в UTF-16: нулевые байты убираются, коды USB всегда латиницей.
+        text = path.read_bytes().replace(b"\0", b"").upper()
+    except OSError:
+        return None
+    return all(item.upper().encode("ascii") in text for item in hardware_ids)
+
+
+def is_staged(
+    inf: str,
+    listing: frozenset[str],
+    hardware_ids: Sequence[str] = (),
+    store: Path | None = None,
+) -> bool:
     prefix = inf.lower() + "_"
-    return any(name.startswith(prefix) for name in listing)
+    names = [name for name in listing if name.startswith(prefix)]
+    if not hardware_ids:
+        return bool(names)
+    folder = store or driver_store()
+    # Файл в хранилище не читается: верим имени папки, визит из-за этого не держим.
+    return any(_knows(folder / name / inf, hardware_ids) is not False for name in names)
 
 
 def check(root: Path, listing: frozenset[str] | None) -> list[DriverState]:
     states: list[DriverState] = []
     for package in PACKAGES:
         folder = package.path(root)
-        missing = tuple(inf for inf in package.infs if not (folder / inf).is_file())
-        staged = listing is not None and all(is_staged(inf, listing) for inf in package.infs)
+        missing = tuple(i for i in package.infs if not _knows(folder / i, package.hardware_ids))
+        staged = listing is not None and all(
+            is_staged(inf, listing, package.hardware_ids) for inf in package.infs
+        )
         states.append(DriverState(package, missing, staged))
     return states
 
@@ -184,6 +224,14 @@ def pending(root: Path) -> list[DriverState]:
     return [state for state in check(root, listing) if state.needs_install]
 
 
+def absent(root: Path) -> list[DriverState]:
+    """Пакеты, которых нет ни в Windows, ни в папке переноса: ставить у машины нечего."""
+    if sys.platform != "win32":
+        return []
+    states = check(root, store_listing())
+    return [state for state in states if state.missing_files and not state.staged]
+
+
 def status_lines(states: Sequence[DriverState], root: Path) -> list[str]:
     lines: list[str] = []
     for state in states:
@@ -192,7 +240,10 @@ def status_lines(states: Sequence[DriverState], root: Path) -> list[str]:
             lines.append(f"  ДА   {title}: стоит в Windows")
         elif state.missing_files:
             where = state.package.path(root)
-            lines.append(f"  НЕТ  {title}: в {where} нет {', '.join(state.missing_files)}")
+            lines.append(
+                f"  НЕТ  {title}: в {where} нет нужного {', '.join(state.missing_files)}, "
+                "скопируйте папку переноса заново"
+            )
         else:
             lines.append(f"  НЕТ  {title}: лежит в папке переноса, в Windows не установлен")
     return lines
@@ -364,7 +415,7 @@ def fetch(
         if package.cab_url is None or package.cab_sha256 is None:
             continue
         target = package.path(root)
-        if all((target / inf).is_file() for inf in package.infs):
+        if all(_knows(target / inf, package.hardware_ids) for inf in package.infs):
             lines.append(f"{package.title}: уже в {target}")
             continue
         with tempfile.TemporaryDirectory(prefix="bz3x-driver-") as folder:
@@ -381,9 +432,9 @@ def fetch(
                 _unzip(cab, unpacked, package.zip_prefix)
             else:
                 expand(cab, unpacked)
-            missing = [inf for inf in package.infs if not (unpacked / inf).is_file()]
+            missing = [i for i in package.infs if not _knows(unpacked / i, package.hardware_ids)]
             if missing:
-                raise ValueError(f"{package.title}: в архиве нет {', '.join(missing)}")
+                raise ValueError(f"{package.title}: в архиве нет нужного {', '.join(missing)}")
             if target.exists():
                 shutil.rmtree(target)
             target.parent.mkdir(parents=True, exist_ok=True)

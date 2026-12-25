@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -9,11 +10,13 @@ import pytest
 from bz3x_studio import cli_obd, cli_selfcheck
 from bz3x_studio.apps.catalog import add_app, load_catalog
 from bz3x_studio.bundle import find_bundle
+from bz3x_studio.car import windows_drivers
 from bz3x_studio.car.connect import AdbDevice, CarConnectError
 from bz3x_studio.cli import main
 from bz3x_studio.cli_visit import asset_check
 from bz3x_studio.obd.power import LaptopPower
 from tests.apk_builder import assistant_apk
+from tests.driver_files import lay_out
 
 
 class Link:
@@ -51,7 +54,9 @@ def ready(bundle: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         pytest.fail("самопроверка не открывает порт")
 
     monkeypatch.setattr(cli_obd, "TRANSPORT", forbidden)
-    return find_bundle().root
+    root = find_bundle().root
+    lay_out(root)
+    return root
 
 
 def test_ready_laptop(ready: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -99,7 +104,21 @@ def test_missing_adapter_is_only_a_note(
 ) -> None:
     monkeypatch.setattr(cli_obd, "PORTS", list)
     assert main(["selfcheck"]) == 0
-    assert "Последовательных портов нет" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Последовательных портов нет" in out
+    assert "только у машины, это нормально" in out
+
+
+def test_wrong_driver_package_in_the_folder_stops(
+    ready: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(windows_drivers, "driver_store", lambda: ready / "no-store")
+    inf = ready / "drivers" / "ftdi" / "ftdibus.inf"
+    inf.write_text("USB\\VID_0403&PID_7001\n", encoding="ascii")
+    monkeypatch.setattr(cli_selfcheck, "CHECKS", (cli_selfcheck._drivers,))
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert main(["selfcheck"]) == 2
+    assert "нет нужных драйверов: адаптер ELS27 (чип FTDI)" in capsys.readouterr().out
 
 
 def test_launchers_call_selfcheck() -> None:

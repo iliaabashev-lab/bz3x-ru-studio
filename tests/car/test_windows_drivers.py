@@ -16,16 +16,7 @@ import pytest
 from bz3x_studio import cli_autopilot, cli_drivers
 from bz3x_studio.bundle import Bundle
 from bz3x_studio.car import windows_drivers as drivers
-
-
-def lay_out(root: Path, *, android: bool = True) -> None:
-    for package in drivers.PACKAGES:
-        if package.key == "android" and not android:
-            continue
-        folder = package.path(root)
-        folder.mkdir(parents=True, exist_ok=True)
-        for inf in package.infs:
-            (folder / inf).write_text("[Version]\n", encoding="ascii")
+from tests.driver_files import lay_out
 
 
 def test_staged_by_driver_store_folder_names(tmp_path: Path) -> None:
@@ -44,7 +35,36 @@ def test_staged_by_driver_store_folder_names(tmp_path: Path) -> None:
     lines = drivers.status_lines(drivers.check(tmp_path, listing), tmp_path)
     assert lines[0].startswith("  ДА   адаптер ELS27")
     assert "в Windows не установлен" in lines[1]
-    assert "нет android_winusb.inf" in lines[2]
+    assert "в Windows не установлен" in lines[2]
+    assert "нет нужного android_winusb.inf" in lines[3]
+
+
+def test_narrow_ftdi_package_is_not_enough(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Пакет с тем же именем inf, но для чужого кода 0403:7001: обычный ELS27 с ним не виден."""
+    root, store = tmp_path / "folder", tmp_path / "store"
+    lay_out(root)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(drivers, "driver_store", lambda: store)
+    for inf in ("ftdibus.inf", "ftdiport.inf"):
+        staged = store / f"{inf}_amd64_old"
+        staged.mkdir(parents=True)
+        (staged / inf).write_text("USB\\VID_0403&PID_7001\n", encoding="ascii")
+    assert "ftdi" in [s.package.key for s in drivers.pending(root)], "старый в Windows не в счёт"
+    for inf in ("ftdibus.inf", "ftdiport.inf"):
+        fresh = store / f"{inf}_amd64_new"
+        fresh.mkdir()
+        text = "USB\\VID_0403&PID_6001\nUSB\\VID_0403&PID_6015\n"
+        (fresh / inf).write_text(text, encoding="utf-16")
+    assert "ftdi" not in [s.package.key for s in drivers.pending(root)]
+    assert drivers.absent(root) == []
+
+    folder = root / "drivers" / "ftdi"
+    (folder / "ftdibus.inf").write_text("USB\\VID_0403&PID_7001\n", encoding="ascii")
+    monkeypatch.setattr(drivers, "driver_store", lambda: tmp_path / "empty")
+    lost = drivers.absent(root)
+    assert [(s.package.key, s.missing_files) for s in lost] == [("ftdi", ("ftdibus.inf",))]
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert drivers.absent(root) == []
 
 
 def test_install_calls_pnputil_for_each_missing_inf(
@@ -60,11 +80,12 @@ def test_install_calls_pnputil_for_each_missing_inf(
 
     lines = drivers.install(tmp_path, runner)
     infs = [Path(call[2]).name for call in calls]
-    assert infs == ["ftdibus.inf", "ftdiport.inf", "android_winusb.inf"], "CH341 уже стоит"
+    wanted = ["ftdibus.inf", "ftdiport.inf", "silabser.inf", "android_winusb.inf"]
+    assert infs == wanted, "CH341 уже стоит"
     assert all(call[1] == "/add-driver" and call[3] == "/install" for call in calls)
     assert lines[0].endswith("ftdibus.inf: готово"), "код 259: устройства нет, пакет добавлен"
-    assert "ошибка, код 5" in lines[2]
-    assert "Отказано в доступе." in lines[3]
+    assert "ошибка, код 5" in lines[3]
+    assert "Отказано в доступе." in lines[4]
 
 
 def test_google_prompt_waits_longer_and_explains_timeout(
@@ -74,7 +95,9 @@ def test_google_prompt_waits_longer_and_explains_timeout(
     monkeypatch.setattr(
         drivers,
         "store_listing",
-        lambda store=None: frozenset({"ftdibus.inf_x", "ftdiport.inf_x", "ch341ser.inf_x"}),
+        lambda store=None: frozenset(
+            {"ftdibus.inf_x", "ftdiport.inf_x", "ch341ser.inf_x", "silabser.inf_x"}
+        ),
     )
     timeouts: list[float] = []
     told: list[str] = []
@@ -98,7 +121,8 @@ def test_pending_only_on_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(sys, "platform", "linux")
     assert drivers.pending(tmp_path) == []
     monkeypatch.setattr(sys, "platform", "win32")
-    assert [s.package.key for s in drivers.pending(tmp_path)] == ["ftdi", "ch341", "android"]
+    keys = [s.package.key for s in drivers.pending(tmp_path)]
+    assert keys == ["ftdi", "ch341", "cp210x", "android"]
     monkeypatch.setattr(drivers, "store_listing", lambda store=None: None)
     assert drivers.pending(tmp_path) == [], "хранилище не читается: не мешать визиту"
 
@@ -124,6 +148,7 @@ def test_fetch_checks_sha_and_keeps_ready_folders(
             ("ftdibus.inf",),
             "https://x/cab",
             hashlib.sha256(cab).hexdigest(),
+            hardware_ids=("VID_0403&PID_6001",),
         ),
         drivers.DriverPackage(
             "android",
@@ -141,8 +166,10 @@ def test_fetch_checks_sha_and_keeps_ready_folders(
     def download(url: str, target: Path) -> None:
         target.write_bytes(payload[url])
 
+    inside = {"text": "USB\\VID_0403&PID_6001"}
+
     def expand(_cab: Path, target: Path) -> None:
-        (target / "ftdibus.inf").write_text("inf", encoding="ascii")
+        (target / "ftdibus.inf").write_text(inside["text"], encoding="ascii")
 
     lines = drivers.fetch(tmp_path, download=download, expand=expand)
     assert (tmp_path / "drivers" / "ftdi" / "ftdibus.inf").is_file()
@@ -151,8 +178,16 @@ def test_fetch_checks_sha_and_keeps_ready_folders(
     again = drivers.fetch(tmp_path, download=download, expand=expand)
     assert all("уже в" in line for line in again), "готовые папки не перезаписываются"
 
+    ready = tmp_path / "drivers" / "ftdi" / "ftdibus.inf"
+    ready.write_text("USB\\VID_0403&PID_7001", encoding="ascii")
+    drivers.fetch(tmp_path, download=download, expand=expand)
+    assert "6001" in ready.read_text(encoding="ascii"), "узкий пакет заменён нужным"
+    ready.unlink()
+    inside["text"] = "USB\\VID_0403&PID_7001"
+    with pytest.raises(ValueError, match="нет нужного"):
+        drivers.fetch(tmp_path, download=download, expand=expand)
+
     payload["https://x/cab"] = b"tampered"
-    (tmp_path / "drivers" / "ftdi" / "ftdibus.inf").unlink()
     with pytest.raises(ValueError, match="SHA-256"):
         drivers.fetch(tmp_path, download=download, expand=expand)
 
@@ -187,7 +222,13 @@ def test_ensure_installed_elevates_and_reports_cancel(
             frozenset()
             if state["left"]
             else frozenset(
-                {"ftdibus.inf_a", "ftdiport.inf_a", "ch341ser.inf_a", "android_winusb.inf_a"}
+                {
+                    "ftdibus.inf_a",
+                    "ftdiport.inf_a",
+                    "ch341ser.inf_a",
+                    "silabser.inf_a",
+                    "android_winusb.inf_a",
+                }
             )
         ),
     )

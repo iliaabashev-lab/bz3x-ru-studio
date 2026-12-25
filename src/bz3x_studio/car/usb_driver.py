@@ -20,11 +20,23 @@ from bz3x_studio.twin.runner import Executor, subprocess_executor
 
 ADB_CLASS = "USB\\Class_ff&SubClass_42&Prot_01"
 DRIVER_INF = "android_winusb.inf"
+USB_PREFIX = "USB\\"
 _QUERY = (
     "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
     "$found=@(Get-CimInstance Win32_PnPEntity | Where-Object { $_.CompatibleID -contains '"
     + ADB_CLASS
     + "' } | Select-Object Name,PNPDeviceID,ConfigManagerErrorCode);"
+    "ConvertTo-Json -Compress -InputObject $found"
+)
+
+
+# USB-устройства, которые Windows видит, но запустить не может: чаще всего нет драйвера.
+_BROKEN_QUERY = (
+    "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+    "$found=@(Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode <> 0' | "
+    "Where-Object { $_.PNPDeviceID -like 'USB\\VID_*' -and -not ($_.CompatibleID -contains '"
+    + ADB_CLASS
+    + "') } | Select-Object Name,PNPDeviceID,ConfigManagerErrorCode);"
     "ConvertTo-Json -Compress -InputObject $found"
 )
 
@@ -68,11 +80,10 @@ def parse_interfaces(text: str) -> list[AdbInterface]:
     return found
 
 
-def adb_interfaces(executor: Executor = subprocess_executor) -> list[AdbInterface] | None:
-    """Интерфейсы отладки USB, которые видит Windows. None: не Windows или запрос не удался."""
+def _ask_windows(query: str, executor: Executor) -> list[AdbInterface] | None:
     if sys.platform != "win32":
         return None
-    argv = [_powershell(), "-NoProfile", "-NonInteractive", "-Command", _QUERY]
+    argv = [_powershell(), "-NoProfile", "-NonInteractive", "-Command", query]
     try:
         result = executor(argv, 60)
         if result.returncode != 0:
@@ -80,6 +91,33 @@ def adb_interfaces(executor: Executor = subprocess_executor) -> list[AdbInterfac
         return parse_interfaces(result.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
+
+
+def adb_interfaces(executor: Executor = subprocess_executor) -> list[AdbInterface] | None:
+    """Интерфейсы отладки USB, которые видит Windows. None: не Windows или запрос не удался."""
+    return _ask_windows(_QUERY, executor)
+
+
+def adapter_hint(executor: Executor = subprocess_executor) -> str | None:
+    """COM-портов нет: видит ли Windows адаптер вообще. None: не Windows или запрос не удался."""
+    broken = _ask_windows(_BROKEN_QUERY, executor)
+    if broken is None:
+        return None
+    if not broken:
+        return (
+            "Windows не видит на USB ни одного устройства без драйвера, то есть адаптера она не "
+            "видит совсем: переткните кабель ELS27, возьмите другой порт USB или другой кабель."
+        )
+    shown = "; ".join(
+        f"{item.device_id.removeprefix(USB_PREFIX)[:17]}, код {item.error_code}"
+        for item in broken[:3]
+    )
+    return (
+        f"Windows видит USB-устройство, которое не работает ({shown}): похоже, это ELS27 без "
+        "драйвера. Запустите ДРАЙВЕРЫ.cmd и переподключите кабель ELS27. Не помогло: раздайте "
+        "ноутбуку интернет с телефона по Wi-Fi, откройте Параметры Windows → Центр обновления → "
+        "«Проверить наличие обновлений», подождите 5 минут и переподключите кабель."
+    )
 
 
 def driver_hint(interfaces: list[AdbInterface] | None, driver_dir: Path) -> str | None:

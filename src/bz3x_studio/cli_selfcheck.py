@@ -134,8 +134,9 @@ def _obd(_: Bundle) -> Iterable[Verdict]:
     else:
         yield Verdict(
             WARN,
-            "Последовательных портов нет. Воткните ELS27 в ноутбук и повторите: его порт должен "
-            "появиться и без машины.",
+            "Последовательных портов нет: ELS27 сейчас не подключён. Если он будет только у "
+            "машины, это нормально. Если он воткнут, ноутбук его не видит: нажмите ДРАЙВЕРЫ.cmd "
+            "и смените порт USB.",
         )
 
 
@@ -143,6 +144,10 @@ def _drivers(bundle: Bundle) -> Iterable[Verdict]:
     if sys.platform != "win32":
         yield Verdict(OK, "Драйверы ELS27 и отладки USB встроены в систему.")
         return
+    absent = windows_drivers.absent(bundle.root)
+    if absent:
+        names = ", ".join(f"{s.package.title} ({', '.join(s.missing_files)})" for s in absent)
+        yield Verdict(STOP, f"В папке нет нужных драйверов: {names}. Скопируйте папку заново.")
     waiting = [state.package.title for state in windows_drivers.pending(bundle.root)]
     if waiting:
         yield Verdict(
@@ -150,7 +155,7 @@ def _drivers(bundle: Bundle) -> Iterable[Verdict]:
             f"В Windows не установлено: {', '.join(waiting)}. Нажмите ДРАЙВЕРЫ.cmd сейчас, "
             "интернет не нужен.",
         )
-    else:
+    elif not absent:
         yield Verdict(OK, "Драйверы ELS27 и отладки USB стоят в Windows.")
 
 

@@ -125,11 +125,12 @@ CarUi ([docs/CARUI.md](docs/CARUI.md)). Модели скачивает
 
 | Пакет | Папка | Источник, SHA-256 архива |
 |---|---|---|
-| FTDI 2.12.36.20 (ELS27) | `drivers/ftdi` | каталог Центра обновления Microsoft, `0066749e…1a18d90` |
+| FTDI 2.12.36.20 (ELS27; коды 0403:6001, 0403:6015 и другие) | `drivers/ftdi` | каталог Центра обновления Microsoft, `b9d9e8d3…a2ec51f8` |
 | WCH CH341SER 3.9 (клоны на CH340) | `drivers/ch341` | каталог Центра обновления Microsoft, `e0ad5d1f…f2674929` |
+| Silicon Labs CP210x 11.0.0.509 (клоны на CP2102) | `drivers/cp210x` | каталог Центра обновления Microsoft, `c295137c…36c262e5` |
 | Google USB Driver r13 (отладка ГУ) | `runtime/windows-x86_64/usb_driver` | dl.google.com, `360b01d3…f5e9e0b` |
 
-FTDI и WCH подписаны Microsoft (WHQL), Google USB Driver подписан Google LLC.
+FTDI, WCH и Silicon Labs подписаны Microsoft (WHQL), Google USB Driver подписан Google LLC.
 `bz3x-studio drivers fetch` скачивает их заново и сверяет SHA-256
 (scripts/make-transfer.ps1 делает это сам). ГУ с кодом производителя не Google
 драйвер Google не узнаёт: тогда программа у машины пишет по шагам «Установить с
