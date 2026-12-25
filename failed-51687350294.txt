@@ -1,0 +1,150 @@
+apk / build	UNKNOWN STEP	2026-12-24T23:36:36.3147266Z > Task :app:parseReleaseLocalResources
+apk / build	UNKNOWN STEP	2026-12-24T23:36:36.4170299Z > Task :app:processReleaseMainManifest
+apk / build	UNKNOWN STEP	2026-12-24T23:36:36.5162634Z > Task :app:processReleaseManifest
+apk / build	UNKNOWN STEP	2026-12-24T23:36:36.5187125Z > Task :app:processReleaseManifestForPackage
+apk / build	UNKNOWN STEP	2026-12-24T23:36:36.5246986Z > Task :app:javaPreCompileRelease
+apk / build	UNKNOWN STEP	2026-12-24T23:36:36.6157429Z > Task :app:preReleaseUnitTestBuild UP-TO-DATE
+apk / build	UNKNOWN STEP	2026-12-24T23:36:36.6176537Z > Task :app:javaPreCompileReleaseUnitTest
+apk / build	UNKNOWN STEP	2026-12-24T23:36:36.8147702Z > Task :app:processReleaseResources
+apk / build	UNKNOWN STEP	2026-12-24T23:37:06.0149850Z 
+apk / build	UNKNOWN STEP	2026-12-24T23:37:06.0150946Z > Task :app:compileReleaseKotlin
+apk / build	UNKNOWN STEP	2026-12-24T23:37:06.0176841Z w: file:///home/runner/work/bz3x-ru-studio/bz3x-ru-studio/android/app/src/main/java/com/k2fsa/sherpa/onnx/Tts.kt:287:5 Parameter 'dictDir' is never used
+apk / build	UNKNOWN STEP	2026-12-24T23:37:06.0193396Z w: file:///home/runner/work/bz3x-ru-studio/bz3x-ru-studio/android/app/src/main/java/ru/bz3x/assistant/CarApi.kt:143:28 'getMinValue(Int): T!' is deprecated. Deprecated in Java
+apk / build	UNKNOWN STEP	2026-12-24T23:37:06.0213564Z w: file:///home/runner/work/bz3x-ru-studio/bz3x-ru-studio/android/app/src/main/java/ru/bz3x/assistant/CarApi.kt:144:28 'getMaxValue(Int): T!' is deprecated. Deprecated in Java
+apk / build	UNKNOWN STEP	2026-12-24T23:37:06.0233865Z w: file:///home/runner/work/bz3x-ru-studio/bz3x-ru-studio/android/app/src/main/java/ru/bz3x/assistant/Hands.kt:311:39 'getDefaultAdapter(): BluetoothAdapter!' is deprecated. Deprecated in Java
+apk / build	UNKNOWN STEP	2026-12-24T23:37:06.0252874Z w: file:///home/runner/work/bz3x-ru-studio/bz3x-ru-studio/android/app/src/main/java/ru/bz3x/assistant/ScreenRu.kt:261:33 'getParcelableArray(String?): Array<(out) Parcelable!>?' is deprecated. Deprecated in Java
+apk / build	UNKNOWN STEP	2026-12-24T23:37:06.1147094Z 
+apk / build	UNKNOWN STEP	2026-12-24T23:37:06.1166958Z > Task :app:compileReleaseJavaWithJavac NO-SOURCE
+apk / build	UNKNOWN STEP	2026-12-24T23:37:06.2147572Z > Task :app:bundleReleaseClassesToCompileJar
+apk / build	UNKNOWN STEP	2026-12-24T23:37:06.2148452Z > Task :app:bundleReleaseClassesToRuntimeJar
+apk / build	UNKNOWN STEP	2026-12-24T23:37:07.2155816Z > Task :app:processReleaseJavaRes
+apk / build	UNKNOWN STEP	2026-12-24T23:37:08.1146648Z > Task :app:compileReleaseUnitTestKotlin
+apk / build	UNKNOWN STEP	2026-12-24T23:37:08.1156686Z > Task :app:compileReleaseUnitTestJavaWithJavac NO-SOURCE
+apk / build	UNKNOWN STEP	2026-12-24T23:37:08.1176532Z > Task :app:processReleaseUnitTestJavaRes
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.2167201Z > Task :app:testReleaseUnitTest
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.2180736Z gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run-1798155380157.json
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.2200207Z 
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.2212807Z BUILD SUCCESSFUL in 56s
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.2213360Z 24 actionable tasks: 24 executed
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5951752Z ##[group]Run bash android/fetch.sh
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5952038Z ^[[36;1mbash android/fetch.sh^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5992657Z shell: /usr/bin/bash -e {0}
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5992896Z env:
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5993070Z   TOY_ABIS: arm64-v8a,x86_64
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5993362Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5993736Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5994062Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5994309Z   GRADLE_USER_HOME: /home/runner/.gradle
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5994558Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5994801Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5995140Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5995501Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5995799Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+apk / build	UNKNOWN STEP	2026-12-24T23:37:11.5996265Z ##[endgroup]
+apk / build	UNKNOWN STEP	2026-12-24T23:37:12.0144015Z 2ff63469a71cb6009aa2e3ed5f4a670f8abdcbe4bb9ffd23776afc792a6b4f44  /tmp/tmp.TwP4SGOapW/lib.tar.bz2
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9195745Z total 31196
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9196610Z drwxr-xr-x 2 runner runner     4096 Dec 24 23:37 .
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9197281Z drwxr-xr-x 3 runner runner     4096 Dec 24 23:37 ..
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9197900Z -rw-r--r-- 1 runner runner 22249560 Dec 24 23:37 libonnxruntime.so
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9198616Z -rw-r--r-- 1 runner runner  4465168 Dec 24 23:37 libsherpa-onnx-c-api.so
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9199319Z -rw-r--r-- 1 runner runner   440688 Dec 24 23:37 libsherpa-onnx-cxx-api.so
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9202465Z -rw-r--r-- 1 runner runner  4771760 Dec 24 23:37 libsherpa-onnx-jni.so
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9430566Z total 35312
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9431095Z drwxr-xr-x 2 runner runner     4096 Dec 24 23:37 .
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9431724Z drwxr-xr-x 4 runner runner     4096 Dec 24 23:37 ..
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9432452Z -rw-r--r-- 1 runner runner 25581120 Dec 24 23:37 libonnxruntime.so
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9433124Z -rw-r--r-- 1 runner runner  4927096 Dec 24 23:37 libsherpa-onnx-c-api.so
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9433815Z -rw-r--r-- 1 runner runner   436952 Dec 24 23:37 libsherpa-onnx-cxx-api.so
+apk / build	UNKNOWN STEP	2026-12-24T23:37:15.9434490Z -rw-r--r-- 1 runner runner  5201192 Dec 24 23:37 libsherpa-onnx-jni.so
+apk / build	UNKNOWN STEP	2026-12-24T23:37:16.3615091Z 6ba68a01ff3c5445aaf2d61e9b97b026f1149dcc9049d11af3f44f55176341d8  /tmp/tmp.TwP4SGOapW/kws.tar.bz2
+apk / build	UNKNOWN STEP	2026-12-24T23:37:19.3683246Z 20e41e160efa6f2460a7ef6554cdbbb9e8fffb2b92e6bc708e9406bd8b9256ea  /tmp/tmp.TwP4SGOapW/asr.tar.bz2
+apk / build	UNKNOWN STEP	2026-12-24T23:37:30.7228333Z 0690b1cad01f86e8db9ba988af24898bdc1af774e23cb2e46b9c730269b6fd83  /tmp/tmp.TwP4SGOapW/tts.tar.bz2
+apk / build	UNKNOWN STEP	2026-12-24T23:37:34.6727691Z 142de7570b3de5b3035ce111a89c228e80e6085273731d944093ddf24fa539cd  app/src/main/assets/models/asr/tokens.txt
+apk / build	UNKNOWN STEP	2026-12-24T23:37:34.8161052Z d5fea8df94263c285e54b21e5774b707c707192d3bdbeffd7b1eb07fb6743b35  app/src/main/assets/models/asr/model.int8.onnx
+apk / build	UNKNOWN STEP	2026-12-24T23:37:34.8195205Z b55784b071ab7512eab4c7c44e4f5478284ef33c83562cc6a249b972515a31e5  app/src/main/assets/models/kws/joiner.int8.onnx
+apk / build	UNKNOWN STEP	2026-12-24T23:37:34.8239753Z 89b3088a9e20e1ef7f2e85ce1a3478afe6a9c4ac57369cabcc4beb8e95328ea0  app/src/main/assets/models/kws/decoder.onnx
+apk / build	UNKNOWN STEP	2026-12-24T23:37:34.8434030Z e0db705e94ec35d803b1df4f40cda23d064e1142977c80ab288430b109777a9d  app/src/main/assets/models/kws/encoder.int8.onnx
+apk / build	UNKNOWN STEP	2026-12-24T23:37:34.8463070Z 93bbbc0bae6b78c0bbb743d4aa9fded3bb5ff3aac5f0200e3a769a5a05e0fdf6  app/src/main/assets/models/kws/tokens.txt
+apk / build	UNKNOWN STEP	2026-12-24T23:37:34.8490309Z 87c8ef66eae5473ed0cc0366b3964c736ca6c5f676c979522ea31234e47430b9  app/src/main/assets/models/tts/tokens.txt
+apk / build	UNKNOWN STEP	2026-12-24T23:37:34.8924944Z 3cb25352186ef2ae116f994ca4a06444a07c11187c8aa1c9e3e64aafea99b054  app/src/main/assets/models/tts/model.onnx
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.0667110Z 321M	app/src/main/assets
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2233818Z ##[group]Run if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2234257Z ^[[36;1mif [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2234607Z ^[[36;1m  # Пробелы и переводы строк при вставке в форму секрета не ломают ключ.^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2234951Z ^[[36;1m  B64=$(printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]')^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2235267Z ^[[36;1m  PASS=$(printf '%s' "$KEYSTORE_PASS" | tr -d '\r\n')^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2235627Z ^[[36;1m  # О секретах в журнал идут только длины и признак начала «MII» (у base64 от PKCS12).^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2236189Z ^[[36;1m  MII=$([ "${B64:0:3}" = MII ] && echo да || echo нет)^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2236547Z ^[[36;1m  if ! printf '%s' "$B64" | base64 -d > "$RUNNER_TEMP/toy.jks" 2>/dev/null; then^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2237100Z ^[[36;1m    echo "::error::TOY_KEYSTORE_B64 не base64 (длина ${#B64} знаков, начало MII: $MII): вставьте содержимое TOY_KEYSTORE_B64.txt целиком."^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2237481Z ^[[36;1m    exit 1^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2237658Z ^[[36;1m  fi^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2237930Z ^[[36;1m  export TOY_KEYSTORE="$RUNNER_TEMP/toy.jks" TOY_KEYSTORE_PASS="$PASS"^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2238318Z ^[[36;1m  export TOY_KEY_ALIAS="${KEY_ALIAS:-toy}" TOY_KEY_PASS="${KEY_PASS:-$PASS}"^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2238698Z ^[[36;1m  # Ключ проверяется до Gradle: иначе сбой виден только как исключение упаковки APK.^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2239235Z ^[[36;1m  if ! keytool -list -keystore "$TOY_KEYSTORE" -storetype PKCS12 -storepass "$PASS" -alias "$TOY_KEY_ALIAS" > "$RUNNER_TEMP/keytool.txt" 2>&1; then^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2239803Z ^[[36;1m    SIZE=$(stat -c%s "$TOY_KEYSTORE"); HEAD=$(head -c 2 "$TOY_KEYSTORE" | od -An -tx1 | tr -d ' ')^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2240319Z ^[[36;1m    echo "Хранилище: ${SIZE} байт, начало ${HEAD} (у PKCS12 30 82), TOY_KEYSTORE_B64 ${#B64} знаков, начало MII: $MII, пароль ${#PASS} знаков."^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2240773Z ^[[36;1m    sed 's/^/keytool: /' "$RUNNER_TEMP/keytool.txt" | head -3^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2241325Z ^[[36;1m    echo "::error::Постоянный ключ подписи не читается: в TOY_KEYSTORE_B64 должно быть содержимое TOY_KEYSTORE_B64.txt (около 5700 знаков, начало MII), в TOY_KEYSTORE_PASS содержимое TOY_KEYSTORE_PASS.txt."^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2241811Z ^[[36;1m    rm -f "$TOY_KEYSTORE"^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2242024Z ^[[36;1m    exit 1^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2242205Z ^[[36;1m  fi^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2242446Z ^[[36;1m  echo "Подпись постоянным ключом из секретов репозитория (alias $TOY_KEY_ALIAS)."^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2242718Z ^[[36;1melse^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2242912Z ^[[36;1m  if [ "$GITHUB_REF_TYPE" = tag ]; then^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2243389Z ^[[36;1m    echo "::error::Релиз $GITHUB_REF_NAME без постоянного ключа подписи запрещён: APK с разовым ключом не встанет поверх уже установленного Тоя. Добавьте секреты TOY_KEYSTORE_B64 и TOY_KEYSTORE_PASS."^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2243837Z ^[[36;1m    exit 1^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2255471Z ^[[36;1m  fi^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2256394Z ^[[36;1m  echo "::warning::Секретов TOY_KEYSTORE_B64 и TOY_KEYSTORE_PASS нет: APK подписан разовым ключом. Поверх Тоя с другой подписью он не встанет (INSTALL_FAILED_UPDATE_INCOMPATIBLE): старую версию придётся удалить вместе с её настройками."^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2257025Z ^[[36;1m  # Разовый ключ живёт только в этой сборке: в репозиторий и секреты он не попадает.^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2257330Z ^[[36;1m  P=$(openssl rand -hex 16)^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2257694Z ^[[36;1m  keytool -genkeypair -keystore "$RUNNER_TEMP/toy.jks" -alias toy -keyalg RSA -keysize 2048 \^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2258133Z ^[[36;1m    -validity 10000 -storepass "$P" -keypass "$P" -dname "CN=Toy, O=bz3x"^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2258522Z ^[[36;1m  export TOY_KEYSTORE="$RUNNER_TEMP/toy.jks" TOY_KEYSTORE_PASS="$P"^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2259020Z ^[[36;1mfi^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2259243Z ^[[36;1mgradle --no-daemon --stacktrace assembleRelease^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2259648Z ^[[36;1mrm -f "$RUNNER_TEMP/toy.jks"^[[0m
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2295425Z shell: /usr/bin/bash -e {0}
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2295638Z env:
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2295810Z   TOY_ABIS: arm64-v8a,x86_64
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2296295Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2296684Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2297005Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2297246Z   GRADLE_USER_HOME: /home/runner/.gradle
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2297472Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2297712Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2298036Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2298399Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2298650Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2298869Z   KEYSTORE_B64: 
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2299041Z   KEYSTORE_PASS: 
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2299213Z   KEY_ALIAS: 
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2299378Z   KEY_PASS: 
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2299539Z ##[endgroup]
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2359158Z ##[error]Релиз twin-v2 без постоянного ключа подписи запрещён: APK с разовым ключом не встанет поверх уже установленного Тоя. Добавьте секреты TOY_KEYSTORE_B64 и TOY_KEYSTORE_PASS.
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2365858Z ##[error]Process completed with exit code 1.
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.2517951Z Post job cleanup.
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.4504619Z In post-action step
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.4510636Z Cache is read-only: will not save state for use in subsequent builds.
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.4515846Z Generating Job Summary
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.4554003Z Completed post-action step
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.4755721Z Post job cleanup.
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.6108170Z (node:2445) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.6129131Z (Use `node --trace-deprecation ...` to show where the warning was created)
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.6454448Z Post job cleanup.
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.7707441Z [command]/usr/bin/git version
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.7719471Z git version 2.56.1
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.7848989Z Temporarily overriding HOME='/home/runner/work/_temp/e098a3d3-2812-4f94-8de7-c016e60c232a' before making global git config changes
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.7866975Z Adding repository directory to the temporary git global config as a safe directory
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.7896829Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/bz3x-ru-studio/bz3x-ru-studio
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.7918352Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.7919822Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.8348669Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.8398897Z http.https://github.com/.extraheader
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.8421409Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.8482526Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.8980376Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.9040349Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.9489352Z Cleaning up orphan processes
+apk / build	UNKNOWN STEP	2026-12-24T23:37:35.9765842Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-java@v4, gradle/actions/setup-gradle@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

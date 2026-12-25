@@ -1,0 +1,33 @@
+== 51707762151
+apk / build	completed	success	2026-12-25T02:14:52Z
+visit	in_progress		2026-12-25T02:17:49Z
+    Кнопка 3 (модули 1–4, перезагрузка, проверка)	in_progress		2026-12-25T02:23:48Z
+    Что записалось и работает ли Той	pending		0001-01-01T00:00:00Z
+    Кнопка 3 повторно (ничего не пишет, перезагрузка не нужна)	pending		0001-01-01T00:00:00Z
+    Кнопка 2 повторно (забирает журнал Тои)	pending		0001-01-01T00:00:00Z
+    Выключатель Тои (переключатель на экране Той, перезагрузка)	pending		0001-01-01T00:00:00Z
+    Кнопка ОТКАТ (все прогоны одним нажатием, перезагрузка)	pending		0001-01-01T00:00:00Z
+    Всё ли вернулось	pending		0001-01-01T00:00:00Z
+    Снимок экрана и журнал Android	pending		0001-01-01T00:00:00Z
+    Итог в ветку twin-log	pending		0001-01-01T00:00:00Z
+    Остановка	pending		0001-01-01T00:00:00Z
+    Отчёты и журналы	pending		0001-01-01T00:00:00Z
+    Post Кэш закреплённых архивов SDK	pending		0001-01-01T00:00:00Z
+    Post Run astral-sh/setup-uv@v7	pending		0001-01-01T00:00:00Z
+    Post Run actions/checkout@v4	pending		0001-01-01T00:00:00Z
+== 51707762041
+build	completed	success	2026-12-25T02:14:52Z
+== 51707756508
+build	completed	success	2026-12-25T02:14:49Z
+== 51703114448
+build	completed	success	2026-12-25T01:38:12Z
+== 51703114401
+apk / build	completed	success	2026-12-25T01:38:12Z
+visit	completed	success	2026-12-25T01:40:49Z
+== 51703114395
+build	completed	success	2026-12-25T01:38:13Z
+== 51702679091
+build	completed	success	2026-12-25T01:34:45Z
+== 51698326267
+apk / build	completed	success	2026-12-25T01:01:13Z
+visit	completed	success	2026-12-25T01:03:25Z
