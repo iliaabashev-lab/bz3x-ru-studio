@@ -937,6 +937,7 @@ def _close_visit(context: _Context, visit_id: str, verdict: str) -> None:
         )
     words = {"completed": "закрыт: приёмка пройдена", "rolled_back": "закрыт: откачен"}
     report.visit_status = words[status]
+    report.undone = status == "rolled_back"
 
 
 def _reboot_and_verify(

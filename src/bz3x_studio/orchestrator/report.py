@@ -62,6 +62,8 @@ class VisitReport:
     sections: list[tuple[str, list[str]]] = field(default_factory=list)
     # Кнопка ОТКАТ: визит не пишет новое, а возвращает всё записанное программой.
     undo: bool = False
+    # Визит откачен целиком (приёмка или падения): больше у машины делать нечего.
+    undone: bool = False
 
     @property
     def attention(self) -> list[str]:

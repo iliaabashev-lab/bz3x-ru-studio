@@ -54,6 +54,8 @@ OVERLAY = "com.android.systemui.auto_generated_rro_vendor__"
         ("cat", "/dev/block/by-name/boot"),
         ("rm", "-rf", "/system/app"),
         ("rm", "-r", "/data/local/tmp"),
+        ("rm", "-rf", "/data/local/tmp/../../data"),
+        ("rm", "-rf", "/sdcard/bz3x/.."),
         ("rm", "-fr", "/sdcard"),
         ("mkfs.ext4", "/dev/block/sda1"),
         ("update_engine_client", "--update", "--payload=file:///data/ota_package/payload.bin"),

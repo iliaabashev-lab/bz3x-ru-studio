@@ -538,10 +538,13 @@ class AutopilotHooks:
         в нём не заряжается, флешка не читается. Перед перезагрузкой снимается отчёт
         о штатном ассистенте (то же, что кнопка 4): после закрытия режима ей не связаться
         с магнитолой. Остановка, после которой оператор нажмёт Enter, режим не закрывает.
+        Визит, откаченный целиком, закончен: режим закрывается и тогда.
         """
-        if not self.opened_usb or self.args.dry_run or context.report.stop is not None:
+        undone = context.report.undone
+        paused = context.report.stop is not None and not undone
+        if not self.opened_usb or self.args.dry_run or paused:
             return []
-        undo = bool(getattr(self.args, "undo", False))
+        undo = undone or bool(getattr(self.args, "undo", False))
         lines = [] if undo else [self.assistant_snapshot(context, directory)]
         device = context.device
         asked = self.args.yes or _interactive(self.args)

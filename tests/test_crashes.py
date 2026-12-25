@@ -12,6 +12,7 @@ from tests.conftest import VIN_A
 from tests.fake_car import FakeCar
 from tests.obd.fake_els27 import FakeELS27, HeadUnit
 from tests.test_cli_autopilot import autopilot, plug
+from tests.test_two_wires import _usb_closed_by_reboot
 from tests.test_undo import state
 from tests.visit_kit import attach, last_report, visit_statuses
 
@@ -89,9 +90,18 @@ def test_interface_crash_loop_undoes_visit(
     car = FakeCar.android11(vin=VIN_A)
     car.crash_after_boot = java("com.android.systemui", 2)
     before = state(car)
-    assert visit(car, tmp_path, monkeypatch) == 2
+    attach(monkeypatch, car)
+    fake = FakeELS27(HeadUnit(vin=VIN_A))
+    plug(monkeypatch, fake)
+    _usb_closed_by_reboot(monkeypatch, car, fake)
+    assert autopilot(tmp_path) == 2
     assert state(car) == before
-    assert "записанное в этом визите откачено" in last_report(bundle)
+    assert car.boots == 3, "проверка, возврат прежнего языка, закрытие режима USB"
+    assert not fake.unit.usb_enabled
+    report = last_report(bundle)
+    assert "записанное в этом визите откачено" in report
+    # Разъём USB владельца снова обычный и после отката.
+    assert "служебный режим USB закрыт" in report
     assert visit_statuses(bundle) == ["rolled_back"]
 
 

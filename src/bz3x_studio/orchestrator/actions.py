@@ -239,7 +239,11 @@ def validate_command(args: Sequence[str]) -> None:
         flags = "".join(arg[1:] for arg in args[1:] if arg.startswith("-") and arg != "--")
         if "r" in flags or "R" in flags or "--recursive" in args:
             targets = [arg for arg in args[1:] if not arg.startswith("-")]
-            bad = [path for path in targets if not _RM_RECURSIVE_ALLOWED.match(path)]
+            bad = [
+                path
+                for path in targets
+                if not _RM_RECURSIVE_ALLOWED.match(path) or ".." in path.split("/")
+            ]
             if not targets or bad:
                 raise ForbiddenCommand(
                     f"{shown}: rm -r вне временной и пользовательской папки запрещён"
