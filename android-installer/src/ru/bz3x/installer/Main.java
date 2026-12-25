@@ -7,10 +7,6 @@ import android.content.IntentSender;
 import android.os.Bundle;
 import android.os.IBinder;
 
-import java.io.FileDescriptor;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -59,7 +55,8 @@ public final class Main {
     static final int INSTALL_FLAGS = 0x00000002 | 0x00000040 | 0x00000080 | 0x00000100;
     static final int STATUS_SUCCESS = 0;
     static final long COMMIT_TIMEOUT_MS = 180_000L;
-    static final int BUFFER = 1 << 16;
+    // ParcelFileDescriptor.MODE_READ_ONLY: открываем APK на чтение и отдаём дескриптор сессии.
+    static final int MODE_READ_ONLY = 0x10000000;
 
     // Коды выхода и поля message= для понятной ошибки оператору на стороне Python.
     static final int CODE_USAGE = 1;
@@ -244,28 +241,20 @@ public final class Main {
     }
 
     static void writeApk(Object session, String name, String path) throws Exception {
-        long length = new java.io.File(path).length();
-        Object pfd = invokeArgs(session, "openWrite",
-                new Class<?>[] {String.class, long.class, long.class},
-                new Object[] {name, 0L, length});
-        FileDescriptor fd = (FileDescriptor) invoke(pfd, "getFileDescriptor");
-        FileOutputStream out = new FileOutputStream(fd);
-        try (InputStream in = new FileInputStream(path)) {
-            byte[] buffer = new byte[BUFFER];
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
-            }
-            out.flush();
-            Class.forName("android.system.Os").getMethod("fsync", FileDescriptor.class)
-                    .invoke(null, fd);
+        // Путь (б) из platform_notes: отдаём сессии свой открытый дескриптор APK на чтение, а не
+        // пишем в её FileBridge через openWrite. Сервер сам копирует файл в сессию и закрывает
+        // перенос в пределах вызова write(), поэтому не остаётся «открытого переноса», из-за
+        // которого commit падал на assertNoWriteFileTransfersOpenLocked (проверено на Android 12).
+        // fsync при этом не нужен: синхронизацию делает сервер. Совместимо с API 30.
+        java.io.File file = new java.io.File(path);
+        Class<?> pfdCls = Class.forName("android.os.ParcelFileDescriptor");
+        Object pfd = pfdCls.getMethod("open", java.io.File.class, int.class)
+                .invoke(null, file, MODE_READ_ONLY);
+        try {
+            invokeArgs(session, "write",
+                    new Class<?>[] {String.class, long.class, long.class, pfdCls},
+                    new Object[] {name, 0L, file.length(), pfd});
         } finally {
-            // Закрывает дескриптор один раз: FileOutputStream владеет fd, pfd.close() не дублируем.
-            try {
-                out.close();
-            } catch (Throwable ignored) {
-                // дескриптор уже отдан сессии.
-            }
             closeQuietly(pfd);
         }
     }
