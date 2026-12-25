@@ -6,6 +6,7 @@ VIN в тестах синтетические: настоящие VIN клие�
 from __future__ import annotations
 
 import copy
+import tempfile
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +20,17 @@ from bz3x_studio.identity import vin_check_digit
 
 NOW = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
 GIB = 1024**3
+
+# Заглушка DEX-помощника установки для тестов: поддельная машина байты не разбирает,
+# ей важно лишь, что файл существует и заливается. Настоящий helper.dex собирает облако.
+_FAKE_HELPER_DIR = Path(tempfile.mkdtemp(prefix="bz3x-helper-"))
+_FAKE_HELPER_DEX = _FAKE_HELPER_DIR / "helper.dex"
+_FAKE_HELPER_DEX.write_bytes(b"dex\n035\x00bz3x-test-helper")
+
+
+def fake_helper_dex() -> Path:
+    """Путь к тестовой заглушке helper.dex (для ActionContext(helper_dex=...))."""
+    return _FAKE_HELPER_DEX
 
 
 def with_check_digit(base: str) -> str:

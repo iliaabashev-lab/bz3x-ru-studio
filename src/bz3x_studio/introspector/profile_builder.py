@@ -33,6 +33,7 @@ from bz3x_studio.contracts.vehicle_profile import (
     BuildInfo,
     CapabilityState,
     CyrillicCoverage,
+    InstallerPolicy,
     LocalizationLevel,
     VehicleProfile,
     is_protected_package_name,
@@ -290,6 +291,20 @@ def _state(value: bool | None) -> str:
     if value is None:
         return CapabilityState.UNKNOWN.value
     return (CapabilityState.AVAILABLE if value else CapabilityState.BLOCKED).value
+
+
+def _whitelisted_installers(probes: dict[str, Probe]) -> list[str]:
+    """Установщики из `pm list packages -i` водителя: кто уже ставил приложения в машину.
+
+    Пустой список, если штатного магазина нет; заполняется реально прочитанными именами,
+    а не остаётся пустым по умолчанию.
+    """
+    found: set[str] = set()
+    for match in _PACKAGE_LINE.finditer(out(probes, "packages_driver_installer")):
+        installer = _INSTALLER_FIELD.search(match.group(2))
+        if installer and installer.group(1) != "null" and _valid_package(installer.group(1)):
+            found.add(installer.group(1))
+    return sorted(found)[:64]
 
 
 # Размер экрана в строке `am get-config`: config: ...-xhdpi-...-2560x1440-v30.
@@ -707,11 +722,19 @@ def build_profile(
         "security": _security(caps, props, probes),
         "overlays": _overlays(caps, probes),
         "installer": {
-            "evidence": ["pm_help", "shell_package"],
-            "policy": "unknown",
+            "evidence": ["app_process", "shell_package", "packages_driver_installer"],
+            # Программный путь (сессия PackageInstaller через app_process64) запрещён, когда
+            # у shell нет INSTALL_PACKAGES или нет app_process64; иначе путь открыт, но окончательно
+            # его подтверждает только сам помощник при установке — до этого policy «неизвестно».
+            "policy": (
+                InstallerPolicy.BLOCKED.value
+                if caps.can_install is False
+                else InstallerPolicy.UNKNOWN.value
+            ),
             "session_install": _state(caps.can_install),
             "split_apk": _state(caps.can_install),
             "install_to_driver_user": _state(caps.can_install),
+            "whitelisted_installers": _whitelisted_installers(probes),
         },
         "localization_level": LocalizationLevel.L1B.value,
         "displays": displays,

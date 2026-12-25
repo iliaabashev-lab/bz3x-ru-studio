@@ -34,7 +34,7 @@ from bz3x_studio.introspector.profile_builder import (
 )
 from bz3x_studio.twin.runner import CommandResult
 from tests.conftest import NOW, VIN_A, VIN_B
-from tests.fake_car import FakeCar
+from tests.fake_car import FakeCar, FakeUser
 
 ANSWERS = OperatorAnswers(
     operator="Оператор 1",
@@ -180,6 +180,30 @@ def test_closed_permissions_are_reported_not_guessed() -> None:
     assert caps.can_write_settings is False
     lines = capability_lines(caps)
     assert any(level == "ВНИМАНИЕ" and "pm hide" in text for level, text in lines)
+
+
+def test_guest_and_restrictions_are_warnings_not_stop() -> None:
+    """Эфемерный гость и no_install_apps: это предупреждения, Фаза 0 не падает и не ставит СТОП."""
+    car = FakeCar.android11()
+    # Водитель — эфемерный гость: FLAG_GUEST 0x4 | FLAG_EPHEMERAL 0x100 | FLAG_INITIALIZED 0x10.
+    car.users = [FakeUser(0, "System", "813"), FakeUser(10, "Guest", "114")]
+    car.user_restrictions = {10: {"no_install_apps", "no_debugging_features"}}
+    caps = capabilities(run_phase0(car))
+    assert caps.driver_is_guest
+    assert caps.driver_is_ephemeral
+    assert "no_install_apps" in caps.driver_restrictions
+    assert caps.problems() == [], "гостевой профиль — предупреждение, не СТОП"
+    warnings = caps.warnings()
+    assert any("эфемерный гост" in text for text in warnings), warnings
+    assert any("no_install_apps" in text for text in warnings), warnings
+
+
+def test_permanent_driver_has_no_guest_warning() -> None:
+    """Обычный постоянный водитель: ни флага гостя, ни предупреждения о госте."""
+    caps = capabilities(run_phase0(FakeCar.android11()))
+    assert not caps.driver_is_guest
+    assert not caps.driver_is_ephemeral
+    assert not any("гост" in text for text in caps.warnings())
 
 
 def test_timeouts_and_lost_link_do_not_crash_phase0() -> None:

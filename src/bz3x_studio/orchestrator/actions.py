@@ -82,6 +82,18 @@ PUSH_BYTES_PER_S = 2 * 1024**2
 INSTALL_COMMIT_TIMEOUT_S = 600.0
 LAUNCH_TIMEOUT_S = 90.0
 
+# Установка APK на сборке user/release-keys: команда `pm install-*` из adb shell
+# отклоняется («Error: adb install be disabled»), поэтому ставим через программный путь —
+# сессию PackageInstaller, которую запускает DEX-помощник из app_process64. Помощник
+# (helper.dex, собран javac + d8 под API 30, без AndroidX) кладётся рядом с APK в TMP_DIR.
+HELPER_DEX_REMOTE = f"{TMP_DIR}/helper.dex"
+HELPER_MAIN = "ru.bz3x.installer.Main"
+# Помощнику нужен доступ к скрытым API (IPackageInstaller и т. п.): перед запуском ставим
+# global hidden_api_policy = 1, в finally возвращаем прежнее значение (вне журнала отката).
+HIDDEN_API_POLICY_KEY = "hidden_api_policy"
+# Итоговую строку статуса помощник печатает одной строкой с этим префиксом.
+HELPER_STATUS_PREFIX = "BZ3X-INSTALL"
+
 SUPPORTED_KINDS = frozenset(
     {
         "setting_put",
@@ -147,7 +159,6 @@ _USER_LINE = re.compile(r"^(\s*)User (\d+): (.*)$", re.MULTILINE)
 _USER_FLAG = re.compile(r"\b(installed|hidden|stopped|enabled|notLaunched)=(\w+)")
 _VERSION_CODE = re.compile(r"\bversionCode=(\d+)")
 _PERMISSION_STATE = re.compile(r"([A-Za-z][\w.]*): granted=(true|false)")
-_SESSION = re.compile(r"\[(\d+)\]")
 _SHA256 = re.compile(r"\b([0-9a-f]{64})\b")
 _DISPLAY_SECTION = re.compile(r"^\s*Display #(\d+)", re.MULTILINE)
 
@@ -399,11 +410,36 @@ def parse_deviceidle(text: str) -> dict[str, set[str]]:
     return found
 
 
-def parse_session_id(text: str) -> int:
-    match = _SESSION.search(text)
-    if match is None:
-        raise ActionError(f"pm install-create не вернул номер сессии: {text.strip()!r}")
-    return int(match.group(1))
+@dataclass(frozen=True, slots=True)
+class HelperStatus:
+    """Разобранная итоговая строка DEX-помощника установки (`BZ3X-INSTALL status=...`)."""
+
+    status: str
+    fields: dict[str, str]
+    message: str
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "SUCCESS"
+
+
+_HELPER_STATUS = re.compile(rf"^{HELPER_STATUS_PREFIX}\s+status=(\w+)(.*)$", re.MULTILINE)
+_HELPER_KV = re.compile(r"(\w+)=(\S+)")
+
+
+def parse_helper_status(text: str) -> HelperStatus | None:
+    """Последняя строка статуса помощника; None, если помощник её не напечатал.
+
+    Формат: `BZ3X-INSTALL status=SUCCESS package=<pkg> session=<id>` или
+    `BZ3X-INSTALL status=FAILURE code=<n> message=<текст до конца строки>`.
+    """
+    matches = list(_HELPER_STATUS.finditer(text))
+    if not matches:
+        return None
+    last = matches[-1]
+    head, _, message = last.group(2).partition("message=")
+    fields = dict(_HELPER_KV.findall(head))
+    return HelperStatus(last.group(1), fields, message.strip())
 
 
 def parse_sha256(text: str) -> str | None:
@@ -612,6 +648,8 @@ class ActionContext:
     """Машина, файлы оффлайн-репозитория по SHA-256 и проверка питания перед долгой операцией.
 
     sessions_file: журнал открытых сессий установки (SESSION_LEDGER) или None.
+    helper_dex: путь к helper.dex (DEX-помощник установки) на ноутбуке или None, если
+    установка приложений в этом запуске не нужна.
     """
 
     device: Device
@@ -620,6 +658,7 @@ class ActionContext:
     sessions_file: Path | None = None
     secrets: SecretResolver = _no_secrets
     sdk: int = DEFAULT_SDK
+    helper_dex: Path | None = None
 
 
 def unsupported(action: Action) -> UnsupportedAction:
@@ -999,6 +1038,59 @@ def _configure(ctx: ActionContext, action: AppConfigure) -> None:
     )
 
 
+def read_hidden_api_policy(shell: DeviceShell) -> str | None:
+    """Текущее значение global hidden_api_policy или None, если ключ не задан."""
+    return read_setting(shell, "global", HIDDEN_API_POLICY_KEY, None)
+
+
+def set_hidden_api_policy(shell: DeviceShell, value: str) -> None:
+    run_checked(shell, *_settings(None, "put", "global", HIDDEN_API_POLICY_KEY), value, write=True)
+
+
+def restore_hidden_api_policy(shell: DeviceShell, previous: str | None) -> None:
+    """Вернуть прежнее значение hidden_api_policy (или удалить ключ, если его не было)."""
+    if previous is None:
+        run_checked(shell, *_settings(None, "delete", "global", HIDDEN_API_POLICY_KEY), write=True)
+    else:
+        run_checked(
+            shell, *_settings(None, "put", "global", HIDDEN_API_POLICY_KEY), previous, write=True
+        )
+
+
+def _helper_operator_message(status: HelperStatus | None, output: str) -> str:
+    """Понятный оператору текст по итогу помощника без слов про «номер сессии»."""
+    message = status.message if status is not None else output.strip()[:200]
+    code = status.fields.get("code") if status is not None else None
+    blocked = code == "2" or _PERMISSION.search(message or "")
+    if blocked:
+        return (
+            "Магнитола не разрешает установку приложений с ноутбука; Той и клавиатура не "
+            "поставлены, язык и остальные шаги выполнены."
+        )
+    return f"установка {message or 'не удалась'}" if message else "установка не удалась"
+
+
+def _run_helper(ctx: ActionContext, argv: list[str], timeout_s: float) -> HelperStatus:
+    """Запуск DEX-помощника; возвращает его статус или поднимает понятную ошибку."""
+    validate_command(argv)
+    try:
+        result = ctx.device.run_long(argv, timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        raise DeviceLost(f"установщик не ответил за {exc.timeout:.0f} с: {' '.join(argv)}") from exc
+    output = (result.stderr + "\n" + result.stdout).strip()
+    if _LINK_LOST.search(output):
+        raise DeviceLost(output)
+    status = parse_helper_status(output)
+    if status is None:
+        raise ActionError(
+            "установщик не вернул статус (helper.dex или app_process64 не запустился): "
+            f"{output[:200]!r}"
+        )
+    if not status.ok:
+        raise ActionError(_helper_operator_message(status, output))
+    return status
+
+
 def _install(ctx: ActionContext, action: InstallPackage) -> None:
     shell = ctx.device
     user = str(action.user_id)
@@ -1020,15 +1112,23 @@ def _install(ctx: ActionContext, action: InstallPackage) -> None:
         return
     if action.method == "existing":
         raise ActionError(f"{action.package} нет в машине, а план берёт его из машины")
+    if ctx.helper_dex is None or not ctx.helper_dex.is_file():
+        raise ActionError(
+            "нет helper.dex: установка приложений через app_process64 недоступна, "
+            "соберите помощника (android-installer) и положите его в оффлайн-репозиторий"
+        )
     files = [(sha, ctx.assets(sha)) for sha in action.apk_sha256]
-    total = sum(path.stat().st_size for _sha, path in files)
     run_checked(shell, "mkdir", "-p", TMP_DIR, write=True)
     remotes: list[str] = []
+    apk_remotes: list[str] = []
+    saved_policy = read_hidden_api_policy(shell)
+    policy_changed = False
     try:
         for sha, path in files:
             ctx.heartbeat()
             remote = f"{TMP_DIR}/{sha[:16]}.apk"
             remotes.append(remote)
+            apk_remotes.append(remote)
             push_checked(ctx.device, path, remote)
             on_car = remote_sha256(shell, remote)
             if on_car != sha:
@@ -1036,34 +1136,30 @@ def _install(ctx: ActionContext, action: InstallPackage) -> None:
                     f"{path.name}: на машине SHA-256 {on_car or 'не прочитан'}, ожидался {sha}. "
                     "Файл повреждён при передаче: проверьте кабель USB."
                 )
-        created = run_checked(
-            shell, "pm", "install-create", "--user", user, "-S", str(total), write=True
-        )
-        session_id = parse_session_id(created)
-        remember_session(ctx.sessions_file, session_id)
-        session = str(session_id)
-        try:
-            for index, ((sha, path), remote) in enumerate(zip(files, remotes, strict=True)):
-                ctx.heartbeat()
-                size = str(path.stat().st_size)
-                name = f"{index:02d}_{sha[:12]}.apk"
-                args = ["pm", "install-write", "-S", size, session, name, remote]
-                run_long_checked(ctx.device, args, push_timeout(int(size)))
-            ctx.heartbeat()
-            run_long_checked(
-                ctx.device, ["pm", "install-commit", session], INSTALL_COMMIT_TIMEOUT_S
-            )
-        except ActionError:
-            # Причина сбоя уже в исключении, которое уходит выше. Если abandon не
-            # прошёл (связь пропала), номер остаётся в журнале сессий и сессию закроет
-            # следующая сессия записи.
-            with contextlib.suppress(ActionError):
-                run_checked(shell, "pm", "install-abandon", session, write=True)
-                forget_session(ctx.sessions_file, session_id)
-            raise
-        forget_session(ctx.sessions_file, session_id)
+        ctx.heartbeat()
+        push_checked(ctx.device, ctx.helper_dex, HELPER_DEX_REMOTE)
+        remotes.append(HELPER_DEX_REMOTE)
+        set_hidden_api_policy(shell, "1")
+        policy_changed = True
+        ctx.heartbeat()
+        argv = [
+            "env",
+            f"CLASSPATH={HELPER_DEX_REMOTE}",
+            "app_process64",
+            "/system/bin",
+            HELPER_MAIN,
+            "install",
+            "--user",
+            user,
+            *apk_remotes,
+        ]
+        _run_helper(ctx, argv, INSTALL_COMMIT_TIMEOUT_S)
     finally:
-        # Если связь пропала, папка TMP_DIR удаляется целиком в конце сессии.
+        # Сначала вернуть hidden_api_policy, затем убрать временные файлы: даже при сбое,
+        # обрыве и откате магнитола остаётся в исходном состоянии.
+        if policy_changed:
+            with contextlib.suppress(ActionError):
+                restore_hidden_api_policy(shell, saved_policy)
         for remote in remotes:
             with contextlib.suppress(ActionError):
                 run_checked(shell, "rm", "-f", remote, write=True)

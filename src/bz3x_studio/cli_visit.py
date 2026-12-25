@@ -57,6 +57,7 @@ from bz3x_studio.car.survey import AUTOMOTIVE_FEATURE, SurveyFacts, analyze, vin
 from bz3x_studio.cli_obd import measure_voltage
 from bz3x_studio.contracts.vehicle_profile import LocalizationLevel, VehicleProfile
 from bz3x_studio.identity import mask_vin
+from bz3x_studio.installer import helper_dex_or_none
 from bz3x_studio.introspector.profile_builder import ProfileBuildError, build_profile
 from bz3x_studio.localization.audit import run_audit
 from bz3x_studio.localization.center import MODULE as CENTER_MODULE
@@ -718,6 +719,7 @@ def _undo(context: _Context, caps: Capabilities) -> int:
         sessions_file=vehicle_dir / SESSION_LEDGER,
         secrets=secret_resolver(),
         sdk=caps.sdk or DEFAULT_SDK,
+        helper_dex=helper_dex_or_none(),
     )
     _note_reboot(context, device)
     with write_session(device, vehicle_dir / LEASE_FILE, base._print):
@@ -885,6 +887,7 @@ def _write(
             sessions_file=vehicle_dir / SESSION_LEDGER,
             secrets=secret_resolver(),
             sdk=profile.build.sdk_int,
+            helper_dex=helper_dex_or_none(),
         )
         pending = unfinished_runs(vehicle_dir, visit.visit_id)
         if pending:

@@ -27,6 +27,9 @@ from tests.visit_kit import DRIVER, HIDDEN, answers, attach, last_report, visits
 
 PROFILES = ("android11", "android14")
 TMP = "/data/local/tmp/bz3x"
+HELPER_DEX = f"{TMP}/helper.dex"
+# Установка пакета одной командой: помощник из app_process64 вместо серии pm install-*.
+INSTALL = f"env CLASSPATH={HELPER_DEX} app_process64 /system/bin ru.bz3x.installer.Main install"
 RUSSIAN = "ru-RU,en-US"
 DENIED = "java.lang.SecurityException: Permission Denial: shell uid 2000"
 STAY_ON = ("global", None, "stay_on_while_plugged_in")
@@ -112,14 +115,14 @@ CUTS = [
     ("android11", "settings --user 10 put system system_locales"),
     ("android11", "pm hide"),
     ("android11", "push base.apk"),
-    ("android11", "pm install-write"),
+    ("android11", INSTALL),
     ("android11", "pm grant --user 10 ru.bz3x.assistant"),
     ("android11", "am start -W --user 10 -n ru.bz3x.assistant/.MainActivity"),
     ("android11", "cmd deviceidle whitelist +ru.yandex.music"),
     ("android11", "pm grant --user 10 ru.yandex.yandexnavi"),
     ("android11", "reboot"),
     ("android14", "settings --user 10 put system system_locales"),
-    ("android14", "pm install-create"),
+    ("android14", INSTALL),
     ("android14", "pm grant --user 10 ru.bz3x.assistant"),
     ("android14", "reboot"),
     ("android14", "appops set --user 10 ru.bz3x.assistant"),
@@ -154,7 +157,9 @@ def test_cable_pulled_right_after_install_commit(
     def cut_after(target: FakeCar) -> None:
         target.lose_link_at = len(target.log) + 1
 
-    car.hooks.append(("pm install-commit", cut_after))
+    # Помощник уже поставил ассистента и убрал за собой временные файлы; связь рвётся
+    # на следующем шаге (проверка установленного), пакет остаётся на машине.
+    car.hooks.append((f"rm -f {HELPER_DEX}", cut_after))
     assert press(tmp_path) == 2
     stopped(bundle)
     assert installed(car, ASSISTANT)
@@ -162,8 +167,8 @@ def test_cable_pulled_right_after_install_commit(
     car.link_lost = False
     car.log.clear()
     finish(bundle, tmp_path, car, profile)
-    creates = [cmd for cmd in car.log if cmd[:2] == ("pm", "install-create")]
-    assert len(creates) == 2, "повтор ставит навигатор и музыку, ассистента второй раз нет"
+    installs = [cmd for cmd in car.log if cmd[0] == "env" and "install" in cmd]
+    assert len(installs) == 2, "повтор ставит навигатор и музыку, ассистента второй раз нет"
 
 
 # --- сон и перезагрузки -----------------------------------------------------------------
@@ -292,7 +297,7 @@ def test_systemui_restarted_once_does_not_stop_visit(
     """Один перезапуск интерфейса: процесс поднялся и держится, визит идёт до конца."""
     car = make_car(profile)
     attach(monkeypatch, car)
-    car.hooks.append(("pm install-commit", lambda target: target.restart("com.android.systemui")))
+    car.hooks.append((INSTALL, lambda target: target.restart("com.android.systemui")))
     assert press(tmp_path) == 0
     assert_complete(car, profile)
 
@@ -312,7 +317,7 @@ def test_systemui_crashing_twice_rolls_back_module(
         target.hooks += [("pidof com.android.systemui", crash)] * 2
 
     # SystemUI падает по кругу сразу после установки ассистента (пробный шаг модуля).
-    car.hooks.append(("pm install-commit", crash_loop))
+    car.hooks.append((INSTALL, crash_loop))
     assert press(tmp_path) == 2
     report = stopped(bundle)
     assert "откат выполнен" in report
@@ -345,7 +350,7 @@ def test_hung_adb_command_pauses_then_resumes(
 ) -> None:
     car = make_car(profile)
     attach(monkeypatch, car)
-    car.timeout = {"pm install-write"}
+    car.timeout = {INSTALL}
     assert press(tmp_path) == 2
     stopped(bundle)
     car.timeout = set()
@@ -432,9 +437,8 @@ def test_refused_install_rolls_back_module(
 ) -> None:
     car = make_car(profile)
     attach(monkeypatch, car)
-    car.fail["pm install-create"] = (
-        f"Exception occurred while executing 'install-create':\n{DENIED}"
-    )
+    # Магнитола отклоняет программную установку: помощник печатает FAILURE code=2.
+    car.install_disabled = True
     assert press(tmp_path) == 2
     report = stopped(bundle)
     assert "откат выполнен" in report

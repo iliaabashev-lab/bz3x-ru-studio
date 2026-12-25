@@ -16,6 +16,7 @@ from bz3x_studio.cli import main
 from bz3x_studio.cli_visit import asset_check
 from bz3x_studio.obd.power import LaptopPower
 from tests.apk_builder import assistant_apk
+from tests.conftest import fake_helper_dex
 from tests.driver_files import lay_out
 
 
@@ -49,6 +50,8 @@ def ready(bundle: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(cli_selfcheck, "foreign_adb", lambda: None)
     monkeypatch.setattr(cli_obd, "PORTS", lambda: ["COM7"])
     monkeypatch.setattr(cli_obd, "LAPTOP", lambda: LaptopPower(90, True))
+    # helper.dex собирается в облаке и в дерево не коммитится: тестам даём готовую заглушку dex.
+    monkeypatch.setattr(cli_selfcheck, "helper_dex_or_none", fake_helper_dex)
 
     def forbidden(_port: str) -> None:
         pytest.fail("самопроверка не открывает порт")
@@ -89,6 +92,17 @@ def test_assistant_without_translation_stops(
     lines, good = asset_check(repo, load_catalog(repo))
     assert any("не переводит экран" in line for line in lines), "визит тоже говорит об этом"
     assert good.assistant is not None, "но ставит: голос и команды работают"
+
+
+def test_missing_helper_dex_stops(
+    ready: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Без helper.dex установка приложений невозможна: самопроверка даёт СТОП и НЕ ГОТОВО."""
+    monkeypatch.setattr(cli_selfcheck, "helper_dex_or_none", lambda: None)
+    assert main(["selfcheck"]) == 2
+    out = capsys.readouterr().out
+    assert "Нет helper.dex" in out
+    assert "ИТОГ: НЕ ГОТОВО" in out
 
 
 def test_adb_that_does_not_start_stops(

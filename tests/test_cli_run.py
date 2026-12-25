@@ -119,7 +119,10 @@ def test_unplugged_cable_then_second_press_finishes(
 ) -> None:
     car = FakeCar.android11()
     attach(monkeypatch, car)
-    car.lose_link_before = "pm install-create"
+    car.lose_link_before = (
+        "env CLASSPATH=/data/local/tmp/bz3x/helper.dex app_process64 "
+        "/system/bin ru.bz3x.installer.Main install"
+    )
     assert main(["run", "--yes", "--answers", answers(tmp_path)]) == 2
     report = last_report(bundle)
     assert "ОСТАНОВКА" in report

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from bz3x_studio import cli
+from bz3x_studio import cli, cli_visit
 from bz3x_studio.apps.catalog import add_app
 from bz3x_studio.bundle import ENV_BUNDLE
 from bz3x_studio.car.device import DebugLog
@@ -24,7 +24,7 @@ from bz3x_studio.paths import ENV_DATA_ROOT
 from bz3x_studio.registry import VehicleRegistry
 from tests.apk_builder import assistant_apk, music_apk, navi_apk
 from tests.car.test_phase0_profile import ANSWERS
-from tests.conftest import NOW, VIN_A
+from tests.conftest import NOW, VIN_A, fake_helper_dex
 from tests.fake_car import FakeCar
 
 HIDDEN = "com.example.music"
@@ -64,6 +64,10 @@ def attach(monkeypatch: pytest.MonkeyPatch, car: FakeCar) -> None:
     monkeypatch.setattr(cli, "_car_session", session)
     # Ожидания программы двигают время машины: отложенные записи Android ложатся на диск.
     monkeypatch.setattr(cli, "SLEEP", car.sleep)
+    # helper.dex собирается в облаке и в дерево исходников не коммитится: тестам подменяем
+    # поиск на готовую заглушку dex, чтобы путь установки через app_process64 работал.
+    monkeypatch.setattr(cli, "helper_dex_or_none", fake_helper_dex)
+    monkeypatch.setattr(cli_visit, "helper_dex_or_none", fake_helper_dex)
 
 
 def answers(tmp_path: Path, **changes: object) -> str:

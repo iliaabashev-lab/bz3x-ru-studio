@@ -58,6 +58,22 @@ def parse_user_list(text: str) -> list[ParsedUser]:
     ]
 
 
+def parse_user_restrictions(text: str, user_id: int) -> frozenset[str]:
+    """Ограничения профиля из `dumpsys user`: ключи no_* из блока нужного пользователя.
+
+    Терпимо к формату (эффективные/базовые ограничения печатаются разными сборками по-разному):
+    берём блок от UserInfo{<id>:...} до следующего UserInfo{ и собираем все ключи вида no_*.
+    Пусто — ограничений нет или блок не прочитан (тогда решает запасной путь, не СТОП).
+    """
+    starts = [(int(m.group(1)), m.start()) for m in _USERINFO.finditer(text)]
+    for index, (uid, pos) in enumerate(starts):
+        if uid != user_id:
+            continue
+        end = starts[index + 1][1] if index + 1 < len(starts) else len(text)
+        return frozenset(re.findall(r"\bno_[a-z0-9_]+", text[pos:end]))
+    return frozenset()
+
+
 def parse_created_user(text: str) -> int:
     match = _CREATED.search(text)
     if match is None:

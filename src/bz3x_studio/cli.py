@@ -78,6 +78,7 @@ from bz3x_studio.identity import (
     vin_check_digit,
     vin_check_digit_ok,
 )
+from bz3x_studio.installer import helper_dex_or_none
 from bz3x_studio.introspector.profile_builder import ProfileBuildError, build_profile
 from bz3x_studio.localization.center import MODULE as CENTER_MODULE
 from bz3x_studio.localization.center import CenterPlan, plan_center, read_center_state
@@ -1147,6 +1148,7 @@ def _loc_continue(args: argparse.Namespace, *, rollback: bool) -> int:
             assets=asset_resolver(repo, load_app_catalog(repo)),
             sessions_file=directory.parents[1] / SESSION_LEDGER,
             secrets=secret_resolver(),
+            helper_dex=helper_dex_or_none(),
         )
         if rollback:
             if not manifest.rollback_plan(journal.states):

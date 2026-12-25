@@ -38,7 +38,7 @@ from bz3x_studio.orchestrator.actions import (
     verify_action,
 )
 from bz3x_studio.twin.runner import AdbRunner, CommandResult
-from tests.conftest import VIN_A
+from tests.conftest import VIN_A, fake_helper_dex
 from tests.fake_car import FakeCar, fake_apk
 
 APP = "ru.bz3x.assistant"
@@ -56,11 +56,15 @@ def repo(tmp_path: Path, *files: bytes) -> tuple[dict[str, Path], tuple[str, ...
 
 
 def context(car: FakeCar, assets: dict[str, Path]) -> ActionContext:
-    return ActionContext(car, assets=lambda sha: assets[sha])
+    return ActionContext(car, assets=lambda sha: assets[sha], helper_dex=fake_helper_dex())
 
 
 def install_action(shas: tuple[str, ...], version: int = 3) -> InstallPackage:
     return InstallPackage(package=APP, user_id=DRIVER, version_code=version, apk_sha256=shas)
+
+
+def _helper_installs(car: FakeCar) -> list[tuple[str, ...]]:
+    return [cmd for cmd in car.log if cmd and cmd[0] == "env" and "install" in cmd]
 
 
 def test_split_install_for_driver_only(tmp_path: Path) -> None:
@@ -74,11 +78,14 @@ def test_split_install_for_driver_only(tmp_path: Path) -> None:
     assert verify_action(ctx, action) is None
     assert car.packages[APP][DRIVER].installed
     assert not car.packages[APP][0].installed, "у системного пользователя не ставится"
-    create = next(cmd for cmd in car.log if cmd[:2] == ("pm", "install-create"))
-    assert create[2:4] == ("--user", "10")
+    run = _helper_installs(car)[0]
+    assert run[1] == "CLASSPATH=/data/local/tmp/bz3x/helper.dex"
+    assert run[2:5] == ("app_process64", "/system/bin", "ru.bz3x.installer.Main")
+    assert tuple(run[run.index("--user") : run.index("--user") + 2]) == ("--user", "10")
     assert not [p for p in car.files if p.startswith("/data/local/tmp/bz3x/")], "файлы убраны"
+    assert car.settings.get(("global", None, "hidden_api_policy")) is None, "флаг возвращён"
     apply_action(ctx, action)
-    assert sum(1 for cmd in car.log if cmd[:2] == ("pm", "install-create")) == 1, "повтор не ставит"
+    assert len(_helper_installs(car)) == 1, "повтор не ставит"
 
 
 def test_corrupted_transfer_stops_before_install(tmp_path: Path) -> None:
@@ -88,17 +95,39 @@ def test_corrupted_transfer_stops_before_install(tmp_path: Path) -> None:
     with pytest.raises(CorruptTransfer, match="кабель"):
         apply_action(context(car, assets), install_action(shas))
     assert APP not in car.packages
-    assert not any(cmd[:2] == ("pm", "install-create") for cmd in car.log)
+    assert _helper_installs(car) == []
     assert car.files == {}
+    assert car.settings.get(("global", None, "hidden_api_policy")) is None
 
 
-def test_commit_failure_abandons_session(tmp_path: Path) -> None:
+def test_broken_apk_gives_clear_error_and_cleans_up(tmp_path: Path) -> None:
     car = FakeCar.android11()
-    car.fail_stdout["pm install-commit"] = "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]\n"
-    assets, shas = repo(tmp_path, fake_apk(APP, 3))
-    with pytest.raises(ActionError, match="INSUFFICIENT_STORAGE"):
+    # «APK», который не разберётся: помощник вернёт FAILURE, установка не пройдёт.
+    assets, shas = repo(tmp_path, b"PK\x03\x04 not a real apk")
+    with pytest.raises(ActionError, match="установка"):
         apply_action(context(car, assets), install_action(shas))
-    assert any(cmd[:2] == ("pm", "install-abandon") for cmd in car.log)
+    assert APP not in car.packages
+    assert car.files == {}, "временные файлы /data/local/tmp убраны"
+    assert car.settings.get(("global", None, "hidden_api_policy")) is None, "флаг возвращён"
+
+
+def test_install_disabled_gives_operator_message_and_restores(tmp_path: Path) -> None:
+    car = FakeCar.android11(install_disabled=True)
+    car.settings[("global", None, "hidden_api_policy")] = "0"  # было задано — вернуть ровно его
+    assets, shas = repo(tmp_path, fake_apk(APP, 3))
+    with pytest.raises(ActionError, match="не разрешает установку"):
+        apply_action(context(car, assets), install_action(shas))
+    assert APP not in car.packages
+    assert car.files == {}
+    assert car.settings.get(("global", None, "hidden_api_policy")) == "0", "прежнее значение флага"
+
+
+def test_install_without_helper_dex_is_clear_error(tmp_path: Path) -> None:
+    car = FakeCar.android11()
+    assets, shas = repo(tmp_path, fake_apk(APP, 3))
+    ctx = ActionContext(car, assets=lambda sha: assets[sha])  # helper_dex=None
+    with pytest.raises(ActionError, match=r"helper\.dex"):
+        apply_action(ctx, install_action(shas))
     assert car.files == {}
 
 

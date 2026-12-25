@@ -37,6 +37,7 @@ from bz3x_studio.car.survey import Verdict
 from bz3x_studio.cli_autopilot import LID_WARNING
 from bz3x_studio.cli_visit import NO_TRANSLATION
 from bz3x_studio.identity import mask_vin
+from bz3x_studio.installer import helper_dex_or_none
 from bz3x_studio.localization.center import hide_protected
 from bz3x_studio.obd.profile import ObdProfileError, load_profile
 from bz3x_studio.obd.transport import ObdError
@@ -188,6 +189,22 @@ def _apps(bundle: Bundle) -> Iterable[Verdict]:
         yield Verdict(STOP, NO_TRANSLATION.format(version=version))
 
 
+def _installer(_: Bundle) -> Iterable[Verdict]:
+    """helper.dex: установка приложений через app_process64 (pm install машина отклоняет)."""
+    dex = helper_dex_or_none()
+    if dex is None:
+        yield Verdict(
+            STOP,
+            "Нет helper.dex (src/bz3x_studio/installer): установка Тоя и клавиатуры через "
+            "app_process64 невозможна — без него визит ехать нельзя. Соберите помощника "
+            "(android-installer) в облаке и скопируйте папку переноса заново.",
+        )
+        return
+    yield Verdict(
+        OK, f"helper.dex на месте ({dex.stat().st_size} байт): установка приложений готова."
+    )
+
+
 def _config(bundle: Bundle) -> Iterable[Verdict]:
     names = bundle.hide_list()
     protected = [name for name in names if hide_protected(name)]
@@ -224,7 +241,17 @@ def _laptop(_: Bundle) -> Iterable[Verdict]:
     yield Verdict(OK, LID_WARNING)
 
 
-CHECKS: tuple[Check, ...] = (_code, _papers, _adb, _obd, _drivers, _apps, _config, _laptop)
+CHECKS: tuple[Check, ...] = (
+    _code,
+    _papers,
+    _adb,
+    _obd,
+    _drivers,
+    _apps,
+    _installer,
+    _config,
+    _laptop,
+)
 
 
 def cmd_selfcheck(_: argparse.Namespace) -> int:

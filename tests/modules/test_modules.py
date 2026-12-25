@@ -33,7 +33,7 @@ from tests.apk_builder import (
     navi_apk,
 )
 from tests.car.test_phase0_profile import passport
-from tests.conftest import NOW
+from tests.conftest import NOW, fake_helper_dex
 from tests.fake_car import FakeCar
 
 DRIVER = 10
@@ -74,9 +74,11 @@ def run(
 ) -> RunResult:
     catalog = load_catalog(repo)
     manifest = build_manifest(profile, plan.steps, FACTORY)
-    ctx = ActionContext(car, assets=asset_resolver(repo, catalog))
+    ctx = ActionContext(car, assets=asset_resolver(repo, catalog), helper_dex=fake_helper_dex())
     if secrets is not None:
-        ctx = ActionContext(car, assets=asset_resolver(repo, catalog), secrets=secrets)
+        ctx = ActionContext(
+            car, assets=asset_resolver(repo, catalog), secrets=secrets, helper_dex=fake_helper_dex()
+        )
     journal = WalJournal(tmp / f"{manifest.manifest_id}.jsonl", manifest)
     executor = Executor(manifest, journal, ctx, notify=lambda _text: None)
     result = executor.apply()

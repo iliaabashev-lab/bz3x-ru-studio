@@ -1,0 +1,271 @@
+name: helper-twin
+
+# Жёсткая проверка установки через helper.dex на настоящем образе AAOS 11 (API 30),
+# user-сборка с Google Play (parity-a11): adb без root (uid 2000), SELinux enforcing,
+# ro.debuggable=0 — как в машине bZ3X. Проверяется весь путь установки через app_process64
+# в тех же условиях, что у клиента, плюс отдельно гостевой профиль.
+#
+# Про mount --bind обёртки над /system/bin/pm (пункт 6 владельца): на этом образе adb без root
+# (playstore — непривилегированный, root недоступен, а runner двойника root и так запрещает),
+# поэтому mount выполнить физически нельзя — это и делает образ честной user-сборкой. Вместо
+# подмены pm здесь: (1) прямой вызов `pm install` от uid 2000 с записью результата (видно,
+# блокирует ли образ установку сам); (2) весь пайплайн идёт через helper.dex, pm install не
+# используется вовсе. На машине pm install дополнительно закрыт прошивкой — это лишь усиливает
+# необходимость helper.dex, проверенного здесь.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['helper-twin']
+
+permissions:
+  contents: read
+
+jobs:
+  dex:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: d8 и dexdump на PATH
+        run: echo "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)" >> "$GITHUB_PATH"
+      - name: Сборка helper.dex
+        run: bash android-installer/build.sh
+      - name: Нет классов android.* в helper.dex
+        run: python3 android-installer/verify_dex.py src/bz3x_studio/installer/helper.dex
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helper-dex
+          path: src/bz3x_studio/installer/helper.dex
+          retention-days: 7
+
+  apk:
+    uses: ./.github/workflows/toy-android.yml
+    with:
+      abis: x86_64
+      artifact: toy-apk-helper
+
+  twin:
+    needs: [dex, apk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    env:
+      PROFILE: parity-a11
+      VIN: LTWNA0009S0000001
+      PKG: ru.bz3x.assistant
+      KB: helium314.keyboard
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: helper.dex из сборки dex в дерево исходников
+        uses: actions/download-artifact@v4
+        with:
+          name: helper-dex
+          path: src/bz3x_studio/installer
+      - name: helper.dex на месте и без android.*
+        run: |
+          ls -l src/bz3x_studio/installer/helper.dex
+          python3 android-installer/verify_dex.py src/bz3x_studio/installer/helper.dex
+
+      - name: Машина GitHub и KVM
+        run: |
+          echo "процессоров: $(nproc)"; free -m; df -h /
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Место и папки
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+          toml="src/bz3x_studio/twin/profiles/$PROFILE.toml"
+          port=$(sed -n 's/^adb_server_port = //p' "$toml")
+          console=$(sed -n 's/^console_port = //p' "$toml")
+          {
+            echo "BZ3X_TWIN_HOME=$RUNNER_TEMP/bz3x-twin"
+            echo "BZ3X_STUDIO_HOME=$RUNNER_TEMP/bz3x-data"
+            echo "BZ3X_BUNDLE=$RUNNER_TEMP/bundle"
+            echo "ADB_PORT=$port"
+            echo "SERIAL=emulator-$console"
+            echo "ADB=$RUNNER_TEMP/bz3x-twin/sdk/platform-tools/adb"
+            echo "OUT=$RUNNER_TEMP/bz3x-data/logs"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/bz3x-data/logs" "$RUNNER_TEMP/bundle/config" "$RUNNER_TEMP/bundle/offline_repo"
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.21"
+      - run: uv sync --locked
+
+      - name: Кэш закреплённых архивов SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/bz3x-twin/cache
+          key: sdk-${{ runner.os }}-parity-a11-${{ hashFiles('src/bz3x_studio/twin/sdk_catalog.json') }}
+
+      - name: SDK
+        run: uv run --no-sync bz3x-studio twin sdk-install --profile "$PROFILE"
+      - name: Запуск двойника
+        run: >
+          uv run --no-sync bz3x-studio twin up --profile "$PROFILE"
+          --headless --gpu swiftshader_indirect --ram-mb 4096 --boot-timeout 1800
+      - name: Профиль водителя
+        run: uv run --no-sync bz3x-studio twin provision --profile "$PROFILE"
+
+      - name: APK Тои из сборки apk (кэш Actions)
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/apk
+          key: toy-apk-helper-${{ github.run_id }}
+          fail-on-cache-miss: true
+
+      - name: Папка переноса, каталог приложений, пробный ключ
+        run: |
+          mkdir -p "$BZ3X_BUNDLE/runtime/linux-x86_64/sdk"
+          cp -a "$RUNNER_TEMP/bz3x-twin/sdk/platform-tools" "$BZ3X_BUNDLE/runtime/linux-x86_64/sdk/"
+          openssl rand -hex 32 > "$BZ3X_BUNDLE/config/toy-token.txt"
+          uv run --no-sync bz3x-studio apps add "$RUNNER_TEMP/apk/$PKG.apk" --assistant
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/heliboard.apk" \
+            https://github.com/HeliBorg/HeliBoard/releases/download/v4.2/HeliBoard_4.2-release.apk
+          echo "69b2b2fb349934371b1ed2d3569541cc0bda987f8aaf5eb5f5b157961f76de86  $RUNNER_TEMP/heliboard.apk" | sha256sum -c -
+          uv run --no-sync bz3x-studio apps add "$RUNNER_TEMP/heliboard.apk"
+          uv run --no-sync bz3x-studio registry add-vehicle --vin "$VIN" --model "Twin AAOS 11" --year 2025
+          cat > "$RUNNER_TEMP/answers.json" <<'EOF'
+          {"operator": "ci", "ready": true, "voltage_12v": 13.8, "seat_memory_ok": true,
+           "face_id_ok": true, "keys_ok": true, "ota_auto_update_off": true, "no_pending_update": true}
+          EOF
+
+      - name: Исходные условия как в машине (uid 2000, zh-CN, hidden_api_policy)
+        run: |
+          D() { timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell "$@" | tr -d '\r'; }
+          U=$(D am get-current-user)
+          echo "DRIVER=$U" >> "$GITHUB_ENV"
+          echo "водитель: $U"
+          # Пункт 6: adb строго от uid 2000(shell), как на серийной машине (образ user, root недоступен).
+          ID=$(D id); echo "id: $ID"
+          echo "$ID" | grep -q "uid=2000(shell)" || { echo "::error::adb не uid 2000(shell): $ID"; exit 1; }
+          # Прямой pm install от uid 2000 — честно фиксируем, блокирует ли образ установку сам.
+          echo "--- прямой pm install от shell (на машине прошивка его закрывает) ---"
+          D pm install -g /nonexistent-probe.apk 2>&1 | tee "$OUT/pm-install-direct.txt" || true
+          # Исходный язык китайский и запрет скрытых API — как у неразлоченной машины-гостя.
+          D settings put --user "$U" system system_locales zh-CN
+          D settings put global hidden_api_policy 0
+          echo "старт: locales=$(D settings --user "$U" get system system_locales), hidden_api_policy=$(D settings get global hidden_api_policy)"
+
+      - name: Фаза 0 проходит при закрытых скрытых API (uid 2000)
+        run: |
+          set +e
+          uv run --no-sync bz3x-studio car check --allow-emulator --serial "$SERIAL" \
+            --adb-port "$ADB_PORT" --wait 120 --answers "$RUNNER_TEMP/answers.json" 2>&1 | tee "$OUT/phase0.txt"
+          code=${PIPESTATUS[0]}; echo "код фазы 0: $code"
+          [ "$code" -eq 0 ] || exit 1
+
+      - name: Три сценария установки через helper.dex напрямую (uid 2000)
+        run: |
+          D() { timeout 120 "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell "$@" | tr -d '\r'; }
+          U="$DRIVER"
+          TMP=/data/local/tmp/bz3x; DEX=$TMP/helper.dex
+          "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell mkdir -p $TMP
+          "$ADB" -P "$ADB_PORT" -s "$SERIAL" push src/bz3x_studio/installer/helper.dex $DEX
+          "$ADB" -P "$ADB_PORT" -s "$SERIAL" push "$RUNNER_TEMP/apk/$PKG.apk" $TMP/toy.apk
+          D settings put global hidden_api_policy 1
+          H() { D env CLASSPATH=$DEX app_process64 /system/bin ru.bz3x.installer.Main "$@"; }
+          echo "=== 1. первая установка ==="
+          H install --user "$U" $TMP/toy.apk | tee "$OUT/s1.txt"
+          grep -q "status=SUCCESS" "$OUT/s1.txt" || { echo "::error::первая установка не SUCCESS"; exit 1; }
+          D pm list packages --user "$U" "$PKG" | grep -qx "package:$PKG" || { echo "::error::Той не встал"; exit 1; }
+          # Пункт 6/4: с флагом ALL_USERS пакет есть и у постоянного пользователя 0.
+          D pm list packages --user 0 "$PKG" | grep -qx "package:$PKG" || echo "::warning::Тоя нет у user 0 (ALL_USERS?)"
+          echo "=== 2. повторная установка поверх ==="
+          H install --user "$U" $TMP/toy.apk | tee "$OUT/s2.txt"
+          grep -q "status=SUCCESS" "$OUT/s2.txt" || { echo "::error::повторная установка не SUCCESS"; exit 1; }
+          echo "=== 3. битый APK: понятная ошибка ==="
+          head -c 4096 $TMP/toy.apk > "$RUNNER_TEMP/broken.apk"
+          "$ADB" -P "$ADB_PORT" -s "$SERIAL" push "$RUNNER_TEMP/broken.apk" $TMP/broken.apk
+          H install --user "$U" $TMP/broken.apk | tee "$OUT/s3.txt" || true
+          grep -q "status=FAILURE" "$OUT/s3.txt" || { echo "::error::битый APK не дал FAILURE"; exit 1; }
+          D pm uninstall --user "$U" "$PKG" || true
+          D rm -rf $TMP
+          D settings put global hidden_api_policy 0
+
+      - name: Весь пайплайн через helper.dex (установка, права, язык, перезагрузка)
+        run: |
+          set +e
+          uv run --no-sync python .github/scripts/autopilot_twin.py --vin "$VIN" \
+            --serial "$SERIAL" --adb-port "$ADB_PORT" --operator ci \
+            --wait 300 --answers "$RUNNER_TEMP/answers.json" 2>&1 | tee "$OUT/visit.txt"
+          code=${PIPESTATUS[0]}; echo "код визита: $code"
+          [ "$code" -eq 0 ] || exit 1
+          bash .github/scripts/wait_driver.sh
+
+      - name: Язык и пакеты пережили перезагрузку; hidden_api_policy возвращён
+        run: |
+          D() { timeout 60 "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell "$@" | tr -d '\r'; }
+          U="$DRIVER"; fail=0
+          check() { if eval "$2"; then echo "ДА  $1"; else echo "НЕТ $1"; fail=1; fi; }
+          D am get-config | tee "$OUT/config-after.txt"
+          check "язык экрана русский после перезагрузки" 'grep -q "ru-rRU" "$OUT/config-after.txt"'
+          check "Той установлен у водителя" 'D pm list packages --user "$U" "$PKG" | grep -qx "package:$PKG"'
+          check "клавиатура установлена у водителя" 'D pm list packages --user "$U" "$KB" | grep -qx "package:$KB"'
+          check "hidden_api_policy возвращён (0 или пусто)" '[ "$(D settings get global hidden_api_policy)" != "1" ]'
+          check "во временной папке не осталось файлов" '[ -z "$(D ls /data/local/tmp/bz3x 2>/dev/null)" ]'
+          exit $fail
+
+      - name: Отдельно гостевой профиль (пункт 4)
+        run: |
+          D() { timeout 120 "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell "$@" | tr -d '\r'; }
+          echo "=== создаю гостя и ставлю Той через helper.dex с флагом ALL_USERS ==="
+          G=$(D pm create-user --guest TwinGuest | sed -n 's/.*id \([0-9][0-9]*\).*/\1/p')
+          echo "гость: $G"; [ -n "$G" ] || { echo "::warning::гость не создан — образ мог запретить"; exit 0; }
+          D am switch-user "$G" || true; sleep 20
+          D dumpsys user | sed -n '/UserInfo{'"$G"':/,/UserInfo{/p' | tee "$OUT/guest.txt"
+          TMP=/data/local/tmp/bz3x; DEX=$TMP/helper.dex
+          "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell mkdir -p $TMP
+          "$ADB" -P "$ADB_PORT" -s "$SERIAL" push src/bz3x_studio/installer/helper.dex $DEX
+          "$ADB" -P "$ADB_PORT" -s "$SERIAL" push "$RUNNER_TEMP/apk/$PKG.apk" $TMP/toy.apk
+          D settings put global hidden_api_policy 1
+          GU=$(D am get-current-user)
+          D env CLASSPATH=$DEX app_process64 /system/bin ru.bz3x.installer.Main install --user "$GU" $TMP/toy.apk | tee "$OUT/guest-install.txt" || true
+          if grep -q "status=SUCCESS" "$OUT/guest-install.txt"; then
+            echo "ДА  установка на гостя прошла"
+            D pm list packages --user 0 "$PKG" | grep -qx "package:$PKG" && echo "ДА  ALL_USERS: пакет есть и у user 0"
+          else
+            echo "::warning::установка на гостя не прошла (возможно no_install_apps): см. guest-install.txt"
+          fi
+          D rm -rf $TMP; D settings put global hidden_api_policy 0
+          # Вернуть управление водителю, чтобы откат шёл на нём, а не на госте.
+          D am switch-user "$DRIVER" || true; sleep 15
+
+      - name: Полный откат
+        run: |
+          uv run --no-sync bz3x-studio loc status | tee "$OUT/loc.txt"
+          set +e
+          uv run --no-sync python .github/scripts/autopilot_twin.py --vin "$VIN" \
+            --serial "$SERIAL" --adb-port "$ADB_PORT" --operator ci --undo --wait 300 2>&1 | tee "$OUT/undo.txt"
+          code=${PIPESTATUS[0]}; echo "код отката: $code"
+          [ "$code" -eq 0 ] || exit 1
+
+      - name: Итог в ветку helper-twin-log
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ job.status }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/tl" && cd "$RUNNER_TEMP/tl"
+          echo "$RESULT $GITHUB_SHA" > result.txt
+          cp "$OUT"/*.txt . 2>/dev/null || true
+          find . -size +5M -delete
+          git init -q -b x . && git add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "helper-twin $RESULT"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/helper-twin-log"
+
+      - name: Остановка
+        if: always()
+        run: uv run --no-sync bz3x-studio twin down --profile "$PROFILE" || true

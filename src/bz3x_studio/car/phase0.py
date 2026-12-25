@@ -34,15 +34,27 @@ from bz3x_studio.car.survey import ProbeOutput, parse_getprop
 from bz3x_studio.contracts.common import sha256_hex, utc_now
 from bz3x_studio.contracts.vhal import StandardProperty
 from bz3x_studio.introspector.fonts import MAX_FONT_BYTES, pick_font
-from bz3x_studio.twin.parity import ParsedUser, parse_int, parse_user_list
+from bz3x_studio.twin.parity import (
+    ParsedUser,
+    parse_int,
+    parse_user_list,
+    parse_user_restrictions,
+)
 from bz3x_studio.twin.runner import CommandResult
 
 Shell = Callable[[Sequence[str]], CommandResult]
 
 FONTS_DIR = "/system/fonts"
+# 64-битный интерпретатор Android: на arm64-v8a есть всегда, им запускается DEX-помощник.
+APP_PROCESS64 = "/system/bin/app_process64"
 # Штатное приложение настроек bZ3X: в прошивке 16.08_R в нём есть меню «Язык» с русским.
 STOCK_SETTINGS = "com.gxatek.cockpit.car.settings"
 RUSSIAN_FIRMWARE = "S273_260828_16.08_R"
+# Флаги профиля из UserInfo{...:<flags_hex>} и ограничения из dumpsys user.
+FLAG_GUEST = 0x00000004
+FLAG_EPHEMERAL = 0x00000100
+RESTRICT_NO_INSTALL = "no_install_apps"
+RESTRICT_NO_DEBUG = "no_debugging_features"
 
 
 def _octal(text: str) -> str:
@@ -68,6 +80,9 @@ PROBES: dict[str, tuple[str, ...]] = {
     "selinux": ("getenforce",),
     "current_user": ("am", "get-current-user"),
     "users": ("pm", "list", "users"),
+    # Ограничения профиля (no_install_apps, no_debugging_features) и флаги гостя:
+    # машина до прошивки работает гостем, и эфемерный гость теряет записи при перезагрузке.
+    "user_restrictions": ("dumpsys", "user"),
     "features": ("pm", "list", "features"),
     "packages_all": ("pm", "list", "packages", "--show-versioncode"),
     "packages_third_party": ("pm", "list", "packages", "-3", "--show-versioncode"),
@@ -82,6 +97,8 @@ PROBES: dict[str, tuple[str, ...]] = {
     "shell_package": ("dumpsys", "package", "com.android.shell"),
     "cmd_services": ("cmd", "-l"),
     "pm_help": ("pm", "help"),
+    # 64-битный app_process: им DEX-помощник запускает сессию PackageInstaller (установка APK).
+    "app_process": ("ls", APP_PROCESS64),
     "sha256sum": ("sha256sum", "/system/bin/sh"),
     "su": ("which", "su"),
     "power": ("dumpsys", "power"),
@@ -277,6 +294,30 @@ class Capabilities:
     stock_russian: bool | None = None
     # Штатное приложение настроек bZ3X установлено: это сама машина, а не эмулятор.
     stock_settings: bool = False
+    # Есть ли /system/bin/app_process64 (им запускается DEX-помощник). None: не прочитано.
+    app_process64: bool | None = None
+    # Флаги активного профиля (UserInfo) и его ограничения (dumpsys user): важно для гостя.
+    driver_flags_hex: str | None = None
+    driver_restrictions: frozenset[str] = frozenset()
+
+    @property
+    def _driver_flags(self) -> int | None:
+        if self.driver_flags_hex is None:
+            return None
+        try:
+            return int(self.driver_flags_hex, 16)
+        except ValueError:
+            return None
+
+    @property
+    def driver_is_guest(self) -> bool:
+        flags = self._driver_flags
+        return flags is not None and bool(flags & FLAG_GUEST)
+
+    @property
+    def driver_is_ephemeral(self) -> bool:
+        flags = self._driver_flags
+        return flags is not None and bool(flags & FLAG_EPHEMERAL)
 
     @property
     def keep_chinese(self) -> bool:
@@ -335,8 +376,15 @@ class Capabilities:
 
     @property
     def can_install(self) -> bool | None:
-        commands = self._command("install-create", "install-write", "install-commit")
-        return self._both(commands, self.permission(PERM_INSTALL))
+        """Доступен ли программный путь установки (сессия PackageInstaller через app_process64).
+
+        Наличие `install-create` в `pm help` ложно-положительно: на сборке user команда
+        `pm install-*` из shell отклоняется, а подкоманды в справке есть всегда. Настоящее
+        условие программного пути — право INSTALL_PACKAGES у shell и 64-битный app_process,
+        которым помощник запускает сессию. Окончательно путь подтверждает сам помощник при
+        первой установке (понятная ошибка оператору, если магнитола откажет).
+        """
+        return self._both(self.app_process64, self.permission(PERM_INSTALL))
 
     @property
     def can_grant(self) -> bool | None:
@@ -389,6 +437,28 @@ class Capabilities:
             found.append(f"Экран машины в состоянии {self.wakefulness}: машина засыпает.")
         if self.cpms_state not in (None, "ON"):
             found.append(f"Питание CarService в состоянии {self.cpms_state}, нужно ON.")
+        if self.driver_is_ephemeral:
+            found.append(
+                "Водитель — эфемерный гостевой профиль: язык и настройки профиля стираются при "
+                "перезагрузке и выходе из гостя. Приложения ставятся флагом «для всех профилей» и "
+                "остаются у пользователя 0, но настройки гостя сохранятся только на постоянном "
+                "профиле (до прошивки аккаунт GAC недоступен)."
+            )
+        elif self.driver_is_guest:
+            found.append(
+                "Водитель — гостевой профиль: записи держатся, пока гостя не удалят. Приложения "
+                "ставятся флагом «для всех профилей»."
+            )
+        if RESTRICT_NO_INSTALL in self.driver_restrictions:
+            found.append(
+                "У профиля водителя ограничение no_install_apps: установка в него может быть "
+                "запрещена, приложения ставятся флагом «для всех профилей» (пользователь 0)."
+            )
+        if RESTRICT_NO_DEBUG in self.driver_restrictions:
+            found.append(
+                "У профиля водителя ограничение no_debugging_features: на уже открытый shell и "
+                "помощника установки не влияет, важно лишь при ручной отладке."
+            )
         return found
 
 
@@ -412,12 +482,19 @@ def capabilities(probes: dict[str, Probe]) -> Capabilities:
     df = parse_df(out(probes, "data_free"))
     has_sha = re.match(r"^[0-9a-f]{64}\b", out(probes, "sha256sum").strip()) is not None
     props = parse_getprop(out(probes, "getprop"))
+    users = tuple(parse_user_list(out(probes, "users")))
+    driver_flags = next((u.flags_hex for u in users if u.user_id == driver), None)
+    restrictions = (
+        parse_user_restrictions(out(probes, "user_restrictions"), driver)
+        if driver is not None
+        else frozenset()
+    )
     return Capabilities(
         uid=parse_uid(out(probes, "id")),
         selinux=out(probes, "selinux").strip(),
         props=props,
         driver_user_id=driver,
-        users=tuple(parse_user_list(out(probes, "users"))),
+        users=users,
         shell_permissions=parse_granted_permissions(out(probes, "shell_package")),
         cmd_services=parse_cmd_services(out(probes, "cmd_services")),
         pm_commands=parse_pm_commands(out(probes, "pm_help") + _stderr(probes, "pm_help")),
@@ -433,7 +510,18 @@ def capabilities(probes: dict[str, Probe]) -> Capabilities:
             re.MULTILINE,
         )
         is not None,
+        app_process64=_app_process_present(probes),
+        driver_flags_hex=driver_flags,
+        driver_restrictions=restrictions,
     )
+
+
+def _app_process_present(probes: dict[str, Probe]) -> bool | None:
+    """Есть ли /system/bin/app_process64: None — пробы нет, иначе по коду и выводу `ls`."""
+    probe = probes.get("app_process")
+    if probe is None:
+        return None
+    return probe.ok and "app_process64" in probe.stdout
 
 
 def _stderr(probes: dict[str, Probe], name: str) -> str:
@@ -459,7 +547,7 @@ _CAPABILITY_LABELS = (
     ("can_write_settings", "запись настроек (язык и разрешения)"),
     ("can_hide", "скрытие приложений (pm hide)"),
     ("can_disable_user", "отключение приложений для водителя (pm disable-user)"),
-    ("can_install", "установка APK по сессии (pm install-create)"),
+    ("can_install", "установка APK (сессия PackageInstaller через app_process64)"),
     ("can_grant", "выдача разрешений (pm grant)"),
     ("can_appops", "режимы appops (окна поверх, фон)"),
     ("can_deviceidle", "белый список энергосбережения"),

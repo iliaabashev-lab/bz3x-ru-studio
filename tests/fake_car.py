@@ -249,6 +249,13 @@ class FakeCar:
     vin: str | None = None
     vhal_readable: bool = True
     has_sha256sum: bool = True
+    # Есть ли /system/bin/app_process64 (на arm64 всегда есть; выключают для проверки отказа).
+    has_app_process64: bool = True
+    # Магнитола отклоняет и программную установку (createSession бросает SecurityException):
+    # помощник печатает FAILURE code=2, установка не проходит, язык и прочее работают.
+    install_disabled: bool = False
+    # Ограничения профиля (dumpsys user): пользователь -> ключи no_* (гость, no_install_apps).
+    user_restrictions: dict[int, set[str]] = field(default_factory=dict)
     processes: dict[str, int] = field(default_factory=dict)
     deviceidle: dict[str, set[str]] = field(default_factory=dict)
     roles: dict[tuple[int, str], list[str]] = field(default_factory=dict)
@@ -636,7 +643,8 @@ class FakeCar:
             "service": self._service_list,
             "sha256sum": self._sha256sum,
             "which": lambda a: CommandResult(a, 1, "", ""),
-            "ls": lambda a: self._ok(a, "\n".join(self.fonts) + "\n"),
+            "ls": self._ls,
+            "env": self._env,
             "date": lambda a: self._ok(a, f"{self.clock}\n"),
             "sh": self._sh,
             "pidof": self._pidof,
@@ -831,6 +839,18 @@ class FakeCar:
         ]:
             del self.files[path]
         return self._ok(argv)
+
+    def _ls(self, argv: tuple[str, ...]) -> CommandResult:
+        target = argv[-1]
+        if target.rstrip("/") == "/system/fonts":
+            return self._ok(argv, "\n".join(self.fonts) + "\n")
+        if target == "/system/bin/app_process64":
+            if self.has_app_process64:
+                return self._ok(argv, target + "\n")
+            return self._err(argv, f"ls: {target}: No such file or directory", 1)
+        if target in self.files or self._file_or_font(target) is not None:
+            return self._ok(argv, target + "\n")
+        return self._err(argv, f"ls: {target}: No such file or directory", 1)
 
     # --- settings ------------------------------------------------------------------
 
@@ -1035,29 +1055,41 @@ class FakeCar:
             return self._err(argv, f"Error: Unknown session {session_id}")
         files = session["files"]
         assert isinstance(files, list)
-        metas = [_apk_meta(data) for _name, data in files]
-        if not files or any(meta is None for meta in metas):
-            return self._ok(argv, "Failure [INSTALL_PARSE_FAILED_NOT_APK]\n")
+        ok, message, _package = self._apply_apks(
+            [data for _name, data in files], int(str(session["user"])), allow_downgrade=False
+        )
+        return self._ok(argv, "Success\n" if ok else f"Failure [{message}]\n")
+
+    def _apply_apks(
+        self, datas: list[bytes], user: int, *, allow_downgrade: bool
+    ) -> tuple[bool, str, str | None]:
+        """Общий разбор и установка набора APK для сессии pm и программного помощника.
+
+        allow_downgrade: помощник ставит с флагом REQUEST_DOWNGRADE (0x80), команда pm — нет.
+        Возвращает (успех, сообщение/код, имя пакета).
+        """
+        metas = [_apk_meta(data) for data in datas]
+        if not datas or any(meta is None for meta in metas):
+            return False, "INSTALL_PARSE_FAILED_NOT_APK", None
         names = {str(meta["package"]) for meta in metas if meta is not None}
         if len(names) != 1:
-            return self._ok(argv, "Failure [INSTALL_FAILED_INVALID_APK: split mismatch]\n")
+            return False, "INSTALL_FAILED_INVALID_APK: split mismatch", None
         package = names.pop()
         base = [meta for meta in metas if meta is not None and meta.get("split") is None]
         if len(base) != 1:
-            return self._ok(argv, "Failure [INSTALL_FAILED_INVALID_APK: Missing split for base]\n")
+            return False, "INSTALL_FAILED_INVALID_APK: Missing split for base", None
         version = int(str(base[0]["version_code"]))
         existing = self.packages.get(package)
-        if existing is not None and existing.version_code > version:
-            return self._ok(argv, "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]\n")
-        user = int(str(session["user"]))
+        if existing is not None and existing.version_code > version and not allow_downgrade:
+            return False, "INSTALL_FAILED_VERSION_DOWNGRADE", None
         ordered = [
             data
-            for (_name, data), meta in zip(files, metas, strict=True)
+            for data, meta in zip(datas, metas, strict=True)
             if meta and meta.get("split") is None
         ]
         ordered += [
             data
-            for (_name, data), meta in zip(files, metas, strict=True)
+            for data, meta in zip(datas, metas, strict=True)
             if meta and meta.get("split") is not None
         ]
         permissions = base[0].get("permissions") or []
@@ -1077,7 +1109,70 @@ class FakeCar:
         state = existing.users.setdefault(user, PackageState())
         state.installed = True
         state.stopped = True
-        return self._ok(argv, "Success\n")
+        return True, "Success", package
+
+    def _env(self, argv: tuple[str, ...]) -> CommandResult:
+        """`env VAR=... app_process64 /system/bin <Main> ...`: запуск DEX-помощника установки."""
+        index = 1
+        classpath: str | None = None
+        while index < len(argv) and "=" in argv[index] and not argv[index].startswith("/"):
+            key, _, value = argv[index].partition("=")
+            if key == "CLASSPATH":
+                classpath = value
+            index += 1
+        rest = argv[index:]
+        if not rest or rest[0] not in {"app_process64", "app_process", "app_process32"}:
+            return self._err(
+                argv, f"env: {rest[0] if rest else ''}: inaccessible or not found", 127
+            )
+        if rest[0] == "app_process64" and not self.has_app_process64:
+            return self._err(argv, "app_process64: not found", 127)
+        return self._app_process(argv, classpath, rest[1:])
+
+    def _app_process(
+        self, argv: tuple[str, ...], classpath: str | None, rest: tuple[str, ...]
+    ) -> CommandResult:
+        # rest = (<каталог>, <Main>, <команда>, ...): путь, класс помощника и его аргументы.
+        if classpath is None or classpath not in self.files:
+            return self._helper(argv, False, "7", "ClassNotFoundException: нет helper.dex")
+        if self.settings.get(("global", None, "hidden_api_policy")) != "1":
+            return self._helper(argv, False, "6", "hidden API access blocked")
+        args = list(rest[2:])
+        command = args[0] if args else ""
+        user = self.current_user
+        if "--user" in args:
+            user = int(args[args.index("--user") + 1])
+        if self.install_disabled:
+            return self._helper(argv, False, "2", "SecurityException: adb install be disabled")
+        if command == "probe":
+            return self._helper(argv, True, None, None, extra="probe=1")
+        if command != "install":
+            return self._helper(argv, False, "9", f"unknown command {command!r}")
+        apks = args[args.index("--user") + 2 :] if "--user" in args else args[1:]
+        datas = [self.files[a] for a in apks if a in self.files]
+        if len(datas) != len(apks) or not datas:
+            return self._helper(argv, False, "7", "нет файла APK на машине")
+        ok, message, package = self._apply_apks(datas, user, allow_downgrade=True)
+        if not ok:
+            return self._helper(argv, False, "3", message)
+        session = self.next_session
+        self.next_session += 1
+        return self._helper(argv, True, None, None, extra=f"package={package} session={session}")
+
+    def _helper(
+        self,
+        argv: tuple[str, ...],
+        ok: bool,
+        code: str | None,
+        message: str | None,
+        *,
+        extra: str = "",
+    ) -> CommandResult:
+        if ok:
+            line = f"BZ3X-INSTALL status=SUCCESS {extra}".rstrip()
+            return self._ok(argv, line + "\n")
+        line = f"BZ3X-INSTALL status=FAILURE code={code} message={message}"
+        return CommandResult(argv, 1, line + "\n", "")
 
     # --- am --------------------------------------------------------------------------
 
@@ -1388,6 +1483,9 @@ class FakeCar:
             for item in self.users:
                 state = "RUNNING_UNLOCKED" if item.user_id == self.current_user else "-1"
                 lines.append(f"  UserInfo{{{item.user_id}:{item.name}:{item.flags_hex}}} {state}")
+                restrictions = sorted(self.user_restrictions.get(item.user_id, set()))
+                lines.append("    Restrictions:")
+                lines += [f"      {name}" for name in restrictions] or ["      none"]
             lines.append(f"  Current user: {self.current_user}")
             return self._ok(argv, "\n".join(lines) + "\n")
         if service == "lock_settings":
@@ -1577,6 +1675,8 @@ def _is_write(command: tuple[str, ...]) -> bool:
         return "put" in command or "delete" in command
     if head in {"svc", "mkdir", "rm", "push", "reboot", "mv", "cp"}:
         return True
+    if head == "env":
+        return "app_process64" in command and "install" in command
     if head == "appops":
         return command[1] in {"set", "write-settings"}
     if head == "am":

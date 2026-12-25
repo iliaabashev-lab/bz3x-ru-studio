@@ -24,7 +24,11 @@ from bz3x_studio.contracts.rollback_manifest import (
     PermissionRevoke,
     UninstallPackage,
 )
-from bz3x_studio.contracts.vehicle_profile import VehicleProfile, is_protected_package_name
+from bz3x_studio.contracts.vehicle_profile import (
+    CapabilityState,
+    VehicleProfile,
+    is_protected_package_name,
+)
 from bz3x_studio.modules import size_text
 from bz3x_studio.orchestrator.actions import (
     ActionError,
@@ -201,6 +205,15 @@ def install_plan(
         method = "existing"
         payload = 0
     else:
+        if profile.installer.session_install is not CapabilityState.AVAILABLE:
+            return InstallPlan(
+                refused=(
+                    f"магнитола не разрешает установку приложений с ноутбука: {package} "
+                    "не поставлен (сессия PackageInstaller недоступна). Язык, скрытие "
+                    "приложений и часовой пояс выполняются, Той и клавиатуру поставьте "
+                    "штатным магазином машины."
+                )
+            )
         method = "session"
         payload = app.size_bytes
     step = PlannedStep(
