@@ -67,6 +67,11 @@ class ZhTest {
         }
         val real = Zh(lines.asSequence())
         assertEquals("Настройки", real.tr("设置"))
+        assertEquals("Закончится примерно: 25 декабря 2:30", real.tr("预计升级完成时间：12月25日 2:30"))
+        assertEquals("Обновление займёт около 1 ч 20 мин", real.tr("本次升级预计需要：1小时20分钟"))
+        assertEquals("3 января", real.tr("1月3日"))
+        val long = lines.map { it.substringBefore('\t').replace("\\n", "\n") }.filter { it.length > 600 }
+        for (z in long) assertTrue(z.take(40), real.tr(z) != null)
         val t = System.nanoTime()
         repeat(200) { real.tr("没有这样的文字$it 张三") }
         assertTrue("200 незнакомых надписей дольше 3 с", System.nanoTime() - t < 3_000_000_000)

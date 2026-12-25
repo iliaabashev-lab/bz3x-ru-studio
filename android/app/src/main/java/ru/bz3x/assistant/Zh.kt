@@ -33,7 +33,9 @@ class Zh(lines: Sequence<String>) {
     /** Русский текст или null, если перевести целиком нельзя. */
     @Synchronized
     fun tr(text: String): String? {
-        if (text.length > 600 || !has(text)) return null
+        if (!has(text)) return null
+        // Соглашения и политики: только готовый перевод целиком, без разбора по шаблонам.
+        if (text.length > 600) return exact[key(text)]?.takeIf { !has(it) }
         cache[text]?.let { return it.ifEmpty { null } }
         val r = whole(text, 0)?.takeIf { !has(it) }
         cache[text] = r ?: ""
