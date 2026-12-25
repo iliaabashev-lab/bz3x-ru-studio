@@ -1,0 +1,46 @@
+ACTIVITY MANAGER SERVICES (dumpsys activity services)
+  User 11 active services:
+  * ServiceRecord{3ecee60 u11 ru.bz3x.assistant/.VoiceService}
+    intent={cmp=ru.bz3x.assistant/.VoiceService}
+    packageName=ru.bz3x.assistant
+    processName=ru.bz3x.assistant
+    baseDir=/data/app/~~5q6RJghY-sX6UUELY_e7mQ==/ru.bz3x.assistant-tZ5TxzETQOk9LXng0LMCuQ==/base.apk
+    dataDir=/data/user/11/ru.bz3x.assistant
+    app=ProcessRecord{aae957e 1615:ru.bz3x.assistant/u11a219}
+    allowWhileInUsePermissionInFgs=true
+    startForegroundCount=1
+    recentCallingPackage=ru.bz3x.assistant
+    isForeground=true foregroundId=1 foregroundNoti=Notification(channel=toy shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x62 color=0x00000000 actions=1 vis=PRIVATE)
+    createTime=-2m5s591ms startingBgTimeout=--
+    lastActivity=-2m5s591ms restartTime=-2m5s591ms createdFromFg=true
+    startRequested=true delayedStop=false stopIfKilled=false callStart=true lastStartId=1
+
+  * ServiceRecord{11d3c67 u11 ru.bz3x.assistant/.CarUi}
+    intent={cmp=ru.bz3x.assistant/.CarUi}
+    packageName=ru.bz3x.assistant
+    processName=ru.bz3x.assistant
+    permission=android.permission.BIND_ACCESSIBILITY_SERVICE
+    baseDir=/data/app/~~5q6RJghY-sX6UUELY_e7mQ==/ru.bz3x.assistant-tZ5TxzETQOk9LXng0LMCuQ==/base.apk
+    dataDir=/data/user/11/ru.bz3x.assistant
+    app=ProcessRecord{aae957e 1615:ru.bz3x.assistant/u11a219}
+    hasBindingWhitelistingBgActivityStarts=true
+    allowWhileInUsePermissionInFgs=true
+    startForegroundCount=0
+    recentCallingPackage=android
+    createTime=-2m28s704ms startingBgTimeout=--
+    lastActivity=-2m27s155ms restartTime=-2m27s155ms createdFromFg=true
+    Bindings:
+    * IntentBindRecord{c89ef6d CREATE}:
+      intent={cmp=ru.bz3x.assistant/.CarUi}
+      binder=android.os.BinderProxy@8fc57a2
+      requested=true received=true hasBound=true doRebind=false
+      * Client AppBindRecord{f70dc33 ProcessRecord{846759a 558:system/1000}}
+        Per-process Connections:
+          ConnectionRecord{58a700 u0 CR FGSA CAPS ru.bz3x.assistant/.CarUi:@fbe8983}
+    All Connections:
+      ConnectionRecord{58a700 u0 CR FGSA CAPS ru.bz3x.assistant/.CarUi:@fbe8983}
+
+  Connection bindings to services:
+  * ConnectionRecord{58a700 u0 CR FGSA CAPS ru.bz3x.assistant/.CarUi:@fbe8983}
+    binding=AppBindRecord{f70dc33 ru.bz3x.assistant/.CarUi:system}
+    conn=android.app.LoadedApk$ServiceDispatcher$InnerConnection@fbe8983 flags=0x2101001

@@ -1,0 +1,37 @@
+12-25 02:59:43.017   285   285 D AndroidRuntime: >>>>>> START com.android.internal.os.ZygoteInit uid 0 <<<<<<
+12-25 02:59:43.171   285   285 I AndroidRuntime: Using default boot image
+12-25 02:59:43.171   285   285 I AndroidRuntime: Leaving lock profiling enabled
+12-25 02:59:56.865   704   704 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
+12-25 03:00:32.840  2943  2943 D AndroidRuntime: Shutting down VM
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: FATAL EXCEPTION: main
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: Process: com.android.phone, PID: 2943
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: java.lang.RuntimeException: Unable to start receiver com.android.stk.BootCompletedReceiver: java.lang.IllegalStateException: Not allowed to start service Intent { cmp=com.android.stk/.StkAppService (has extras) }: app is in background uid UidRecord{cd91d89 u11s1001 RCVR idle change:uncached procs:1 seq(0,0,0)}
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at android.app.ActivityThread.handleReceiver(ActivityThread.java:4035)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at android.app.ActivityThread.access$1400(ActivityThread.java:237)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at android.app.ActivityThread$H.handleMessage(ActivityThread.java:1924)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at android.os.Handler.dispatchMessage(Handler.java:106)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at android.os.Looper.loop(Looper.java:223)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at android.app.ActivityThread.main(ActivityThread.java:7664)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at java.lang.reflect.Method.invoke(Native Method)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:592)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:947)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: Caused by: java.lang.IllegalStateException: Not allowed to start service Intent { cmp=com.android.stk/.StkAppService (has extras) }: app is in background uid UidRecord{cd91d89 u11s1001 RCVR idle change:uncached procs:1 seq(0,0,0)}
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at android.app.ContextImpl.startServiceCommon(ContextImpl.java:1715)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at android.app.ContextImpl.startService(ContextImpl.java:1670)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at android.content.ContextWrapper.startService(ContextWrapper.java:720)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at android.content.ContextWrapper.startService(ContextWrapper.java:720)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at com.android.stk.BootCompletedReceiver.onReceive(BootCompletedReceiver.java:47)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	at android.app.ActivityThread.handleReceiver(ActivityThread.java:4026)
+12-25 03:00:32.845  2943  2943 E AndroidRuntime: 	... 8 more
+12-25 03:00:33.279  3047  3068 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
+12-25 03:00:48.446  3781  3781 D AndroidRuntime: Shutting down VM
+12-25 03:00:48.446  3781  3781 E AndroidRuntime: FATAL EXCEPTION: main
+12-25 03:00:48.446  3781  3781 E AndroidRuntime: Process: com.android.car.settings, PID: 3781
+12-25 03:00:48.446  3781  3781 E AndroidRuntime: android.app.RemoteServiceException: shell-induced crash
+12-25 03:00:48.446  3781  3781 E AndroidRuntime: 	at android.app.ActivityThread$H.handleMessage(ActivityThread.java:2005)
+12-25 03:00:48.446  3781  3781 E AndroidRuntime: 	at android.os.Handler.dispatchMessage(Handler.java:106)
+12-25 03:00:48.446  3781  3781 E AndroidRuntime: 	at android.os.Looper.loop(Looper.java:223)
+12-25 03:00:48.446  3781  3781 E AndroidRuntime: 	at android.app.ActivityThread.main(ActivityThread.java:7664)
+12-25 03:00:48.446  3781  3781 E AndroidRuntime: 	at java.lang.reflect.Method.invoke(Native Method)
+12-25 03:00:48.446  3781  3781 E AndroidRuntime: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:592)
+12-25 03:00:48.446  3781  3781 E AndroidRuntime: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:947)
