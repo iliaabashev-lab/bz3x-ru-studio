@@ -170,31 +170,65 @@ class Mouth(private val ctx: Context) {
 
     private fun play(samples: FloatArray, rate: Int) {
         if (samples.isEmpty() || stopped) return
-        val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
-        val t = AudioTrack.Builder()
-            .setAudioAttributes(attrs)
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setSampleRate(rate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build(),
-            )
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(maxOf(min, rate))
-            .build()
+        // На некоторых магнитолах AudioTrack капризен: прежний буфер maxOf(min, rate) мог оказаться
+        // не кратным кадру → build() бросал "Invalid audio buffer size" и ронял службу; плюс выход
+        // PCM_FLOAT поддержан не везде. Поэтому пробуем float с выровненным буфером, при любой
+        // осечке — 16-битный путь. Никакая ошибка звука не должна убивать голос.
+        if (playTry(samples, rate, true)) return
+        if (!stopped) playTry(samples, rate, false)
+    }
+
+    private fun playTry(samples: FloatArray, rate: Int, asFloat: Boolean): Boolean {
+        val enc = if (asFloat) AudioFormat.ENCODING_PCM_FLOAT else AudioFormat.ENCODING_PCM_16BIT
+        val frame = if (asFloat) 4 else 2 // моно: байт на кадр
+        val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, enc)
+        // Размер буфера обязан быть положительным и кратным кадру.
+        val raw = if (min > 0) maxOf(min, rate * frame) else rate * frame
+        val bufSize = ((raw + frame - 1) / frame) * frame
+        val t = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(enc)
+                        .setSampleRate(rate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(bufSize)
+                .build()
+        } catch (e: Throwable) {
+            Journal.w("mouth", "AudioTrack ${if (asFloat) "float" else "16bit"} $rate Гц не создан: $e")
+            return false
+        }
         track = t
-        try {
+        return try {
             t.play()
             var off = 0
-            while (off < samples.size && !stopped) {
-                val w = t.write(samples, off, minOf(4096, samples.size - off), AudioTrack.WRITE_BLOCKING)
-                if (w <= 0) break
-                off += w
+            if (asFloat) {
+                while (off < samples.size && !stopped) {
+                    val w = t.write(samples, off, minOf(4096, samples.size - off), AudioTrack.WRITE_BLOCKING)
+                    if (w <= 0) break
+                    off += w
+                }
+            } else {
+                val pcm = ShortArray(samples.size) { i ->
+                    (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                }
+                while (off < pcm.size && !stopped) {
+                    val w = t.write(pcm, off, minOf(4096, pcm.size - off), AudioTrack.WRITE_BLOCKING)
+                    if (w <= 0) break
+                    off += w
+                }
             }
             // Дождаться, пока прозвучит хвост буфера: иначе конец фразы обрезается.
             val until = System.currentTimeMillis() + 3000
             while (!stopped && t.playbackHeadPosition < off && System.currentTimeMillis() < until) Thread.sleep(20)
+            true
+        } catch (e: Throwable) {
+            Journal.w("mouth", "воспроизведение ${if (asFloat) "float" else "16bit"}: $e")
+            false
         } finally {
             try {
                 t.stop()
