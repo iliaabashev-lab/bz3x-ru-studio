@@ -1,0 +1,17 @@
+=== javac + d8 ===
+== javac (заглушки android.* + Main.java) ==
+warning: [options] bootstrap class path not set in conjunction with -source 8
+1 warning
+== d8 (в dex только ru/bz3x/installer/*) ==
+helper.dex: 10280 байт -> /home/runner/work/bz3x-ru-studio/bz3x-ru-studio/android-installer/../src/bz3x_studio/installer/helper.dex
+== проверка: в helper.dex нет классов android.* ==
+dexdump: классов android.* в dex нет.
+Готово.
+=== dexdump: определённые классы ===
+  Class descriptor  : 'Lru/bz3x/installer/Main$StatusReceiver;'
+  Class descriptor  : 'Lru/bz3x/installer/Main;'
+=== verify_dex.py ===
+src/bz3x_studio/installer/helper.dex: 10280 байт, определённых классов: 2
+  Lru/bz3x/installer/Main$StatusReceiver;
+  Lru/bz3x/installer/Main;
+OK: ни одного класса android.* в helper.dex не вложено.
