@@ -313,11 +313,12 @@ class VoiceService : Service(), Ear.Listener {
     @SuppressLint("MissingPermission")
     private fun startAudio() {
         audio = Thread({
-            val rate = Ear.RATE
-            val chunk = rate / 10
-            val shorts = ShortArray(chunk)
-            val floats = FloatArray(chunk)
+            val want = Ear.RATE                 // слуху и моделям нужно ровно 16000
+            val buf = ShortArray(Ear.RATE)      // с запасом: читаем до ~1 с на любой частоте железа
+            val floats = FloatArray(Ear.RATE)
+            val down = FloatArray(Ear.RATE)      // буфер под приведённый к 16000 звук
             var rec: AudioRecord? = null
+            var micRate = want
             var zeros = 0L
             val am = getSystemService(AudioManager::class.java)
             while (running) {
@@ -329,20 +330,41 @@ class VoiceService : Service(), Ear.Listener {
                         rec?.release(); rec = null; Thread.sleep(500); continue
                     } else if (state == State.CALL) idle()
                     if (rec == null) {
-                        rec = open(rate)
-                        if (rec == null) { set(State.NO_MIC); Thread.sleep(3000); continue }
+                        val opened = open()
+                        if (opened == null) { set(State.NO_MIC); Thread.sleep(3000); continue }
+                        rec = opened.first
+                        micRate = opened.second
                         if (state == State.NO_MIC) idle()
                     }
-                    val n = rec.read(shorts, 0, chunk)
+                    val chunk = minOf(micRate / 10, buf.size)
+                    val n = rec.read(buf, 0, chunk)
                     if (n <= 0) { rec.release(); rec = null; Thread.sleep(200); continue }
                     var silent = true
-                    for (i in 0 until n) { floats[i] = shorts[i] / 32768f; if (shorts[i].toInt() != 0) silent = false }
+                    for (i in 0 until n) { floats[i] = buf[i] / 32768f; if (buf[i].toInt() != 0) silent = false }
                     // «Зависший» микрофон: больше 3 с одних нулей — перезахват (ТЗ, раздел 5).
                     zeros = if (silent) zeros + n else 0
-                    if (zeros > rate * 3) { Journal.w("mic", "одни нули 3 с, перезапуск"); rec.release(); rec = null; zeros = 0; continue }
+                    if (zeros > micRate * 3) { Journal.w("mic", "одни нули 3 с, перезапуск"); rec.release(); rec = null; zeros = 0; continue }
                     // Пока Той говорит или думает, звук в слух не идёт: иначе он услышит сам себя.
                     if (state == State.SPEAKING || state == State.THINKING) continue
-                    ear.accept(floats, n)
+                    // Слуху нужно 16000. Если железо магнитолы пишет только на своей частоте (обычно 48000),
+                    // приводим звук к 16000 линейной передискретизацией перед передачей в слух.
+                    if (micRate == want) {
+                        ear.accept(floats, n)
+                    } else {
+                        val m = minOf((n.toLong() * want / micRate).toInt(), down.size)
+                        if (m > 0) {
+                            val step = micRate.toDouble() / want
+                            var pos = 0.0
+                            for (i in 0 until m) {
+                                val j = pos.toInt()
+                                val a = floats[j.coerceIn(0, n - 1)]
+                                val b = floats[(j + 1).coerceIn(0, n - 1)]
+                                down[i] = a + (b - a) * (pos - j).toFloat()
+                                pos += step
+                            }
+                            ear.accept(down, m)
+                        }
+                    }
                 } catch (t: Throwable) {
                     Journal.w("mic", "ошибка: $t")
                     try { rec?.release() } catch (_: Throwable) {}
@@ -354,20 +376,37 @@ class VoiceService : Service(), Ear.Listener {
         }, "toy-mic").apply { priority = Thread.MAX_PRIORITY; start() }
     }
 
+    /**
+     * Открыть микрофон. Слуху нужно 16000, но аудио-железо магнитолы эту частоту часто не принимает и
+     * AudioRecord падает «Invalid audio buffer size». Поэтому перебираем частоты и берём первую, на которой
+     * микрофон реально открылся и пишет; дальше звук приводится к 16000 в startAudio. Возвращает (микрофон, частоту).
+     */
     @SuppressLint("MissingPermission")
-    private fun open(rate: Int): AudioRecord? = try {
-        val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val r = AudioRecord(Prefs.mic, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate))
-        if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); null } else {
-            if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(r.audioSessionId)?.enabled = true
-            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(r.audioSessionId)?.enabled = true
-            r.startRecording()
-            Journal.w("mic", "микрофон открыт, источник ${Prefs.mic}")
-            r
+    private fun open(): Pair<AudioRecord, Int>? {
+        for (rate in intArrayOf(Ear.RATE, 48000, 44100, 32000, 22050, 11025, 8000)) {
+            val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            if (min <= 0) continue
+            val r = try {
+                AudioRecord(Prefs.mic, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate) * 2)
+            } catch (t: Throwable) {
+                Journal.w("mic", "частота $rate не открылась: $t")
+                null
+            } ?: continue
+            if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); continue }
+            try {
+                if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(r.audioSessionId)?.enabled = true
+                if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(r.audioSessionId)?.enabled = true
+                r.startRecording()
+            } catch (t: Throwable) {
+                Journal.w("mic", "частота $rate не запустилась: $t")
+                r.release(); continue
+            }
+            if (r.recordingState != AudioRecord.RECORDSTATE_RECORDING) { r.release(); continue }
+            Journal.w("mic", "микрофон открыт, источник ${Prefs.mic}, частота $rate" + if (rate != Ear.RATE) ", передискретизация в ${Ear.RATE}" else "")
+            return r to rate
         }
-    } catch (t: Throwable) {
-        Journal.w("mic", "микрофон не открылся: $t")
-        null
+        Journal.w("mic", "микрофон не открылся ни на одной частоте, источник ${Prefs.mic}")
+        return null
     }
 
     // ---------- уведомление и кнопка поверх экрана ----------
