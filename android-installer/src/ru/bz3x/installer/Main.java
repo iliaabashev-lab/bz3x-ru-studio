@@ -7,6 +7,7 @@ import android.content.IntentSender;
 import android.os.Bundle;
 import android.os.IBinder;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -31,9 +32,14 @@ import java.util.concurrent.TimeUnit;
  *   BZ3X-INSTALL status=FAILURE code=<n> message=<текст>
  * Код 2 — отказ создания сессии (магнитола не разрешает установку), 3 — разбор/установка APK.
  *
- * Скрытые AIDL-интерфейсы (IPackageManager, IPackageInstaller, IPackageInstallerSession)
- * зовутся рефлексией — так helper.dex не несёт ни одного класса android.* и один dex
- * работает и на API 30 (createSession с 3 аргументами), и на API 31+ (4 аргумента).
+ * Запись APK — потоком через {@code PackageInstaller.Session.openWrite()}: сессия сама отдаёт
+ * канал (дескриптор идёт от system_server к shell, в разрешённую сторону), а helper льёт в него
+ * байты. Прежняя запись через {@code write(fd)} (передача дескриптора shell→system_server) на
+ * этой голове запрещена и рвёт транзакцию, поэтому не используется.
+ *
+ * Скрытые AIDL-интерфейсы (IPackageManager, IPackageInstaller, IPackageInstallerSession) и
+ * конструктор PackageInstaller.Session зовутся рефлексией — так helper.dex не несёт ни одного
+ * класса android.* и один dex работает и на API 30 (createSession с 3 аргументами), и на API 31+.
  */
 public final class Main {
 
@@ -55,8 +61,6 @@ public final class Main {
     static final int INSTALL_FLAGS = 0x00000002 | 0x00000040 | 0x00000080 | 0x00000100;
     static final int STATUS_SUCCESS = 0;
     static final long COMMIT_TIMEOUT_MS = 180_000L;
-    // ParcelFileDescriptor.MODE_READ_ONLY: открываем APK на чтение и отдаём дескриптор сессии.
-    static final int MODE_READ_ONLY = 0x10000000;
 
     // Коды выхода и поля message= для понятной ошибки оператору на стороне Python.
     static final int CODE_USAGE = 1;
@@ -146,35 +150,33 @@ public final class Main {
             return failure(CODE_SESSION_REFUSED, describe(t));
         }
         boolean committed = false;
+        Object session = null;
         try {
-            Object session = openSession(installer, sessionId);
-            try {
-                int index = 0;
-                for (String apk : apks) {
-                    writeApk(session, "bz3x_" + (index++), apk);
-                }
-                StatusReceiver receiver = new StatusReceiver();
-                commit(session, receiver.sender());
-                Intent result = receiver.await(COMMIT_TIMEOUT_MS);
-                if (result == null) {
-                    return failure(CODE_TIMEOUT, "no status within " + COMMIT_TIMEOUT_MS + " ms");
-                }
-                int status = result.getIntExtra(EXTRA_STATUS, Integer.MIN_VALUE);
-                if (status == STATUS_SUCCESS) {
-                    committed = true;
-                    String pkg = result.getStringExtra(EXTRA_PACKAGE_NAME);
-                    System.out.println(
-                            TAG + " status=SUCCESS package=" + (pkg == null ? "?" : pkg)
-                                    + " session=" + sessionId);
-                    return 0;
-                }
-                String message = result.getStringExtra(EXTRA_STATUS_MESSAGE);
-                return failure(CODE_INSTALL_FAILED,
-                        "status=" + status + " " + (message == null ? "" : message));
-            } finally {
-                closeQuietly(session);
+            session = openPublicSession(installer, sessionId);
+            int index = 0;
+            for (String apk : apks) {
+                writeApk(session, "bz3x_" + (index++), apk);
             }
+            StatusReceiver receiver = new StatusReceiver();
+            commit(session, receiver.sender());
+            Intent result = receiver.await(COMMIT_TIMEOUT_MS);
+            if (result == null) {
+                return failure(CODE_TIMEOUT, "no status within " + COMMIT_TIMEOUT_MS + " ms");
+            }
+            int status = result.getIntExtra(EXTRA_STATUS, Integer.MIN_VALUE);
+            if (status == STATUS_SUCCESS) {
+                committed = true;
+                String pkg = result.getStringExtra(EXTRA_PACKAGE_NAME);
+                System.out.println(
+                        TAG + " status=SUCCESS package=" + (pkg == null ? "?" : pkg)
+                                + " session=" + sessionId);
+                return 0;
+            }
+            String message = result.getStringExtra(EXTRA_STATUS_MESSAGE);
+            return failure(CODE_INSTALL_FAILED,
+                    "status=" + status + " " + (message == null ? "" : message));
         } finally {
+            closeQuietly(session);
             if (!committed) {
                 try {
                     abandon(installer, sessionId);
@@ -232,8 +234,20 @@ public final class Main {
         throw new NoSuchMethodException("IPackageInstaller.createSession не найден");
     }
 
-    static Object openSession(Object installer, int sessionId) throws Exception {
-        return installer.getClass().getMethod("openSession", int.class).invoke(installer, sessionId);
+    /**
+     * Открываем сессию и оборачиваем её IPackageInstallerSession в публичный
+     * PackageInstaller.Session (скрытый конструктор). Он даёт openWrite()/fsync()/commit(),
+     * которые сами ведут протокол FileBridge, и запись идёт потоком, без передачи нашего
+     * дескриптора серверу.
+     */
+    static Object openPublicSession(Object installer, int sessionId) throws Exception {
+        Object inner = installer.getClass().getMethod("openSession", int.class)
+                .invoke(installer, sessionId);
+        Class<?> sessionCls = Class.forName("android.content.pm.PackageInstaller$Session");
+        Class<?> ipisCls = Class.forName("android.content.pm.IPackageInstallerSession");
+        Constructor<?> ctor = sessionCls.getDeclaredConstructor(ipisCls);
+        ctor.setAccessible(true);
+        return ctor.newInstance(inner);
     }
 
     static void abandon(Object installer, int sessionId) throws Exception {
@@ -241,32 +255,37 @@ public final class Main {
     }
 
     static void writeApk(Object session, String name, String path) throws Exception {
-        // Путь (б) из platform_notes: отдаём сессии свой открытый дескриптор APK на чтение, а не
-        // пишем в её FileBridge через openWrite. Сервер сам копирует файл в сессию и закрывает
-        // перенос в пределах вызова write(), поэтому не остаётся «открытого переноса», из-за
-        // которого commit падал на assertNoWriteFileTransfersOpenLocked (проверено на Android 12).
-        // fsync при этом не нужен: синхронизацию делает сервер. Совместимо с API 30.
+        // Путь (а): сессия отдаёт OutputStream через openWrite(), мы сами читаем APK и льём байты.
+        // Дескриптор создаёт сервер и передаёт его нам (system_server -> shell) — это разрешено,
+        // в отличие от write(fd) (shell -> system_server), который голова рвёт на транзакции.
         java.io.File file = new java.io.File(path);
-        Class<?> pfdCls = Class.forName("android.os.ParcelFileDescriptor");
-        Object pfd = pfdCls.getMethod("open", java.io.File.class, int.class)
-                .invoke(null, file, MODE_READ_ONLY);
+        long length = file.length();
+        java.io.OutputStream os = (java.io.OutputStream) session.getClass()
+                .getMethod("openWrite", String.class, long.class, long.class)
+                .invoke(session, name, 0L, length);
         try {
-            invokeArgs(session, "write",
-                    new Class<?>[] {String.class, long.class, long.class, pfdCls},
-                    new Object[] {name, 0L, file.length(), pfd});
+            java.io.InputStream in = new java.io.FileInputStream(file);
+            try {
+                byte[] buf = new byte[1 << 16];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    os.write(buf, 0, n);
+                }
+            } finally {
+                in.close();
+            }
+            os.flush();
+            // Session.fsync(OutputStream) — дотолкнуть байты до файла сессии перед commit.
+            session.getClass().getMethod("fsync", java.io.OutputStream.class).invoke(session, os);
         } finally {
-            closeQuietly(pfd);
+            closeQuietly(os);
         }
     }
 
     static void commit(Object session, Object intentSender) throws Exception {
-        for (Method m : session.getClass().getMethods()) {
-            if ("commit".equals(m.getName()) && m.getParameterTypes().length == 2) {
-                m.invoke(session, intentSender, false);
-                return;
-            }
-        }
-        throw new NoSuchMethodException("IPackageInstallerSession.commit не найден");
+        // PackageInstaller.Session.commit(IntentSender).
+        Class<?> isCls = Class.forName("android.content.IntentSender");
+        session.getClass().getMethod("commit", isCls).invoke(session, intentSender);
     }
 
     // --- приём асинхронного статуса ----------------------------------------------------
@@ -296,11 +315,6 @@ public final class Main {
 
     static Object invoke(Object target, String name) throws Exception {
         return target.getClass().getMethod(name).invoke(target);
-    }
-
-    static Object invokeArgs(Object target, String name, Class<?>[] types, Object[] a)
-            throws Exception {
-        return target.getClass().getMethod(name, types).invoke(target, a);
     }
 
     static void closeQuietly(Object closeable) {
