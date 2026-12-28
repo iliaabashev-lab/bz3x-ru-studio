@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="ru.bz3x.assistant.ZhTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-28T19:09:49" hostname="runnervmee2he" time="0.333">
+  <properties/>
+  <testcase name="pieces" classname="ru.bz3x.assistant.ZhTest" time="0.041"/>
+  <testcase name="meterList" classname="ru.bz3x.assistant.ZhTest" time="0.011"/>
+  <testcase name="realDictionary" classname="ru.bz3x.assistant.ZhTest" time="0.278"/>
+  <testcase name="exact" classname="ru.bz3x.assistant.ZhTest" time="0.0"/>
+  <testcase name="forms" classname="ru.bz3x.assistant.ZhTest" time="0.001"/>
+  <testcase name="numberedWarnings" classname="ru.bz3x.assistant.ZhTest" time="0.001"/>
+  <testcase name="unknownStaysChinese" classname="ru.bz3x.assistant.ZhTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
