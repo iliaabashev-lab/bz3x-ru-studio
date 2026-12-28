@@ -321,6 +321,17 @@ class VoiceService : Service(), Ear.Listener {
             var micRate = want
             var zeros = 0L
             val am = getSystemService(AudioManager::class.java)
+            // Источники записи: сперва сохранённый/по умолчанию, затем остальные. На этой голове часть источников
+            // (VOICE_RECOGNITION) открывается, но пишет одни нули — перебираем, пока источник не даст реальный звук,
+            // и запоминаем его (Prefs.mic), чтобы после перезагрузки сразу брать рабочий. 1=MIC, 7=VOICE_COMMUNICATION,
+            // 0=DEFAULT, 6=VOICE_RECOGNITION, 5=CAMCORDER, 9=UNPROCESSED.
+            val sources = run {
+                val seen = LinkedHashSet<Int>()
+                for (s in intArrayOf(Prefs.mic, 1, 7, 0, 6, 5, 9)) seen.add(s)
+                seen.toIntArray()
+            }
+            var si = 0
+            var curSrc = sources[0]
             while (running) {
                 try {
                     if (asleep) { rec?.release(); rec = null; Thread.sleep(300); continue }
@@ -330,8 +341,14 @@ class VoiceService : Service(), Ear.Listener {
                         rec?.release(); rec = null; Thread.sleep(500); continue
                     } else if (state == State.CALL) idle()
                     if (rec == null) {
-                        val opened = open()
-                        if (opened == null) { set(State.NO_MIC); Thread.sleep(3000); continue }
+                        var opened: Pair<AudioRecord, Int>? = null
+                        var tries = 0
+                        while (opened == null && tries < sources.size) {
+                            val s = sources[si % sources.size]
+                            opened = open(s)
+                            if (opened == null) { si++; tries++ } else curSrc = s
+                        }
+                        if (opened == null) { Journal.w("mic", "микрофон не открылся ни на одном источнике"); set(State.NO_MIC); Thread.sleep(3000); continue }
                         rec = opened.first
                         micRate = opened.second
                         if (state == State.NO_MIC) idle()
@@ -341,9 +358,11 @@ class VoiceService : Service(), Ear.Listener {
                     if (n <= 0) { rec.release(); rec = null; Thread.sleep(200); continue }
                     var silent = true
                     for (i in 0 until n) { floats[i] = buf[i] / 32768f; if (buf[i].toInt() != 0) silent = false }
-                    // «Зависший» микрофон: больше 3 с одних нулей — перезахват (ТЗ, раздел 5).
+                    // Источник открылся, но пишет одни нули (такое на этой голове бывает у VOICE_RECOGNITION):
+                    // больше 3 с — закрываем и пробуем следующий источник. Рабочий источник запоминаем в Prefs.mic.
                     zeros = if (silent) zeros + n else 0
-                    if (zeros > micRate * 3) { Journal.w("mic", "одни нули 3 с, перезапуск"); rec.release(); rec = null; zeros = 0; continue }
+                    if (zeros > micRate * 3) { Journal.w("mic", "источник $curSrc: одни нули 3 с, пробую следующий"); rec.release(); rec = null; zeros = 0; si++; continue }
+                    if (!silent && Prefs.mic != curSrc) { Prefs.mic = curSrc; Journal.w("mic", "источник $curSrc даёт звук, запомнил") }
                     // Пока Той говорит или думает, звук в слух не идёт: иначе он услышит сам себя.
                     if (state == State.SPEAKING || state == State.THINKING) continue
                     // Слуху нужно 16000. Если железо магнитолы пишет только на своей частоте (обычно 48000),
@@ -377,19 +396,21 @@ class VoiceService : Service(), Ear.Listener {
     }
 
     /**
-     * Открыть микрофон. Слуху нужно 16000, но аудио-железо магнитолы эту частоту часто не принимает и
-     * AudioRecord падает «Invalid audio buffer size». Поэтому перебираем частоты и берём первую, на которой
-     * микрофон реально открылся и пишет; дальше звук приводится к 16000 в startAudio. Возвращает (микрофон, частоту).
+     * Открыть микрофон на заданном источнике. Слуху нужно 16000, но аудио-железо магнитолы эту частоту часто не
+     * принимает и AudioRecord падает «Invalid audio buffer size». Поэтому перебираем частоты и берём первую, на
+     * которой микрофон реально открылся и пишет; дальше звук приводится к 16000 в startAudio. Возвращает (микрофон,
+     * частоту). Источник (MIC, VOICE_RECOGNITION, VOICE_COMMUNICATION…) перебирает startAudio: часть источников на
+     * этой голове открывается, но отдаёт одни нули.
      */
     @SuppressLint("MissingPermission")
-    private fun open(): Pair<AudioRecord, Int>? {
+    private fun open(src: Int): Pair<AudioRecord, Int>? {
         for (rate in intArrayOf(Ear.RATE, 48000, 44100, 32000, 22050, 11025, 8000)) {
             val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             if (min <= 0) continue
             val r = try {
-                AudioRecord(Prefs.mic, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate) * 2)
+                AudioRecord(src, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate) * 2)
             } catch (t: Throwable) {
-                Journal.w("mic", "частота $rate не открылась: $t")
+                Journal.w("mic", "источник $src частота $rate не открылась: $t")
                 null
             } ?: continue
             if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); continue }
@@ -398,14 +419,13 @@ class VoiceService : Service(), Ear.Listener {
                 if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(r.audioSessionId)?.enabled = true
                 r.startRecording()
             } catch (t: Throwable) {
-                Journal.w("mic", "частота $rate не запустилась: $t")
+                Journal.w("mic", "источник $src частота $rate не запустилась: $t")
                 r.release(); continue
             }
             if (r.recordingState != AudioRecord.RECORDSTATE_RECORDING) { r.release(); continue }
-            Journal.w("mic", "микрофон открыт, источник ${Prefs.mic}, частота $rate" + if (rate != Ear.RATE) ", передискретизация в ${Ear.RATE}" else "")
+            Journal.w("mic", "микрофон открыт, источник $src, частота $rate" + if (rate != Ear.RATE) ", передискретизация в ${Ear.RATE}" else "")
             return r to rate
         }
-        Journal.w("mic", "микрофон не открылся ни на одной частоте, источник ${Prefs.mic}")
         return null
     }
 
