@@ -170,7 +170,8 @@ jobs:
           D am broadcast --user "$U" -f 32 -n "$PKG/.StatusReceiver" | tee "$OUT/toy-status.txt"
           check "Той сам говорит: ключ облака принят" 'grep -q "sha=$KEY_SHA" "$OUT/toy-status.txt"'
           check "Той сам говорит: микрофон" 'grep -q "mic=1" "$OUT/toy-status.txt"'
-          check "Той сам говорит: кнопка поверх экрана" 'grep -q "overlay=1" "$OUT/toy-status.txt"'
+          check "перевод экрана и плавающая кнопка по умолчанию выключены" 'grep -q "screen_tr=0;btn=0" "$OUT/toy-status.txt"'
+          check "Той сам говорит: право «поверх окон» (нужно для запуска с машиной)" 'grep -q "overlay=1" "$OUT/toy-status.txt"'
           check "Той сам говорит: кнопки машины (спецвозможности)" 'grep -q "carui=1" "$OUT/toy-status.txt"'
           check "процесс Тои работает" 'D pidof "$PKG" | grep -q "[0-9]"'
           echo "ждём 90 с: не падает ли Той после запуска"
@@ -272,6 +273,9 @@ jobs:
           status | tee "$OUT/toy-status-off.txt"
           check "Той сам говорит: выключен (on=0)" 'grep -q "on=0" "$OUT/toy-status-off.txt"'
           check "служба голоса остановлена" '! voice'
+          # С версии 2.0 перевод по умолчанию выключен: для проверки он включается так же, как это делает студия.
+          D am broadcast --user "$U" -f 32 -n "$PKG/.ConfigReceiver" --ez screen_translate true | tee "$OUT/toy-translate-on.txt"
+          check "Той принял включение перевода" 'grep -q "result=-1" "$OUT/toy-translate-on.txt"'
           # Перевод экрана должен работать и при выключенном голосе. Экран магнитолы здесь переводится
           # на китайский, как в машине с китайской прошивкой, и открываются Настройки.
           D settings --user "$U" get system system_locales > "$OUT/locales-ru.txt"

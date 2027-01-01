@@ -120,6 +120,8 @@ class ScreenRu(private val svc: CarUi) {
             if (added) try { manager().removeViewImmediate(layer) } catch (_: Exception) {}
             added = false
         }
+        shown = 0
+        misses = 0
         thread.quitSafely()
     }
 

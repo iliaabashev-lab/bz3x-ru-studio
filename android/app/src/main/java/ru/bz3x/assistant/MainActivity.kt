@@ -20,10 +20,11 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import ru.bz3x.assistant.voice.CloudClient
 import java.util.concurrent.Executors
 
 /**
- * Экран Той на магнитоле: готовность по пунктам, настройки, обучение кнопкам экранов. Экран открыт всем
+ * Экран Той на магнитоле: готовность по пунктам и настройки. Экран открыт всем
  * приложениям, поэтому из Intent берётся только флаг quiet (экран сразу закрывается). Ключ облака и адреса
  * студия передаёт через ConfigReceiver, закрытый правом DUMP.
  */
@@ -33,7 +34,6 @@ class MainActivity : ToyScreen() {
     private lateinit var status: TextView
     private lateinit var checks: TextView
     private lateinit var log: TextView
-    private lateinit var learn: Button
     private lateinit var power: Switch
     private var cloud = "не проверено"
 
@@ -68,7 +68,7 @@ class MainActivity : ToyScreen() {
     /** Из открытого Intent берётся только quiet. Ключ и адреса, присланные так, отбрасываются с записью в журнал. */
     private fun take(i: Intent?): Boolean {
         val e = i?.extras ?: return false
-        val ignored = listOf("token", "base", "home", "work", "navigator").filter { e.containsKey(it) }
+        val ignored = listOf("token", "base", "worker_url", "home", "work", "navigator").filter { e.containsKey(it) }
         if (ignored.isNotEmpty()) Journal.w("setup", "экран не принимает настройки (${ignored.joinToString()}): их передаёт ConfigReceiver")
         return e.getBoolean("quiet", false)
     }
@@ -99,26 +99,19 @@ class MainActivity : ToyScreen() {
         root.addView(label(15f, mute).apply {
             this.text = "Выключенный Той не слушает микрофон, его кнопка и уведомление пропадают, после включения машины он не запускается. Включить его снова можно этим же переключателем. Фраза «Той, выключись» тоже выключает."
         })
-        root.addView(Switch(this).apply {
-            this.text = "Переводить китайские надписи на экране"
-            textSize = 19f
-            setTextColor(this@MainActivity.text)
-            isChecked = Prefs.screenRu
-            minHeight = dp(64)
-            setOnCheckedChangeListener { _, v ->
-                Prefs.screenRu = v
-                Journal.w("screen", if (v) "перевод экрана включён" else "перевод экрана выключен")
-                CarUi.self?.screenChanged()
-            }
+        root.addView(toggle("Переводить китайские надписи на экране", Prefs.screenRu) {
+            Prefs.screenRu = it
+            Journal.w("screen", if (it) "перевод экрана включён" else "перевод экрана выключен")
+            CarUi.self?.screenChanged()
         })
-        root.addView(label(15f, mute).apply { this.text = "Русский текст показывается поверх китайского в штатных приложениях машины. Сами приложения не меняются." })
+        root.addView(label(15f, mute).apply { this.text = "Русский текст поверх китайского в штатных приложениях. Нужны спецвозможности. По умолчанию выключен: экран остаётся как есть." })
         root.addView(button("Что пишет приборка") { go(Intent(this, MeterActivity::class.java)) })
-        root.addView(label(15f, mute).apply { this.text = "Скажите «Той» и команду, как водителю. Кнопка в правом верхнем углу экрана тоже включает слух." })
+        root.addView(label(15f, mute).apply { this.text = "Нажмите кнопку голоса на руле или скажите «Той» и команду. Повторное нажатие отменяет или перебивает ответ." })
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(16), 0, dp(8)) }
         row.addView(button("Говорить") { VoiceService.self?.talk() })
         row.addView(button("Проверить голос") { say("Привет. Я Той. Слышу вас и говорю этим голосом.") })
-        row.addView(button("Проверить облако") { bg.execute { cloud = Brain(this).health(); ui.post { tick(false) } } })
+        row.addView(button("Проверить облако") { bg.execute { cloud = CloudClient(this).run { health().also { close() } }; ui.post { tick(false) } } })
         root.addView(row)
 
         root.addView(section("Готовность"))
@@ -130,32 +123,25 @@ class MainActivity : ToyScreen() {
         root.addView(fix)
 
         root.addView(section("Настройки"))
-        root.addView(Switch(this).apply {
-            this.text = "Откликаться на «Той»"
-            textSize = 17f
-            setTextColor(this@MainActivity.text)
-            isChecked = Prefs.wake
-            minHeight = dp(56)
-            setOnCheckedChangeListener { _, v -> Prefs.wake = v; VoiceService.self?.refresh() }
-        })
+        root.addView(toggle("Откликаться на «Той»", Prefs.wake) { Prefs.wake = it; VoiceService.self?.refresh() })
+        root.addView(toggle("Кнопка голоса на руле", Prefs.hardkey) { Prefs.hardkey = it; VoiceService.self?.refresh() })
+        root.addView(toggle("Плавающая кнопка на экране", Prefs.floating) { Prefs.floating = it; VoiceService.self?.refresh() })
         root.addView(field("Адрес дома", Prefs.home) { Prefs.home = it })
         root.addView(field("Адрес работы", Prefs.work) { Prefs.work = it })
+        root.addView(field("Город для погоды, пока нет координат", Prefs.city, "Глазов") { Prefs.city = it })
         val navBtn = button("") {}
         fun navText() { navBtn.text = "Навигатор: " + if (Prefs.navigator == "2gis") "2ГИС" else "Яндекс Навигатор" }
         navText()
         navBtn.setOnClickListener { Prefs.navigator = if (Prefs.navigator == "2gis") "yandex" else "2gis"; navText() }
         root.addView(navBtn)
-        val micBtn = button("") {}
-        val mics = listOf(6 to "распознавание речи", 1 to "обычный микрофон", 7 to "связь (эхоподавление)")
-        fun micText() { micBtn.text = "Микрофон: " + (mics.firstOrNull { it.first == Prefs.mic }?.second ?: Prefs.mic.toString()) }
-        micText()
-        micBtn.setOnClickListener {
-            val i = mics.indexOfFirst { it.first == Prefs.mic }
-            Prefs.mic = mics[(i + 1) % mics.size].first
-            micText()
-            restart()
-        }
-        root.addView(micBtn)
+        root.addView(choice("Голос", listOf("auto" to "записи и офлайн", "cloud" to "сначала облачный", "local" to "только офлайн"), Prefs.ttsMode) {
+            Prefs.ttsMode = it
+            VoiceService.self?.refresh()
+        })
+        root.addView(choice("Микрофон", listOf("1" to "обычный", "7" to "с эхоподавлением"), Prefs.mic.toString()) {
+            Prefs.mic = it.toInt()
+            VoiceService.self?.refresh(true)
+        })
         root.addView(label(15f, mute).apply { this.text = "Скорость голоса" })
         root.addView(SeekBar(this).apply {
             max = 50
@@ -168,19 +154,10 @@ class MainActivity : ToyScreen() {
             })
         })
 
-        root.addView(section("Обучение кнопкам машины"))
-        root.addView(label(15f, mute).apply {
-            this.text = "На стоянке скажите «Той, научись включать обогрев руля», нажмите рукой нужные кнопки и скажите «Той, готово». Той запомнит нажатия и дальше будет делать это голосом. Запись экранов на 15 минут нужна для разбора: программа переноса забирает её кнопкой 2."
-        })
-        learn = button("") { Prefs.learnUntil = if (learning()) 0 else System.currentTimeMillis() + 15 * 60_000; tick(false) }
-        root.addView(learn)
-
         root.addView(section("Последние фразы"))
         log = label(15f, text).also { root.addView(it) }
         setContentView(ScrollView(this).apply { setBackgroundColor(bgColor); addView(root) })
     }
-
-    private fun learning() = System.currentTimeMillis() < Prefs.learnUntil
 
     /** Переключатель «Той включён». */
     private fun enable(on: Boolean) {
@@ -193,17 +170,11 @@ class MainActivity : ToyScreen() {
             val service = VoiceService.self
             if (service != null) service.turnOff("на экране") else {
                 Prefs.enabled = false
-                Prefs.learnUntil = 0
                 Journal.w("toy", "выключен на экране")
             }
             stopService(Intent(this, VoiceService::class.java))
         }
         tick(false)
-    }
-
-    private fun restart() {
-        stopService(Intent(this, VoiceService::class.java))
-        ui.postDelayed({ VoiceService.start(this) }, 500)
     }
 
     private fun say(t: String) {
@@ -217,7 +188,7 @@ class MainActivity : ToyScreen() {
         if (power.isChecked != Prefs.enabled) power.isChecked = Prefs.enabled
         status.put(
             if (!Prefs.enabled) "Выключен"
-            else VoiceService.state.title + if (VoiceService.partial.isNotBlank() && VoiceService.state == VoiceService.State.LISTENING) ": " + VoiceService.partial else ""
+            else VoiceService.state.title
         )
         fun mark(ok: Boolean, s: String) = (if (ok) "✓ " else "✗ ") + s
         val acs = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
@@ -226,15 +197,14 @@ class MainActivity : ToyScreen() {
         val nav = ComponentName(this, ru.bz3x.assistant.cluster.NavListener::class.java).flattenToString()
         checks.put(listOf(
             mark(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED, "микрофон"),
-            mark(Settings.canDrawOverlays(this), "кнопка поверх экрана"),
-            mark(acs.contains(car), "кнопки машины (спецвозможности)"),
+            mark(Settings.canDrawOverlays(this), "запуск вместе с машиной (право «поверх окон»)"),
+            mark(acs.contains(car), "спецвозможности: запасной перехват кнопки и перевод экрана"),
             mark(nls.contains(nav), "подсказки навигатора на приборку"),
             mark(checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED, "контакты для звонков"),
             mark(Prefs.token.isNotBlank(), "ключ облака"),
             "• " + cloud,
             "• " + VoiceService.info(),
         ).joinToString("\n"))
-        learn.put(if (learning()) "Обучение идёт, осталось ${(Prefs.learnUntil - System.currentTimeMillis()) / 60_000 + 1} мин. Остановить" else "Начать обучение на 15 минут")
         log.put(synchronized(VoiceService.lines) { VoiceService.lines.toList().takeLast(12).joinToString("\n") }.ifBlank { "Пока тихо." })
         if (loop) ui.postDelayed({ tick() }, 700)
     }
@@ -278,7 +248,28 @@ class MainActivity : ToyScreen() {
         setOnClickListener { f() }
     }
 
-    private fun field(hint: String, value: String, save: (String) -> Unit): View {
+    private fun toggle(t: String, on: Boolean, change: (Boolean) -> Unit) = Switch(this).apply {
+        text = t
+        textSize = 18f
+        setTextColor(this@MainActivity.text)
+        isChecked = on
+        minHeight = dp(64)
+        setOnCheckedChangeListener { _, v -> change(v) }
+    }
+
+    /** Кнопка, которая по нажатию перебирает значения. */
+    private fun choice(title: String, all: List<Pair<String, String>>, current: String, save: (String) -> Unit): Button {
+        var i = all.indexOfFirst { it.first == current }.coerceAtLeast(0)
+        val b = button("$title: ${all[i].second}") {}
+        b.setOnClickListener {
+            i = (i + 1) % all.size
+            b.text = "$title: ${all[i].second}"
+            save(all[i].first)
+        }
+        return b
+    }
+
+    private fun field(hint: String, value: String, sample: String = "улица, дом, город", save: (String) -> Unit): View {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, 0) }
         box.addView(label(15f, mute).apply { text = hint })
         val e = EditText(this).apply {
@@ -286,7 +277,7 @@ class MainActivity : ToyScreen() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             setTextColor(this@MainActivity.text)
             setHintTextColor(mute)
-            this.hint = "улица, дом, город"
+            this.hint = sample
             gravity = Gravity.CENTER_VERTICAL
             minHeight = dp(52)
             setOnFocusChangeListener { v, has -> if (!has) save((v as EditText).text.toString()) }

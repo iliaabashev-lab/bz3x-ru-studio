@@ -32,6 +32,14 @@
     <uses-permission android:name="android.car.permission.CONTROL_CAR_WINDOWS" />
     <uses-permission android:name="android.car.permission.CONTROL_CAR_DOORS" />
 
+    <!-- Службы машины: без этого списка Android 11 не даёт к ним подключиться. -->
+    <queries>
+        <package android:name="com.gxa.car.hardkey" />
+        <package android:name="com.gxa.appservice.caradapter" />
+        <package android:name="com.gxa.car.power" />
+        <package android:name="com.gxa.service.mediacenterservice" />
+    </queries>
+
     <application
         android:name=".Toy"
         android:allowBackup="false"

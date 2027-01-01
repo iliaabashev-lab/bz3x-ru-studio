@@ -9,7 +9,9 @@ import java.io.File
 
 /**
  * Настройки от студии: `am broadcast --user N -f 32 -n ru.bz3x.assistant/.ConfigReceiver --es token <ключ>`
- * и по желанию `--es home`, `--es work`, `--es navigator yandex|2gis`. Отправителю нужно право DUMP: оно есть
+ * и по желанию `--es home`, `--es work`, `--es navigator yandex|2gis`, `--ez screen_translate`, `--ez floating_button`,
+ * `--ez hardkey`, `--ez wakeword`, `--ei mic_mode 1|7`, `--es tts_mode auto|cloud|local`, `--es default_city`,
+ * `--es worker_url https://…`. Сначала проверяются все значения, потом пишутся: наполовину принятых настроек не бывает. Отправителю нужно право DUMP: оно есть
  * у adb shell и не даётся обычным приложениям. Ответ: result=-1 и JSON {"sha": SHA-256 принятого ключа,
  * "version": versionCode}; при ошибке result=0 и {"error": текст}. Сам ключ в ответ и в журнал не попадает.
  */
@@ -30,6 +32,21 @@ class ConfigReceiver : BroadcastReceiver() {
             fail(answer.put("error", "навигатор $navigator не поддерживается: ${NAVIGATORS.joinToString()}"))
             return
         }
+        val mic = if (intent.hasExtra("mic_mode")) intent.getIntExtra("mic_mode", 0) else null
+        val mode = intent.getStringExtra("tts_mode")
+        val city = intent.getStringExtra("default_city")?.trim()
+        val worker = intent.getStringExtra("worker_url")?.trim()
+        val wrong = when {
+            mic != null && mic !in MICS -> "mic_mode $mic не поддерживается: ${MICS.joinToString()}"
+            mode != null && mode !in TTS_MODES -> "tts_mode $mode не поддерживается: ${TTS_MODES.joinToString()}"
+            city != null && (city.isEmpty() || city.length > 60) -> "default_city: пустое или слишком длинное название"
+            worker != null && !WORKER.matches(worker) -> "worker_url: нужен адрес вида https://имя.домен"
+            else -> null
+        }
+        if (wrong != null) {
+            fail(answer.put("error", wrong))
+            return
+        }
         intent.getStringExtra("home")?.let { Prefs.home = it }
         intent.getStringExtra("work")?.let { Prefs.work = it }
         navigator?.let { Prefs.navigator = it }
@@ -38,6 +55,16 @@ class ConfigReceiver : BroadcastReceiver() {
             Journal.w("setup", "ключ облака получен от студии")
             writeTokenMarker(ctx, token)?.let { answer.put("marker_error", it) }
         }
+        intent.flag("screen_translate")?.let { Prefs.screenRu = it }
+        intent.flag("floating_button")?.let { Prefs.floating = it }
+        intent.flag("hardkey")?.let { Prefs.hardkey = it }
+        intent.flag("wakeword")?.let { Prefs.wake = it }
+        mic?.let { Prefs.mic = it }
+        mode?.let { Prefs.ttsMode = it }
+        city?.let { Prefs.city = it }
+        worker?.let { Prefs.base = it }
+        if (intent.hasExtra("screen_translate")) CarUi.self?.screenChanged()
+        VoiceService.self?.refresh(mic != null)
         val current = Prefs.token
         answer.put("sha", if (current.isBlank()) "" else tokenSha256(current))
         answer.put("version", versionCode(ctx))
@@ -53,6 +80,20 @@ class ConfigReceiver : BroadcastReceiver() {
 
     companion object {
         val NAVIGATORS = listOf("yandex", "2gis")
+        val MICS = listOf(1, 7)
+        val TTS_MODES = listOf("auto", "cloud", "local")
+        private val WORKER = Regex("https://[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+(/[A-Za-z0-9._/-]*)?")
+
+        /** --ez приходит логическим, но `--es ключ true` тоже понимается. null: ключа нет или значение чужое. */
+        private fun Intent.flag(key: String): Boolean? {
+            if (!hasExtra(key)) return null
+            return when (getStringExtra(key)?.lowercase()) {
+                null -> getBooleanExtra(key, false)
+                "true", "1", "on" -> true
+                "false", "0", "off" -> false
+                else -> null
+            }
+        }
 
         private fun versionCode(ctx: Context): Long =
             ctx.packageManager.getPackageInfo(ctx.packageName, 0).longVersionCode

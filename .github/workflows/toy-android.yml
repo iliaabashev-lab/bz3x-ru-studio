@@ -41,8 +41,11 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      # До моделей и подписи: ошибка в коде или словаре видна за пару минут.
-      - name: Тесты словаря перевода экрана
+      # До моделей и подписи: ошибка в коде, командах или словаре видна за пару минут.
+      - name: Таблицы машины, манифест, облако (без Gradle)
+        run: python3 android/tools/validate.py
+
+      - name: Тесты команд, разговора, звука и словаря
         working-directory: android
         run: gradle --no-daemon testReleaseUnitTest
 
@@ -104,7 +107,7 @@ jobs:
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$BT/apksigner" verify --print-certs "$APK" | head -5
           "$BT/aapt2" dump badging "$APK" | tee "$RUNNER_TEMP/badging.txt" | grep -E "package:|sdkVersion|targetSdkVersion|native-code|uses-library"
-          grep -q "versionCode='11' versionName='1.0.11'" "$RUNNER_TEMP/badging.txt" || { echo "::error::версия APK не 11 / 1.0.11"; exit 1; }
+          grep -q "versionCode='20' versionName='2.0.0'" "$RUNNER_TEMP/badging.txt" || { echo "::error::версия APK не 20 / 2.0.0"; exit 1; }
           "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" > "$RUNNER_TEMP/manifest.txt"
           grep -E "foregroundServiceType|NavListener|ClusterActivity|BOOT_COMPLETED|ConfigReceiver|directBootAware" "$RUNNER_TEMP/manifest.txt" | head -20
           # ConfigReceiver принимает ключ облака: без права DUMP его мог бы вызвать кто угодно.

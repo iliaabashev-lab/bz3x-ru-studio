@@ -8,7 +8,6 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.os.UserManager
 import android.util.Log
-import org.json.JSONArray
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -78,6 +77,7 @@ object Journal {
 /** Настройки и профиль водителя. Хранятся только в машине (ТЗ: контакты и профиль локально). */
 object Prefs {
     const val DEFAULT_BASE = "https://toy.iliaabashev.workers.dev"
+    const val DEFAULT_CITY = "Глазов"
     @Volatile private var store: SharedPreferences? = null
 
     // Открываются при первом обращении: служба кнопок или навигатора может подняться раньше, чем приёмник
@@ -107,8 +107,10 @@ object Prefs {
 
     // Ключ пишется на диск сразу (commit): студия вскоре перезагружает магнитолу.
     var token: String get() = s("token"); set(v) { sp.edit().putString("token", v.trim()).commit() }
-    /** Адрес облака постоянный: ключ уходит только на него. */
-    val base: String get() = DEFAULT_BASE
+    /** Адрес облака. Меняется только через ConfigReceiver (право DUMP): на него уходит ключ. */
+    var base: String
+        get() = s("worker_url").ifBlank { DEFAULT_BASE }
+        set(v) { sp.edit().putString("worker_url", v.trim().trimEnd('/')).commit() }
     val device: String get() = s("device")
     var home: String get() = s("home"); set(v) = put("home", v.trim())
     var work: String get() = s("work"); set(v) = put("work", v.trim())
@@ -120,23 +122,24 @@ object Prefs {
      * служба останавливается следом.
      */
     var enabled: Boolean get() = sp.getBoolean("enabled", true); set(v) { sp.edit().putBoolean("enabled", v).commit() }
-    /** Перевод китайских надписей на экране (ScreenRu). Работает и при выключенном голосе. */
-    var screenRu: Boolean get() = sp.getBoolean("screen_ru", true); set(v) { sp.edit().putBoolean("screen_ru", v).commit() }
+    /** Перевод китайских надписей на экране (ScreenRu). По умолчанию выключен: экран остаётся чистым. */
+    var screenRu: Boolean get() = sp.getBoolean("screen_translate", false); set(v) { sp.edit().putBoolean("screen_translate", v).commit() }
+    /** Плавающая кнопка поверх экрана. */
+    var floating: Boolean get() = sp.getBoolean("floating_button", false); set(v) { sp.edit().putBoolean("floating_button", v).commit() }
+    /** Кнопка голоса на руле. */
+    var hardkey: Boolean get() = sp.getBoolean("hardkey", true); set(v) { sp.edit().putBoolean("hardkey", v).commit() }
+    /** auto: записанные фразы и офлайн-голос; cloud: сначала облачный голос; local: только офлайн. */
+    var ttsMode: String get() = s("tts_mode", "auto"); set(v) = put("tts_mode", v)
+    /** Город для погоды, пока нет координат. */
+    var city: String get() = s("default_city").ifBlank { DEFAULT_CITY }; set(v) = put("default_city", v.trim())
     var speed: Float get() = sp.getFloat("speed", 1.0f); set(v) = sp.edit().putFloat("speed", v).apply()
-    var mic: Int get() = sp.getInt("mic", 6); set(v) = sp.edit().putInt("mic", v).apply()
-    var learnUntil: Long get() = sp.getLong("learn", 0); set(v) = sp.edit().putLong("learn", v).apply()
-    var temp: Int get() = sp.getInt("temp", 0); set(v) = sp.edit().putInt("temp", v).apply()
+    /** Источник записи: 1 (MIC) или 7 (VOICE_COMMUNICATION). Прежний ключ "mic" хранил 6, а он на машине даёт нули. */
+    var mic: Int get() = sp.getInt("mic_mode", 1).let { if (it == 7) 7 else 1 }; set(v) = sp.edit().putInt("mic_mode", v).apply()
+}
 
-    fun facts(): List<String> = try {
-        val a = JSONArray(s("facts", "[]")); (0 until a.length()).map { a.getString(it) }
-    } catch (_: Exception) {
-        emptyList()
-    }
-
-    fun addFact(f: String) {
-        val list = (facts() + f.trim()).takeLast(30)
-        put("facts", JSONArray(list).toString())
-    }
-
-    fun forgetFacts() = put("facts", "[]")
+/** Версия приложения для заголовка запроса и состояния. */
+fun versionName(ctx: Context): String = try {
+    ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "0"
+} catch (_: Exception) {
+    "0"
 }

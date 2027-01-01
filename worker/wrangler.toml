@@ -1,0 +1,18 @@
+# Деплой: cd worker && npx wrangler deploy. Секреты в файл не пишутся:
+#   npx wrangler secret put GEMINI_API_KEY
+#   npx wrangler secret put TOY_TOKEN
+#   npx wrangler secret put AZURE_SPEECH_KEY      (необязательно, голос Дмитрий)
+name = "toy"
+main = "index.js"
+compatibility_date = "2026-09-01"
+workers_dev = true
+# Переменные и секреты, заданные в панели Cloudflare, при деплое не стираются.
+keep_vars = true
+
+[ai]
+binding = "AI"
+
+# [vars]
+# GEMINI_MODEL = "gemini-2.5-flash"
+# TTS_VOICE = "ru-RU-DmitryNeural"
+# AZURE_SPEECH_REGION = "northeurope"

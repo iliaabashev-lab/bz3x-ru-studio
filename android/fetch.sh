@@ -35,11 +35,14 @@ tar xjf "$TMP/asr.tar.bz2" -C "$TMP"
 D="$TMP/sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16"
 cp "$D/model.int8.onnx" "$D/tokens.txt" "$M/asr/"
 
-# Голос: мужской Piper ruslan; espeak-ng-data нужна ему для произношения.
-get "$REL/tts-models/vits-piper-ru_RU-ruslan-medium.tar.bz2" "$TMP/tts.tar.bz2"
+# Офлайн-голос: мужской Piper dmitri, по тембру ближе к облачному Dmitry. espeak-ng-data нужна ему для произношения.
+VOICE=vits-piper-ru_RU-dmitri-medium
+get "$REL/tts-models/$VOICE.tar.bz2" "$TMP/tts.tar.bz2"
 tar xjf "$TMP/tts.tar.bz2" -C "$TMP"
-D="$TMP/vits-piper-ru_RU-ruslan-medium"
-cp "$D/ru_RU-ruslan-medium.onnx" "$M/tts/model.onnx"
+D="$TMP/$VOICE"
+ONNX=$(find "$D" -maxdepth 1 -name "*.onnx" | head -1)
+[ -n "$ONNX" ] || { echo "в архиве $VOICE нет модели .onnx" >&2; exit 1; }
+cp "$ONNX" "$M/tts/model.onnx"
 cp "$D/tokens.txt" "$M/tts/"
 rm -rf "$APP/assets/espeak-ng-data" && cp -r "$D/espeak-ng-data" "$APP/assets/espeak-ng-data"
 
