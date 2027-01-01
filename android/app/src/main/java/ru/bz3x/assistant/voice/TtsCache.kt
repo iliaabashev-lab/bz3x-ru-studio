@@ -64,8 +64,9 @@ class TtsCache(private val dir: File, private val limit: Long = 50L * 1024 * 102
         /** MP3 (голос Azure) или WAV (голос Gemini). */
         fun isSound(b: ByteArray): Boolean {
             if (b.size <= MIN) return false
-            fun tag(at: Int, s: String) = s.indices.all { b[at + it] == s[it].code.toByte() }
-            return tag(0, "ID3") || (tag(0, "RIFF") && tag(8, "WAVE")) || (b[0] == 0xFF.toByte() && (b[1].toInt() and 0xE0) == 0xE0)
+            if (Wav.isWav(b)) return Wav.decode(b) != null
+            return (b[0] == 'I'.code.toByte() && b[1] == 'D'.code.toByte() && b[2] == '3'.code.toByte()) ||
+                (b[0] == 0xFF.toByte() && (b[1].toInt() and 0xE0) == 0xE0)
         }
     }
 }

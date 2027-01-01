@@ -133,6 +133,10 @@ object Prefs {
     /** Город для погоды, пока нет координат. */
     var city: String get() = s("default_city").ifBlank { DEFAULT_CITY }; set(v) = put("default_city", v.trim())
     var speed: Float get() = sp.getFloat("speed", 1.0f); set(v) = sp.edit().putFloat("speed", v).apply()
+    /** Встроенная обработка микрофона (эхо, шум, громкость). Снимается сама, если гасит вход до нулей. */
+    var hwFx: Boolean get() = sp.getBoolean("hw_fx", true); set(v) { sp.edit().putBoolean("hw_fx", v).apply() }
+    /** Счёт фоновых записей голоса за сутки, строка TtsBudget. */
+    var ttsBudget: String get() = s("tts_budget"); set(v) = put("tts_budget", v)
     /** Источник записи: 1 (MIC) или 7 (VOICE_COMMUNICATION). Прежний ключ "mic" хранил 6, а он на машине даёт нули. */
     var mic: Int get() = sp.getInt("mic_mode", 1).let { if (it == 7) 7 else 1 }; set(v) = sp.edit().putInt("mic_mode", v).apply()
 }

@@ -11,9 +11,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
@@ -37,6 +41,9 @@ import java.util.Locale
 /**
  * Служба Тоя на переднем плане: держит микрофон, связь с машиной и кнопку на руле. Сам разговор ведёт
  * VoiceOrchestrator. Кнопка поверх экрана рисуется, только если её включили в настройках.
+ *
+ * Магнитола не перезагружается, а засыпает вместе с машиной. После сна, включения экрана и возвращения сети
+ * служба проверяет связи с машиной, подписку на кнопку, микрофон и облако, не дожидаясь первой неудачной фразы.
  */
 class VoiceService : Service(), VoiceOrchestrator.Ui {
     enum class State(val title: String, val color: Int) {
@@ -64,6 +71,12 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
     private val main = Handler(Looper.getMainLooper())
     private var orb: View? = null
     private var keysOn = false
+    private val watchThread = HandlerThread("toy-watch")
+    private lateinit var watch: Handler
+    private var ticks = 0L          // ход часов вместе со сном и без него: разница и есть сон
+    private var wokeAt = 0L
+    private var onlineAt = 0L
+    private var net: ConnectivityManager.NetworkCallback? = null
 
     private val memory = object : MemoryPort {
         override val wake get() = Prefs.wake
@@ -76,7 +89,11 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
     }
 
     private val screen = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) = talker.sleep(i.action == Intent.ACTION_SCREEN_OFF)
+        override fun onReceive(c: Context, i: Intent) {
+            val off = i.action == Intent.ACTION_SCREEN_OFF
+            talker.sleep(off)
+            if (!off) watch.post { awake(if (i.action == Intent.ACTION_USER_PRESENT) "водитель на месте" else "экран включился", slept()) }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -100,6 +117,8 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
         talker = VoiceOrchestrator(focus, chimes, mouth, cloud, car, memory, this)
         mic = MicEngine(talker, focus::inCall)
         stt = Stt(this, talker::woke)
+        watchThread.start()
+        watch = Handler(watchThread.looper)
         self = this
         registerReceiver(screen, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT)
@@ -111,10 +130,73 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
         mouth.load()
         mic.start()
         state(if (Prefs.wake) State.IDLE else State.READY)
+        ticks = SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()
+        watch.postDelayed(pulse, PULSE_MS)
+        listenNet()
+    }
+
+    // ---------- сон и пробуждение (поток toy-watch) ----------
+
+    /** Спала ли магнитола с прошлой проверки: во сне elapsedRealtime идёт, а uptimeMillis стоит. */
+    private fun slept(): Boolean {
+        val now = SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()
+        val gap = now - ticks
+        ticks = now
+        if (gap > SLEPT_MS) Journal.w("toy", "магнитола спала ${gap / 1000} с")
+        return gap > SLEPT_MS
+    }
+
+    private val pulse = object : Runnable {
+        override fun run() {
+            if (self !== this@VoiceService) return
+            if (slept()) awake("конец сна", true)
+            // Событие экрана теряется во сне: источник правды это сама система.
+            talker.sleep(!getSystemService(PowerManager::class.java).isInteractive)
+            mic.check()
+            // Вход раз за разом открывается и молчит нулями: система не отдаёт микрофон службе, поднятой из фона.
+            if (mic.deadOpens >= DEAD_OPENS && !talker.active) revive(this@VoiceService, "микрофон отдаёт нули")
+            watch.postDelayed(this, PULSE_MS)
+        }
+    }
+
+    private fun awake(why: String, slept: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (!slept && now - wokeAt < AWAKE_GAP_MS) return
+        wokeAt = now
+        Journal.w("toy", "проверка связей: $why")
+        car.revive(slept)
+        if (Prefs.hardkey) keys.poke(slept)
+        if (mic.check() && slept && !talker.active) mic.reopen()
+        cloud.prewarm()
+    }
+
+    private fun listenNet() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                watch.post {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - onlineAt < AWAKE_GAP_MS) return@post
+                    onlineAt = now
+                    Journal.w("toy", "сеть есть")
+                    cloud.fresh()
+                    cloud.refreshCity()
+                    mouth.warm()
+                }
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            net = cb
+        } catch (e: RuntimeException) {
+            Journal.w("toy", "за сетью не слежу: ${e.javaClass.simpleName}")
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!::talker.isInitialized) return START_NOT_STICKY
+        // Система подняла службу сама: из фона Android 11 не даёт ей микрофон, пока не откроется экран.
+        if (intent == null) revive(this, "перезапуск системой")
         when (intent?.action) {
             ACTION_TALK -> talk()
             ACTION_SAY -> intent.getStringExtra("text")?.let { talker.announce(it) }
@@ -128,13 +210,16 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
         dropOrb()
         if (::talker.isInitialized) {
             try { unregisterReceiver(screen) } catch (_: IllegalArgumentException) {}
+            net?.let { try { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } catch (_: RuntimeException) {} }
+            watchThread.quitSafely()
+            main.removeCallbacksAndMessages(null)
             talker.close()
             mic.close()
             stt.close()
             mouth.close()
             chimes.close()
             cloud.close()
-            keys.stop()
+            keys.close()
             car.close()
         }
         super.onDestroy()
@@ -146,11 +231,11 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
     fun key(e: KeyEvent, from: String) {
         if (!Prefs.hardkey || !filter.accept(e.action, e.downTime, e.repeatCount, SystemClock.elapsedRealtime())) return
         Journal.w("key", "кнопка голоса: $from")
-        talker.press()
+        talker.press("508")
     }
 
     /** Кнопка на экране, в уведомлении или плавающая. */
-    fun talk() = talker.press()
+    fun talk() = talker.press("btn")
 
     /** Настройки изменились. */
     fun refresh(micChanged: Boolean = false) = main.post {
@@ -197,13 +282,14 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
     /** Строка состояния для StatusReceiver. Опрашивает службы машины, поэтому зовётся не из главного потока. */
     fun status(): Map<String, String> {
         val t = car.telemetry()
+        val ready = car.ready()
         fun flag(ok: Boolean) = if (ok) "1" else "0"
         return mapOf(
             "rate" to mic.rate.toString(),
             "rms" to String.format(Locale.US, "%.4f", mic.rms),
             "hardkey" to flag(Prefs.hardkey && keys.connected),
             "scene509" to keys.scene509,
-            "adapter" to flag(car.adapter.connected),
+            "adapter" to flag(ready),
             "power" to flag(car.power.connected),
             "media" to flag(car.media.connected),
             "speed" to (t.speed?.toString() ?: "na"),
@@ -215,8 +301,15 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
             "stt" to flag(stt.exactReady),
             "wake" to flag(stt.wakeReady),
             "src" to mic.source.toString(),
+            "fx" to flag(Prefs.hwFx),
+            "gear" to t.gear.ifEmpty { "na" },
+            "spd_ok" to (t.speedValid?.let { flag(it) } ?: "na"),
+            "turns" to talker.recorder.count().toString(),
         )
     }
+
+    /** Чёрный ящик для `deploy_toy.py --history`. */
+    fun history(): String = talker.recorder.dump()
 
     // ---------- уведомление и плавающая кнопка ----------
 
@@ -279,9 +372,32 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
         @Volatile var state = State.LOADING
         val lines = ArrayDeque<String>()
 
+        private const val PULSE_MS = 30_000L
+        private const val SLEPT_MS = 3_000L
+        private const val AWAKE_GAP_MS = 10_000L
+        private const val DEAD_OPENS = 4
+        private const val REVIVE_GAP_MS = 600_000L
+        @Volatile private var revivedAt = -REVIVE_GAP_MS
+
         fun start(ctx: Context) {
             if (!Prefs.enabled) return
             ctx.startForegroundService(Intent(ctx, VoiceService::class.java))
+        }
+
+        /**
+         * Поднять службу через видимый на секунду экран: только так Android 11 отдаёт микрофон службе, запущенной
+         * не водителем. Не чаще раза в 10 минут, чтобы экран не мелькал.
+         */
+        fun revive(ctx: Context, why: String) {
+            val now = SystemClock.elapsedRealtime()
+            if (!Prefs.enabled || now - revivedAt < REVIVE_GAP_MS) return
+            revivedAt = now
+            Journal.w("toy", "открываю экран на секунду: $why")
+            try {
+                ctx.startActivity(Intent(ctx, MainActivity::class.java).putExtra("quiet", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+            } catch (e: RuntimeException) {
+                Journal.w("toy", "экран не открылся: ${e.javaClass.simpleName}")
+            }
         }
 
         /** Строка готовности для экрана Той. Машину не опрашивает. */

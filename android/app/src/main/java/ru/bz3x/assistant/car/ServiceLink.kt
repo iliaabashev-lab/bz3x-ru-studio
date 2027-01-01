@@ -5,14 +5,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
-import android.os.Looper
 import android.os.RemoteException
 import ru.bz3x.assistant.Journal
+import java.util.concurrent.Executor
 
 /**
  * Связь с одной штатной службой машины: подключается сама, следит за её смертью и возвращается
  * с растущей паузой 1, 2, 4 … 60 с. Службы нет в прошивке или она не пускает: паузы остаются, Той работает без неё.
+ * У каждой связи свой поток: зависшая служба машины не вешает ни экран Тоя, ни соседние связи.
  */
 abstract class ServiceLink(
     private val ctx: Context,
@@ -26,15 +28,22 @@ abstract class ServiceLink(
     @Volatile var lastError = ""
         protected set
 
-    protected val main = Handler(Looper.getMainLooper())
+    private val thread = HandlerThread("toy-link-$title").apply { start() }
+    protected val line = Handler(thread.looper)
+    /** Один и тот же исполнитель на все привязки: система запрещает менять его у одного ServiceConnection. */
+    private val executor = Executor { line.post(it) }
     private var started = false
     private var bound = false
+    private var waiting = false
     private var pause = Backoff.FIRST
 
-    private val death = IBinder.DeathRecipient { main.post { lost("служба умерла") } }
+    private val death = IBinder.DeathRecipient { line.post { lost("служба умерла") } }
 
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
+            if (!bound) return // связь уже закрыта, ответ пришёл с опозданием
+            waiting = false
+            line.removeCallbacks(slow)
             try {
                 service.linkToDeath(death, 0)
             } catch (_: RemoteException) {
@@ -54,8 +63,9 @@ abstract class ServiceLink(
     }
 
     private val retry = Runnable { bind() }
+    private val slow = Runnable { if (waiting) lost("не ответила за ${CONNECT_MS / 1000} с") }
 
-    fun start() = main.post {
+    fun start() = line.post {
         if (!started) {
             started = true
             bind()
@@ -63,11 +73,30 @@ abstract class ServiceLink(
     }
 
     open fun stop() {
-        main.post {
+        line.post {
             started = false
-            main.removeCallbacks(retry)
+            line.removeCallbacks(retry)
+            line.removeCallbacks(slow)
             drop()
             onLost()
+        }
+    }
+
+    /** Служба Тоя закрывается: связь больше не понадобится. */
+    fun close() {
+        stop()
+        thread.quitSafely()
+    }
+
+    /** Машина проснулась: связь проверяется сразу, пауза перед повтором сбрасывается. [slept]: был настоящий сон. */
+    fun poke(slept: Boolean) {
+        line.post {
+            if (!started) return@post
+            pause = Backoff.FIRST
+            val b = root
+            if (b != null && b.isBinderAlive && b.pingBinder()) onPoke(slept)
+            else if (b != null) lost("после сна не отвечает")
+            else if (!waiting) { line.removeCallbacks(retry); bind() }
         }
     }
 
@@ -77,13 +106,14 @@ abstract class ServiceLink(
         val intent = Intent().setComponent(component)
         if (action != null) intent.action = action
         val ok = try {
-            ctx.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+            ctx.bindService(intent, Context.BIND_AUTO_CREATE, executor, conn)
         } catch (e: SecurityException) {
             lastError = "$title: нет прав"
             false
         }
-        bound = true
-        if (!ok) lost(lastError.ifEmpty { "служба не найдена" })
+        bound = true // и при отказе: система всё равно держит запись о привязке
+        waiting = ok
+        if (ok) line.postDelayed(slow, CONNECT_MS) else lost(lastError.takeIf { it.endsWith("нет прав") } ?: "служба не найдена")
     }
 
     private fun lost(why: String) {
@@ -92,12 +122,14 @@ abstract class ServiceLink(
         Journal.w("car", "$lastError, повтор через ${pause / 1000} с")
         drop()
         onLost()
-        main.removeCallbacks(retry)
-        main.postDelayed(retry, pause)
+        line.removeCallbacks(retry)
+        line.postDelayed(retry, pause)
         pause = Backoff.next(pause)
     }
 
     private fun drop() {
+        waiting = false
+        line.removeCallbacks(slow)
         root?.let { try { it.unlinkToDeath(death, 0) } catch (_: NoSuchElementException) {} }
         root = null
         if (bound) {
@@ -106,7 +138,12 @@ abstract class ServiceLink(
         }
     }
 
-    /** Поток main. */
+    /** Все три зовутся из потока этой связи. */
     protected open fun onReady(binder: IBinder) {}
     protected open fun onLost() {}
+    protected open fun onPoke(slept: Boolean) {}
+
+    private companion object {
+        const val CONNECT_MS = 15_000L
+    }
 }

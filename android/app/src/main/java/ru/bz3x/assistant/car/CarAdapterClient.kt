@@ -17,6 +17,9 @@ class CarAdapterClient(ctx: Context) : ServiceLink(
 
     override fun onLost() = subs.clear()
 
+    /** Подсервис климата получен: машина правда отвечает, а не только держит связь. */
+    fun ready() = connected && sub(Aidl.HvacAdapter.SUB) != null
+
     private fun sub(name: String): IBinder? {
         subs[name]?.let { if (it.isBinderAlive) return it else subs.remove(name) }
         val r = BinderRpc.call(root, Aidl.Root.getCarAdapterService, { writeString(name) }) { readStrongBinder() }

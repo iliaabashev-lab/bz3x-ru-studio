@@ -10,11 +10,15 @@ interface FocusPort {
     fun inCall(): Boolean
     fun take(): Boolean
     fun drop()
+    /** Звук отобрал звонок или другая программа. */
+    fun onLoss(f: () -> Unit) {}
 }
 
 interface MicPort {
     val ring: PcmRing
     var wanted: Boolean
+    /** Средняя громкость входа, для чёрного ящика. */
+    val rms: Float get() = 0f
     fun deafen()
     fun hearAfter(ms: Long)
 }
@@ -37,12 +41,17 @@ interface MouthPort {
     fun say(text: String, speech: Speech?): Boolean
     fun stop()
     fun warm()
+    /** Чем прозвучала последняя фраза: cache, cloud, local, none. */
+    val last: String get() = ""
 }
 
 interface CloudPort {
-    fun turn(pcm: FloatArray, text: String, t: VehicleExecutor.Telemetry): CloudClient.Turn
+    /** [history]: о чём говорили только что, по порядку. */
+    fun turn(pcm: FloatArray, text: String, t: VehicleExecutor.Telemetry, history: List<DialogMemory.Line>): CloudClient.Turn
     fun abort()
     fun refreshCity()
+    /** Поднять соединение заранее, пока водитель говорит. */
+    fun prewarm() {}
 }
 
 interface CarPort {

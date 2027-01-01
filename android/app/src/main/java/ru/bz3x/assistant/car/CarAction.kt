@@ -125,6 +125,26 @@ object SafetyGate {
     }
 }
 
+/**
+ * Скорость, которой можно верить. При пустом свойстве штатный сервис отвечает «0 км/ч», и без проверки багажник
+ * открылся бы на ходу. Ноль приборки принимается, только если сервис подтвердил его (getCarSpeedVd), стоит
+ * передача P или то же показывает независимый источник. Любой источник с движением важнее остальных.
+ */
+object SpeedGate {
+    /** [instrument]: приборка; [valid]: её признак верности; [parked]: передача P; [other]: Android Car и GPS. null: неизвестно. */
+    fun speed(instrument: Int?, valid: Boolean?, parked: Boolean?, other: Int?): Int? {
+        val shown = instrument?.takeIf { it in 0..300 }
+        val top = listOfNotNull(shown, other).maxOrNull()
+        return when {
+            top != null && top > SafetyGate.LIMIT_KMH -> top
+            parked == true -> top ?: 0
+            other != null -> top
+            valid == true -> shown
+            else -> null
+        }
+    }
+}
+
 /** Пересчёт величин в единицы машины. Источник формул: раздел «Откуда единицы» в AIDL_VERIFIED_MAP.md. */
 object Units {
     const val TEMP_MIN = 18.0

@@ -397,6 +397,41 @@ def check_worker():
     return 'Облако: синтаксис верен, действий %d, список общий с приложением' % len(cloud)
 
 
+# ---------- посылки Binder, модели, сроки ----------
+
+def check_parcels():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    sys.dont_write_bytecode = True
+    import parcel_check
+    found, n, _ = parcel_check.check()
+    for e in found:
+        err('Посылка: ' + e)
+    return 'Посылки Binder: вызовов %d, порядок и типы по карте, обратный вызов кнопки верен' % n
+
+
+def check_voice():
+    fetch = read(os.path.join(ROOT, 'android', 'fetch.sh'))
+    voice = re.search(r'^VOICE=(\S+)', fetch, re.M)
+    if not voice or voice[1] != 'vits-piper-ru_RU-dmitri-medium':
+        err('fetch.sh: офлайн-голос %s' % (voice and voice[1]))
+    kt = {p: read(p) for p in glob.glob(os.path.join(MAIN, 'java', '**', '*.kt'), recursive=True)}
+    want = {m for t in kt.values() for m in re.findall(r'"models/([\w./]+)"', t)}
+    have = {'%s/%s' % (d, f) for d, names in re.findall(r'"\$M"/(\w+)/\{([^}]+)\}', fetch) for f in names.split(',')}
+    if want != have:
+        err('Модели: код открывает %s, fetch.sh проверяет %s' % (sorted(want - have), sorted(have - want)))
+    for p in [*kt, *glob.glob(os.path.join(ROOT, '.github', 'workflows', 'toy-*.yml')), os.path.join(ROOT, 'android', 'fetch.sh'), os.path.join(ROOT, 'worker', 'index.js')]:
+        if 'ruslan' in read(p).lower():
+            err('%s: след прежнего голоса ruslan' % rel(p))
+    cloud = next(t for p, t in kt.items() if p.endswith('CloudClient.kt'))
+    num = lambda name: int(re.search(r'const val %s = ([\d_]+)' % name, cloud)[1].replace('_', ''))
+    total, wait, margin = int(re.search(r'\bTOTAL=(\d+)', read(os.path.join(ROOT, 'worker', 'index.js')))[1]), num('READ_MS'), num('MARGIN_MS')
+    if total + 1000 > wait or wait - margin < total - 1000:
+        err('Сроки: облако отвечает за %d мс, приложение ждёт %d мс: нужна секунда запаса' % (total, wait))
+    if num('TOTAL_MS') <= wait:
+        err('CloudClient.kt: общий предел меньше ожидания ответа')
+    return 'Голос и сроки: dmitri-medium, файлов моделей %d, облако %d мс, приложение ждёт %d мс' % (len(want), total, wait)
+
+
 def main():
     p = argparse.ArgumentParser(description='Статическая проверка Тоя v2')
     p.add_argument('--contracts', default=os.path.join(os.path.dirname(ROOT), 'aidl_contracts.json'))
@@ -405,7 +440,7 @@ def main():
     for s in (sys.stdout, sys.stderr):
         s.reconfigure(encoding='utf-8', errors='replace')
     api = load_api()
-    checks = [lambda: check_kotlin(api), lambda: check_aidl(a.contracts), check_manifest, check_build, check_worker]
+    checks = [lambda: check_kotlin(api), lambda: check_aidl(a.contracts), check_manifest, check_build, check_worker, check_parcels, check_voice]
     if a.classes:
         checks.append(lambda: check_bytecode(a.classes, api) if api else 'Байткод: пропущен, нет SDK')
     for c in checks:

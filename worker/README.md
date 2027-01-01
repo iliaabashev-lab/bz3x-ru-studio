@@ -68,12 +68,14 @@ Edge TTS (голос кнопки «Прочитать вслух» в брау�
 `POST /v2/turn`, заголовки `Authorization: Bearer …`, `X-Toy-Client: toy-android/2.0.0`, `X-Device-Id`:
 
 ```json
-{"local_transcript":"какая завтра погода","audio_b64":null,"local_iso_time":"2027-01-02T14:05:00+04:00","tz_offset_min":240,"city":"Глазов","default_city":"Глазов","lat":58.14,"lon":52.66,"speed":0,"range_km":412,"soc":78,"interior_temp":null,"tts":true}
+{"local_transcript":"какая завтра погода","audio_b64":null,"local_iso_time":"2027-01-02T14:05:00+04:00","tz_offset_min":240,"city":"Глазов","default_city":"Глазов","lat":58.14,"lon":52.66,"speed":0,"range_km":412,"soc":78,"interior_temp":null,"tts":true,"history":[{"role":"user","text":"какая сегодня погода"},{"role":"model","text":"Минус семь, снег."}],"budget_ms":7000}
 ```
 
-Ответ: `{"v":2,"transcript","reply","actions":[{"name","value","on","zone","text"}],"audio_b64","voice","cache","src","m"}`. Действие вне списка или с числом за пределами отбрасывается целиком.
+`history`: два последних вопроса с ответами не старше 45 секунд и последняя команда машине, если она свежее. По ним понятно «а завтра?». `budget_ms`: сколько приложение готово ждать; воркер берёт меньшее из этого числа и своих 7000 мс.
 
-`POST /v2/tts` с телом `{"text":"Готово"}` возвращает звук: `audio/mpeg` или `audio/wav`, имя голоса в `X-Toy-Voice`.
+Ответ: `{"v":2,"transcript","reply","actions":[{"name","value","on","zone","text"}],"audio_b64","audio_type","voice","cache","src","m"}`. Действие вне списка или с числом за пределами отбрасывается целиком.
+
+`POST /v2/tts` с телом `{"text":"Готово"}` возвращает звук: `audio/mpeg` или `audio/wav`, имя голоса в `X-Toy-Voice`. Бесплатная норма голоса кончилась: 429 и `tts-quota`, приложение прекращает прогрев на 6 часов. Остальные отказы: 503.
 
 ## Тесты
 

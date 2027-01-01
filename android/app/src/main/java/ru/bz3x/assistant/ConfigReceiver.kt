@@ -11,8 +11,8 @@ import java.io.File
  * Настройки от студии: `am broadcast --user N -f 32 -n ru.bz3x.assistant/.ConfigReceiver --es token <ключ>`
  * и по желанию `--es home`, `--es work`, `--es navigator yandex|2gis`, `--ez screen_translate`, `--ez floating_button`,
  * `--ez hardkey`, `--ez wakeword`, `--ei mic_mode 1|7`, `--es tts_mode auto|cloud|local`, `--es default_city`,
- * `--es worker_url https://…`. Сначала проверяются все значения, потом пишутся: наполовину принятых настроек не бывает. Отправителю нужно право DUMP: оно есть
- * у adb shell и не даётся обычным приложениям. Ответ: result=-1 и JSON {"sha": SHA-256 принятого ключа,
+ * `--es worker_url https://…`, `--ez hw_fx` (встроенная обработка микрофона). Сначала проверяются все значения, потом
+ * пишутся: наполовину принятых настроек не бывает. Отправителю нужно право DUMP: оно есть у adb shell и не даётся обычным приложениям. Ответ: result=-1 и JSON {"sha": SHA-256 принятого ключа,
  * "version": versionCode}; при ошибке result=0 и {"error": текст}. Сам ключ в ответ и в журнал не попадает.
  */
 class ConfigReceiver : BroadcastReceiver() {
@@ -60,11 +60,13 @@ class ConfigReceiver : BroadcastReceiver() {
         intent.flag("hardkey")?.let { Prefs.hardkey = it }
         intent.flag("wakeword")?.let { Prefs.wake = it }
         mic?.let { Prefs.mic = it }
+        val fx = intent.flag("hw_fx")
+        fx?.let { Prefs.hwFx = it }
         mode?.let { Prefs.ttsMode = it }
         city?.let { Prefs.city = it }
         worker?.let { Prefs.base = it }
         if (intent.hasExtra("screen_translate")) CarUi.self?.screenChanged()
-        VoiceService.self?.refresh(mic != null)
+        VoiceService.self?.refresh(mic != null || fx != null)
         val current = Prefs.token
         answer.put("sha", if (current.isBlank()) "" else tokenSha256(current))
         answer.put("version", versionCode(ctx))

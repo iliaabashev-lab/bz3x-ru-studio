@@ -488,6 +488,119 @@ const v1={async fetch(req,env){
  return path==='/web'?web(b,env,json):path==='/hear'?hear(b,env,json):dialog(b,env,json);
 }};
 
+// ═════════════════════════════════ Текст для диктора ═════════════════════════════════
+// Числа, даты и единицы словами с падежом и родом, без разметки, ссылок и значков. Копия TtsTextNormalizer.kt: те же правила,
+// общие образцы в worker/test/tts_cases.tsv проверяют обе стороны. Повторная обработка ничего не меняет.
+const spoken=(()=>{
+const L='А-Яа-яЁёA-Za-z',END='(?!['+L+'])',DOT='(?:\\.(?=\\s+[а-яё]))?',R=(s,f='')=>new RegExp(s,f),sp=s=>s.split(' ');
+const M=(sign,one,few,many,fem=false)=>({re:sign?R('^\\s*(?:'+sign+')'):null,one,few,many,fem});
+const RUB=M('₽|руб'+END+DOT+'|р\\.','рубль','рубля','рублей'),KOP=M('','копейка','копейки','копеек',true);
+const MEASURES=[M('[°º]\\s*[CСcс]?'+END,'градус','градуса','градусов'),M('%','процент','процента','процентов'),
+ M('км/ч'+END,'километр в час','километра в час','километров в час'),M('м/с'+END,'метр в секунду','метра в секунду','метров в секунду'),
+ M('кВт\\s?[·⋅]?\\s?ч'+END,'киловатт-час','киловатт-часа','киловатт-часов'),M('кВт'+END,'киловатт','киловатта','киловатт'),
+ M('км'+END,'километр','километра','километров'),M('см'+END,'сантиметр','сантиметра','сантиметров'),
+ M('мм рт\\.? ?ст'+END+DOT,'миллиметр ртутного столба','миллиметра ртутного столба','миллиметров ртутного столба'),M('мм'+END,'миллиметр','миллиметра','миллиметров'),
+ M('м(?!['+L+'²³])','метр','метра','метров'),M('кг'+END,'килограмм','килограмма','килограммов'),M('л'+END,'литр','литра','литров'),M('бар'+END,'бар','бара','бар'),
+ M('кПа'+END,'килопаскаль','килопаскаля','килопаскалей'),M('мин'+END+DOT,'минута','минуты','минут',true),M('сек'+END+DOT,'секунда','секунды','секунд',true),M('ч'+END+DOT,'час','часа','часов'),
+ RUB,M('\\$','доллар','доллара','долларов'),M('€','евро','евро','евро'),M('¥','юань','юаня','юаней')];
+const SCALE=R('^\\s*(тыс|млн|млрд|трлн)'+END+DOT+'(?:\\s*(₽|руб'+END+DOT+'|\\$|€))?');
+const SCALES={'тыс':M('','тысяча','тысячи','тысяч',true),'млн':M('','миллион','миллиона','миллионов'),'млрд':M('','миллиард','миллиарда','миллиардов'),'трлн':M('','триллион','триллиона','триллионов')};
+// Падежи: N именительный, G родительный, D дательный, I творительный.
+const UNITS={N:sp('ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать'),
+ G:sp('ноля одного двух трёх четырёх пяти шести семи восьми девяти десяти одиннадцати двенадцати тринадцати четырнадцати пятнадцати шестнадцати семнадцати восемнадцати девятнадцати'),
+ D:sp('нолю одному двум трём четырём пяти шести семи восьми девяти десяти одиннадцати двенадцати тринадцати четырнадцати пятнадцати шестнадцати семнадцати восемнадцати девятнадцати'),
+ I:sp('нолём одним двумя тремя четырьмя пятью шестью семью восемью девятью десятью одиннадцатью двенадцатью тринадцатью четырнадцатью пятнадцатью шестнадцатью семнадцатью восемнадцатью девятнадцатью')};
+const TENS={N:sp('двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто'),G:sp('двадцати тридцати сорока пятидесяти шестидесяти семидесяти восьмидесяти девяноста'),
+ D:sp('двадцати тридцати сорока пятидесяти шестидесяти семидесяти восьмидесяти девяноста'),I:sp('двадцатью тридцатью сорока пятьюдесятью шестьюдесятью семьюдесятью восемьюдесятью девяноста')};
+const HUNDREDS={N:sp('сто двести триста четыреста пятьсот шестьсот семьсот восемьсот девятьсот'),G:sp('ста двухсот трёхсот четырёхсот пятисот шестисот семисот восьмисот девятисот'),
+ D:sp('ста двумстам трёмстам четырёмстам пятистам шестистам семистам восьмистам девятистам'),I:sp('ста двумястами тремястами четырьмястами пятьюстами шестьюстами семьюстами восемьюстами девятьюстами')};
+const POWERS=[[1e9,0,{N:sp('миллиард миллиарда миллиардов'),G:sp('миллиарда миллиардов миллиардов'),D:sp('миллиарду миллиардам миллиардам'),I:sp('миллиардом миллиардами миллиардами')}],
+ [1e6,0,{N:sp('миллион миллиона миллионов'),G:sp('миллиона миллионов миллионов'),D:sp('миллиону миллионам миллионам'),I:sp('миллионом миллионами миллионами')}],
+ [1e3,1,{N:sp('тысяча тысячи тысяч'),G:sp('тысячи тысяч тысяч'),D:sp('тысяче тысячам тысячам'),I:sp('тысячей тысячами тысячами')}]];
+const ends1=n=>n%10===1&&n%100!==11,ends234=n=>n%10>=2&&n%10<=4&&!(n%100>=12&&n%100<=14),femOne=c=>c==='N'?'одна':'одной';
+function below1000(n,c,one,two){const out=[],r=n%100,small=k=>k===1?one:k===2&&c==='N'?two:UNITS[c][k];
+ if(n>=100)out.push(HUNDREDS[c][Math.floor(n/100)-1]);
+ if(r>=1&&r<=19)out.push(small(r));else if(r>=20){out.push(TENS[c][Math.floor(r/10)-2]);if(r%10)out.push(small(r%10));}
+ return out.join(' ');}
+function words(n,c,one=UNITS[c][1],two='два'){if(n===0)return UNITS[c][0];const out=[];let rest=n;
+ for(const [p,fem,f] of POWERS){const k=Math.floor(rest/p);rest%=p;if(!k)continue;
+  if(k>1)out.push(below1000(k,c,fem?femOne(c):UNITS[c][1],fem?'две':'два'));
+  out.push(f[c][ends1(k)?0:ends234(k)?1:2]);}
+ if(rest)out.push(below1000(rest,c,one,two));return out.join(' ');}
+const ORD=sp('нулевой первый второй третий четвёртый пятый шестой седьмой восьмой девятый десятый одиннадцатый двенадцатый тринадцатый четырнадцатый пятнадцатый шестнадцатый семнадцатый восемнадцатый девятнадцатый'),
+ ORD_TENS=sp('двадцатый тридцатый сороковой пятидесятый шестидесятый семидесятый восьмидесятый девяностый'),THIRD={'ый':'ий','ое':'ье','ая':'ья','ого':'ьего','ом':'ьем','ую':'ью','ым':'ьим','ых':'ьих'};
+function ordinal(n,form){const r=n%100;let head,last;
+ if(n===0)[head,last]=[0,ORD[0]];else if(r>=1&&r<=19)[head,last]=[n-r,ORD[r]];else if(r>=20&&r%10===0)[head,last]=[n-r,ORD_TENS[r/10-2]];else if(r>=20)[head,last]=[n-r%10,ORD[r%10]];
+ else if(n%1000===0&&n/1000<=2)return (n===1000?'тысячн':'двухтысячн')+form;else return words(n,'N');
+ const tail=last==='третий'?THIRD[form]||'ьему':form==='ый'?last.slice(-2):form;
+ return (head>0?words(head,'N')+' ':'')+last.slice(0,-2)+tail;}
+const GENITIVE=new Set(sp('от до с со из без около более менее больше меньше свыше после для порядка ниже выше кроме')),MONTHS=sp('января февраля марта апреля мая июня июля августа сентября октября ноября декабря'),
+ DAY_NOM=new Set(sp('на сегодня завтра вчера сейчас это по понедельник вторник среда четверг пятница суббота воскресенье')),NOT_NOUN=new Set(sp('или при они три если ещё еще это для она оно где хотя даже сегодня завтра'));
+const PHONE=/^(?:\+7|8)[\s-]*\(?(\d{3})\)?[\s-]*(\d{3})[\s-]*(\d{2})[\s-]*(\d{2})(?!\d)/,DATE=/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\d)/,DAY=R('^(\\d{1,2})\\s+('+MONTHS.join('|')+')'+END),
+ YEAR=/^(\d{4})(?:-м|-го|-й)?\s*(году|года|год|гг?\.)(?![а-яё])/,TIME=/^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?!\d)/,SCORE=/^(\d{1,3}):(\d{1,3})(?!\d)/,
+ SUFFIX=R('^(\\d{1,4})-(ый|ий|ой|й|ая|я|ое|ее|е|ого|его|го|ому|ему|му|ом|ем|м|ую|ю|ым|ых|х)'+END),NUMBER=/^\d+(?:[.,]\d+)?/,
+ FORM={'ый':'ый','ий':'ый','ой':'ый','й':'ый','ая':'ая','я':'ая','ое':'ое','ее':'ое','е':'ое','ого':'ого','его':'ого','го':'ого','ому':'ому','ему':'ому','му':'ому','ом':'ом','ем':'ом','м':'ом','ую':'ую','ю':'ую','ым':'ым','ых':'ых','х':'ых'};
+const strip=src=>src.replace(/[\uD800-\uDFFF\uFE00-\uFE0F\u200B-\u200F\u20E3]/g,'').replace(/[\u2190-\u21FF\u2300-\u23FF\u2500-\u27BF\u2B00-\u2BFF\u00A0\u202F\u2009]/g,' ')
+ .replace(/!?\[([^\]]*)\]\((?:https?:\/\/|www\.)[^)\s]*\)/g,'$1').replace(/(?:https?:\/\/|www\.)[^\s)]+/g,'').replace(/\s*(?:\[\d+(?:\s*,\s*\d+)*\]|【[^】]*】|\(\d{1,2}\))/g,'').replace(/\(\s*\)/g,'')
+ .replace(/^\s*(?:[-•*–—]|#{1,6}|>)\s+/gm,'').replace(/([^\s.!?:;,])\s*\n+\s*/g,'$1. ').replace(/\s*\n+\s*/g,' ').replace(/[*_\x60#|~]+/g,' ');
+const TERMS=[[/(?:PM|РМ|pm)\s?2[.,]5/g,'очистка воздуха'],[/[Aa]uto\s?[Hh]old/g,'автохолд'],[/[Ww]i-?[Ff]i/g,'вай-фай'],[/[Bb]luetooth/g,'блютуз'],[R('(?<!['+L+'])GPS'+END,'g'),'джи-пи-эс'],[R('(?<!['+L+'])USB'+END,'g'),'ю-эс-би'],
+ [/b[Zz]3[Xx]/g,'би зет три икс'],[/[Tt]oyota/g,'тойота'],[R('(?<!['+L+'])[тТ]\\.\\s?е\\.','g'),'то есть'],[R('(?<!['+L+'])[тТ]\\.\\s?к\\.','g'),'так как'],[R('(?<!['+L+'])и т\\.\\s?[дп]\\.','g'),'и так далее'],
+ [R('(?<!['+L+'])ул\\.\\s*(?=['+L+'])','g'),'улица '],[R('(?<!['+L+'])г\\.\\s*(?=[А-ЯЁ])','g'),'город '],[/№\s*/g,'номер '],[/[≈~]\s*(?=\d)/g,'примерно '],[/\s*&\s*/g,' и ']];
+const NUM='\\d+(?:[.,]\\d+)?',RANGE=R('(?<![\\d.,/:'+L+'-])((?:[Оо]т|[Сс]) )?([-−+]?'+NUM+')\\s*(?:\\.{2,3}|…|[–—-])\\s*([-−+]?'+NUM+')(?=\\s*(?:[°%₽$€]|градус|процент|километр|рубл|минут|час|метр|км'+END+'|м/с|мин'+END+'|руб'+END+'|бар))','g');
+const signs=src=>TERMS.reduce((t,[re,to])=>t.replace(re,to),src).replace(/(?<!\d)(\d{1,3})((?: \d{3})+)(?!\d)/g,(m,a,b)=>a+b.replace(/ /g,''))
+ .replace(R('([$€])\\s*(\\d+(?:[.,]\\d+)*)(\\s*(?:тыс|млн|млрд|трлн)'+END+')?','g'),(m,a,b,c)=>b+(c||'')+' '+a).replace(RANGE,(m,a,b,c)=>'от '+b+' до '+c)
+ .replace(R('(['+L+'])-?(?=\\d)','g'),'$1 ').replace(/(^|[\s(,:;])[-−–](?=\d)/g,'$1минус ').replace(/(^|[\s(,:;])\+(?=\d)(?!7[\s(-]*\d{3})/g,'$1плюс ').replace(/(?<=\d)\s*\/\s*(?=\d)/g,' на ');
+// Группы цифр телефона и кодов: «067» → «ноль шестьдесят семь».
+function digits(s){if(s.length>3)return [...s].map(x=>words(+x,'N')).join(' ');const z=/^0*/.exec(s)[0].length,rest=s.slice(z);return [...Array(z).fill('ноль'),...(rest?[words(+rest,'N')]:[])].join(' ');}
+function value(raw){let [a,f='']=raw.replace(',','.').split('.'),w=+a;
+ if(f.length>3){const r=Math.round(+('0.'+f)*100);if(r===100){w++;f='';}else f=String(r).padStart(2,'0');}
+ if(f.length===2&&+f>0)return {whole:w,frac:+f,digits:2};
+ f=f.replace(/0+$/,'');return f?{whole:w,frac:+f,digits:f.length}:{whole:w,frac:0,digits:0};}
+const half=v=>v.digits===1&&v.frac===5||v.digits===2&&v.frac===50,noun=(n,c,u)=>c==='N'?(ends1(n)?u.one:ends234(n)?u.few:u.many):ends1(n)?u.few:u.many;
+function fraction(v,c){let f=v.frac,d=v.digits;if(d===2&&f%10===0){f/=10;d=1;}const name=d===1?'десят':d===2?'сот':'тысячн',end=c==='N'?'ая':'ой',w=n=>words(n,c,femOne(c),'две');
+ return w(v.whole)+' цел'+(ends1(v.whole)?end:'ых')+' '+w(f)+' '+name+(ends1(f)?end:'ых');}
+function say(v,c,u){const one=u.fem?femOne(c):UNITS[c][1],two=u.fem?'две':'два';
+ if(!v.frac)return words(v.whole,c,one,two)+' '+noun(v.whole,c,u);
+ if(half(v)&&v.whole===1&&c==='N')return (u.fem?'полторы ':'полтора ')+u.few;
+ if(half(v)&&v.whole>1)return words(v.whole,c,one,two)+' с половиной '+noun(v.whole,c,u);
+ return fraction(v,c)+' '+u.few;}
+// Число без знака единицы: род и падеж подсказывает следующее слово.
+function plain(v,nextWord,genitive){const next=nextWord.length<3||NOT_NOUN.has(nextWord)?'':nextWord,ends=(...e)=>!!next&&e.some(x=>next.endsWith(x));
+ const c=ends('ами','ями')?'I':ends('ам','ям')?'D':genitive||ends('ах','ях')?'G':'N',fem=c==='N'&&ends('ы','и','ые','ие');
+ if(half(v)&&v.whole===1&&c==='N')return fem?'полторы':'полтора';
+ const one=c==='N'&&ends('а','я')?'одна':c==='N'&&ends('у','ю')?'одну':c==='N'&&ends('о','е')?'одно':c==='G'&&ends('ы','и','ой','ей')?'одной':UNITS[c][1];
+ if(!v.frac)return words(v.whole,c,one,fem?'две':'два');
+ if(half(v)&&v.whole>1)return words(v.whole,c,one,fem?'две':'два')+' с половиной';
+ return fraction(v,c==='N'?c:'G');}
+const dayForm=b=>DAY_NOM.has(b)?'ое':'ого';
+function take(t,before){const genitive=GENITIVE.has(before),c=genitive?'G':'N';let m;
+ if((m=PHONE.exec(t)))return [(t[0]==='+'?'плюс семь':'восемь')+', '+m.slice(1).map(digits).join(', '),m[0].length];
+ if((m=DATE.exec(t))&&+m[1]>=1&&+m[1]<=31&&+m[2]>=1&&+m[2]<=12)return [ordinal(+m[1],dayForm(before))+' '+MONTHS[+m[2]-1]+' '+ordinal(+m[3],'ого')+' года',m[0].length];
+ if((m=DAY.exec(t))&&+m[1]>=1&&+m[1]<=31)return [ordinal(+m[1],dayForm(before))+' '+m[2],m[0].length];
+ if((m=YEAR.exec(t))&&+m[1]>=1000&&+m[1]<=2999)return [m[2]==='году'?ordinal(+m[1],'ом')+' году':m[2]==='год'?ordinal(+m[1],'ый')+' год':ordinal(+m[1],'ого')+' года',m[0].length];
+ if((m=TIME.exec(t)))return [words(+m[1],c)+' '+(+m[2]===0?'ноль ноль':(+m[2]<10?'ноль ':'')+words(+m[2],c)),m[0].length];
+ if((m=SCORE.exec(t)))return [words(+m[1],'N')+' '+words(+m[2],'N'),m[0].length];
+ if((m=SUFFIX.exec(t)))return [ordinal(+m[1],FORM[m[2]]),m[0].length];
+ const raw=NUMBER.exec(t)[0],whole=/^\d+/.exec(raw)[0];
+ if(raw===whole&&(whole.length>12||whole.length>1&&whole[0]==='0'))return [digits(raw),raw.length];
+ if(whole.length>12)return [digits(whole),whole.length];
+ const after=t.slice(raw.length),v=value(raw);
+ if((m=SCALE.exec(after))){const x=m[2]||'';return [say(v,c,SCALES[m[1]])+(!x?'':x==='$'?' долларов':x==='€'?' евро':' рублей'),raw.length+m[0].length];}
+ for(const u of MEASURES){if(!(m=u.re.exec(after)))continue;const used=raw.length+m[0].length,cents=u===RUB&&!genitive&&v.digits===2?v.frac:0;
+  if(cents)return [say({whole:v.whole,frac:0,digits:0},c,u)+' '+say({whole:cents,frac:0,digits:0},c,KOP),used];
+  return [say(v,c,u),used];}
+ return [plain(v,(/^\s+([а-яё]+)/.exec(after)||[])[1]||'',genitive),raw.length];}
+// Слово перед числом, без «минус» и «плюс», решает падеж.
+const context=out=>(R('(['+L+']+)[\\s,]*$').exec(out.replace(/(минус|плюс) $/,''))||[])[1]?.toLowerCase()||'';
+function numbers(t){let out='',i=0;while(i<t.length){const ch=t[i];
+  if(!(ch>='0'&&ch<='9')&&!(ch==='+'&&PHONE.test(t.slice(i)))){out+=ch;i++;continue;}
+  const [said,used]=take(t.slice(i),context(out));out+=said;i+=used;if(i<t.length&&/[А-яA-z]/.test(t[i]))out+=' ';}
+ return out;}
+const tidyUp=t=>t.replace(/["«»“”„]/g,'').replace(/\s*\(\s*/g,', ').replace(/\s*\)/g,',').replace(/\s+[—–-]+\s+/g,', ').replace(/\s*—\s*/g,', ').replace(/\s*=\s*/g,' равно ').replace(R('(?<=['+L+'])/(?=['+L+'])','g'),' ')
+ .replace(/\s+([,.!?:;…])/g,'$1').replace(/,(?:\s*,)+/g,',').replace(/,\s*([.!?:;])/g,'$1').replace(/(?<=[.!?])\s*\.(?!\.)/g,'').replace(/^[\s,.;:]+|[\s,;:]+$/g,'').replace(/\s+/g,' ').trim();
+return src=>tidyUp(numbers(signs(strip(String(src||'')))));
+})();
+
 // ═════════════════════════════════ Той v2 ═════════════════════════════════
 // POST /v2/turn  один запрос на реплику: звук и показания машины → {v, transcript, reply, actions, audio_b64, voice, src, m}
 // POST /v2/tts   {text} → звук речи (MP3 или WAV), голос в заголовке X-Toy-Voice
@@ -495,7 +608,9 @@ const v1={async fetch(req,env){
 // Ключи: GEMINI_API_KEY (или прежний GEMINI_KEY), TOY_TOKEN. Голос: AZURE_SPEECH_KEY и AZURE_SPEECH_REGION (бесплатный тариф F0),
 // без них речь даёт Gemini TTS тем же ключом. Необязательные: GEMINI_MODEL, TTS_VOICE, GEMINI_TTS_MODEL, GEMINI_TTS_VOICE.
 const v2=(()=>{
-const NO_DATA='Точных актуальных данных сейчас не нашёл',TOTAL=7300,SPEAK=1100;
+// TOTAL: весь ответ, вместе с речью. Приложение ждёт 8 с (READ_MS в CloudClient.kt) и присылает свой предел в budget_ms; пару
+// чисел сверяет android/tools/validate.py. Срок общий: каждый следующий запрос получает только то, что осталось.
+const NO_DATA='Точных актуальных данных сейчас не нашёл',TOTAL=7000,SPEAK=1300;
 const FRONT=['driver','passenger','both'];
 // Тот же список, что CarActions.ALL в приложении: совпадение проверяет android/tools/validate.py.
 const ACTIONS={
@@ -565,6 +680,7 @@ const SYS=['Ты Той, голосовой помощник в автомоби
 'Команды машины: верни действия в порядке просьбы, не больше четырёх. Делай ровно то, что просят, чужих чисел не придумывай. Просьба с условием («если», «когда», «через час») невыполнима: действий не давай и скажи, что умеешь только сразу. В reply коротко скажи, что сделано («Закрываю окна»). Просьбу можно понять двумя способами: задай один короткий вопрос без действий.',
 'Действия:',...Object.entries(ACTIONS).map(spec),
 '',
+'Прошлые реплики даны только для понимания. Короткое уточнение («а завтра?», «а в Казани?», «а с каким счётом?») относится к последнему вопросу: недостающие город, день и предмет бери оттуда, а в web_search пиши полный самостоятельный запрос. Числа и факты из прошлых ответов повторять можно, дополнять нельзя.',
 'Если есть запись голоса, верь ей, а текст распознавания считай черновиком с ошибками. Слово «Той» в начале это обращение. В записи только шум или чужой разговор: верни пустые transcript и reply.',
 'Ответ строго один объект JSON без пояснений: {"transcript":"что сказал водитель","reply":"что ответить","actions":[{"name":"...","value":0,"on":true,"zone":"","text":""}]}. Лишние поля действия не пиши.'].join('\n');
 
@@ -606,11 +722,13 @@ function valid(a){const o=obj(a),s=Object.hasOwn(ACTIONS,o.name)?ACTIONS[o.name]
 
 // ── Погода: Open-Meteo, без ключа. Модель к цифрам не прикасается.
 const WEATHER=/погод|прогноз|дожд|снег|снеж|ливен|ливн|гроз|мороз|гололед|зонт|ветрен|осадк/;
-const PLAIN=new Set('какая какой какое погода погоды погоду погодой сейчас сегодня завтра послезавтра на улице улицу будет ли дождь дождя снег снега гроза скажи подскажи покажи прогноз а что там с за окном холодно тепло жарко нужен зонт брать ветер мороз днем утром вечером и ночью мне той ну осадки есть идет пойдет ожидается'.split(' '));
+const PLAIN=new Set('какая какой какое погода погоды погоду погодой сейчас сегодня завтра послезавтра на улице улицу будет ли дождь дождя снег снега гроза скажи подскажи покажи прогноз а что там с за окном холодно тепло жарко нужен зонт брать ветер мороз днем утром вечером и ночью мне той ну осадки есть идет пойдет ожидается температура температуру градусов градуса градус сколько в городе снаружи ветра сильный максимальная минимальная теплее холоднее холодно потеплеет похолодает сейчас'.split(' '));
 const SKY=c=>c===0?'ясно':c<3?'переменная облачность':c===3?'пасмурно':c===45||c===48?'туман':c<58?'морось':c<68?'дождь':c<78?'снег':c<83?'ливень':c<87?'снегопад':c>=95?'гроза':'облачно';
 const deg=n=>(n<0?'минус ':'')+Math.abs(n)+' '+plural(n,'градус','градуса','градусов');
 const sgn=n=>(n<0?'минус ':'')+Math.abs(n);
-async function weather(b,city,day,ms){const until=Date.now()+ms,left=()=>Math.max(400,until-Date.now());let lat=num(b.lat),lon=num(b.lon),name='';
+const WHERE=/улиц|снаруж|в городе|за окном|завтра|ночью|вечером|утром|днем/,AIR=/температур|градус|холод|тепл|жарк/;
+const sky=t=>WEATHER.test(t)||AIR.test(t)&&WHERE.test(t)&&!/салон|климат|сиден|руль|печк|кондиц/.test(t);
+async function weather(b,city,day,ms){if(ms<300)return null;const until=Date.now()+ms,left=()=>Math.max(1,until-Date.now());let lat=num(b.lat),lon=num(b.lon),name='';
  const ask=str(city,60)||(lat===null||lon===null?str(b.city,60)||str(b.default_city,60):'');
  if(ask){const g=await getJ('https://geocoding-api.open-meteo.com/v1/search?count=1&language=ru&format=json&name='+encodeURIComponent(ask),left()),p=g?.results?.[0];
   if(!g)return null;if(!p)return {say:'Не знаю такого города'};lat=p.latitude;lon=p.longitude;name=p.name||ask;}
@@ -629,16 +747,18 @@ const dayOf=t=>/послезавтра/.test(t)?'after_tomorrow':/завтра/.
 
 // ── Живые данные из интернета: курс ЦБ напрямую, остальное из выдачи поиска.
 const FRESH=/курс|доллар|евро|юан|биткоин|новост|случил|произош|последн|сейчас|сегодня|вчера|завтра|недавн|свеж|цен[аыу]|стоит|стоимост|почем|выигра|счет|матч|играл|побед|чемпион|умер|президент|министр|расписан|во сколько|работает ли|открыт ли|до скольки|пробк|перекры|вышел|выйдет|премьер|202\d/;
-async function rate(t,ms){const want=[['USD',/доллар|бакс/,'доллар'],['EUR',/евро(?!п)/,'евро'],['CNY',/юан/,'юань']].filter(x=>x[1].test(t));
+// Вместо страницы пришла проверка на робота или просьба включить JavaScript: это не данные.
+const WALL=/captcha|капч|я не робот|вы не робот|are you a (?:human|robot)|unusual traffic|необычн\S* трафик|just a moment|checking your browser|enable javascript|включите javascript|доступ (?:ограничен|запрещ)|access denied|attention required/i;
+async function rate(t,ms){if(ms<300)return null;const want=[['USD',/доллар|бакс/,'доллар'],['EUR',/евро(?!п)/,'евро'],['CNY',/юан/,'юань']].filter(x=>x[1].test(t));
  if(!want.length&&!/курс валют|курс рубл/.test(t)||/биткоин|крипт|лет назад|прогноз|год[ауе]?\b/.test(t))return null;
  const c=await getJ('https://www.cbr-xml-daily.ru/daily_json.js',ms),v=c?.Valute,d=/^(\d{4})-(\d\d)-(\d\d)/.exec(c?.Date||'');if(!v?.USD||!d)return null;
  const list=(want.length?want:[['USD',0,'доллар'],['EUR',0,'евро']]).filter(x=>v[x[0]]);
  return list.length?{say:'Курс ЦБ на '+(+d[3])+' '+MONTHS[+d[2]-1]+': '+list.map(x=>x[2]+' '+(v[x[0]].Value/v[x[0]].Nominal).toFixed(2).replace('.',',')+' рубля').join(', '),src:'cbr'}:null;}
-async function dig(q,ms){const e=encodeURIComponent,until=Date.now()+ms,k=keys(q,STOP),isNews=NEWSQ.test(LOW(q)),fit=(x,n)=>!k.length||score(k,x.t+' '+x.s)>=n;
+async function dig(q,ms){if(ms<300)return '';const e=encodeURIComponent,until=Date.now()+ms,k=keys(q,STOP),isNews=NEWSQ.test(LOW(q)),fit=(x,n)=>!k.length||score(k,x.t+' '+x.s)>=n;
  const first=Math.min(ms,2300),[bn,bw,dl,wk,feed]=await Promise.all([getT(BN+e(q),first,60000),getT(BW+e(q),first,50000),getT(DL+e(q),first,60000),getJ('https://ru.wikipedia.org/w/api.php?format=json&action=query&generator=search&gsrlimit=1&prop=extracts&exintro=1&explaintext=1&exchars=600&gsrsearch='+e(q),first),isNews?getT(FEEDS[0],first,50000):'']);
  const news=[...items(bn,20),...items(feed,20)].filter(x=>x.t&&fit(x,1)).sort((a,b)=>b.d-a.d).slice(0,6),seen=new Set();
  const top=[...items(bw,10),...lite(dl)].filter(l=>{const u=String(l.u||'').replace(/[?#].*$/,'');if(!/^https?:/.test(u)||/duckduckgo|bing\.com|youtube\.com|\.pdf$/i.test(u)||seen.has(u)||!fit(l,Math.min(2,k.length)))return false;seen.add(u);return true;}).slice(0,6);
- let page='';if(top[0]&&until-Date.now()>700&&!isNews){const h=await getT(top[0].u,Math.min(1200,until-Date.now()),90000);page=unhtml(h.slice(Math.max(0,h.search(/<article|<main|<body/i))).slice(0,30000)).slice(0,1500);}
+ let page='';if(top[0]&&until-Date.now()>700&&!isNews){const h=await getT(top[0].u,Math.min(1200,until-Date.now()),90000);page=unhtml(h.slice(Math.max(0,h.search(/<article|<main|<body/i))).slice(0,30000)).slice(0,1500);if(WALL.test(page.slice(0,600)))page='';}
  const wiki=Object.values(wk?.query?.pages||{}).map(p=>p.title+': '+tidy(p.extract||'')).join('\n');
  const N=news.length?'Новости, свежие первыми:\n'+news.map(x=>line(x)+(x.s?': '+x.s.slice(0,180):'')).join('\n'):'',T=top.length?'Выдача поиска:\n'+top.map(l=>l.t+'. '+l.s+' ['+host(l.u)+']').join('\n'):'',P=page.length>200?'Страница '+host(top[0].u)+', загружена сейчас: '+page:'',W=wiki?'Википедия:\n'+wiki:'';
  return (isNews?[N,T,W]:[P,T,N,W]).filter(Boolean).join('\n\n').slice(0,7000);}
@@ -647,10 +767,14 @@ async function dig(q,ms){const e=encodeURIComponent,until=Date.now()+ms,k=keys(q
 const PAUSE={},PLAINCFG=new Set();
 const idle=m=>!(PAUSE[m]>Date.now());
 const brain=env=>env.GEMINI_MODEL||'gemini-2.5-flash';
-async function one(env,m,body,ms,tag){const t={...body,generationConfig:{...body.generationConfig}};
+// Список моделей спрашивается один раз на запрос и не дольше 1,2 с: дальше работают имена по умолчанию.
+const asking=new WeakMap();
+async function catalog(env,ms=1200){let p=asking.get(env);if(!p){p=models(env).catch(()=>null);asking.set(env,p);}
+ return await within(p,Math.min(1200,ms)).catch(()=>null)||{chat:[DEF.MODEL,'gemini-flash-latest'],all:[]};}
+async function one(env,m,body,ms,tag){const until=Date.now()+ms,t={...body,generationConfig:{...body.generationConfig}};
  if(!PLAINCFG.has(m))t.generationConfig.thinkingConfig=/2\.5/.test(m)?{thinkingBudget:0}:{thinkingLevel:'minimal'};
- let r=await gem(env,m,t,ms);
- if(r.status===400&&t.generationConfig.thinkingConfig){delete t.generationConfig.thinkingConfig;r=await gem(env,m,t,ms);if(r.ok)PLAINCFG.add(m);}
+ let r=await gem(env,m,t,Math.max(1,ms));
+ if(r.status===400&&t.generationConfig.thinkingConfig&&until-Date.now()>400){delete t.generationConfig.thinkingConfig;r=await gem(env,m,t,until-Date.now());if(r.ok)PLAINCFG.add(m);}
  if(!r.ok){PAUSE[tag||m]=Date.now()+(r.status===429?await quotaWait(r):r.status===403||r.status===404?36e5*6:r.status===400?6e4:2e4);return {status:r.status};}
  const d=await r.json().catch(()=>({})),c=d.candidates?.[0],g=c?.groundingMetadata,text=(c?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('').trim();
  return text?{status:200,text,m,grounded:!!(g&&(g.groundingChunks?.length||g.groundingSupports?.length))}:{status:502};}
@@ -660,14 +784,14 @@ async function chain(env,list,body,until,hedge=1700){const q=[...list];if(!q.len
   const next=()=>{clearTimeout(timer);if(fin)return;const left=until-Date.now(),m=q.shift();if(!m||left<500){if(!run)end(null);return;}
    run++;timer=setTimeout(next,hedge);one(env,m,body,left).then(r=>{run--;if(r.text)end(r);else next();},()=>{run--;next();});};
   next();});}
-async function queue(env){if(!env.GEMINI_KEY)return [];const L=await models(env),light=L.chat.filter(m=>/flash-lite/.test(m));
+async function queue(env,ms){if(!env.GEMINI_KEY)return [];const L=await catalog(env,ms),light=L.chat.filter(m=>/flash-lite/.test(m));
  return [...new Set([brain(env),...light.slice(0,2),...L.chat.filter(m=>/flash/.test(m)&&!/lite/.test(m)).slice(0,1)])].filter(m=>!m.startsWith('@cf/')&&idle(m)).slice(0,4);}
 // Поиск Google в бесплатном ключе есть только у 2.5 Flash-Lite, и то не у каждого ключа. Отказ запоминается отдельно от самой модели.
-async function searcher(env){if(!env.GEMINI_KEY)return null;const L=await models(env);
+async function searcher(env,ms){if(!env.GEMINI_KEY)return null;const L=await catalog(env,ms);
  return [L.all.includes('gemini-2.5-flash-lite')?'gemini-2.5-flash-lite':null,brain(env)].filter(Boolean).find(m=>idle(m)&&idle('search:'+m))||null;}
 const LLAMA='@cf/meta/llama-3.3-70b-instruct-fp8-fast',WHISPER='@cf/openai/whisper-large-v3-turbo';
 const within=(p,ms)=>{let t;return Promise.race([p,new Promise((_,no)=>{t=setTimeout(()=>no(new Error('timeout')),Math.max(1,ms));})]).finally(()=>clearTimeout(t));};
-async function whisper(env,audio,ms){if(!env.AI||!audio)return '';try{const d=await within(env.AI.run(WHISPER,{audio,language:'ru',vad_filter:true}),ms),t=str(d?.text,400);return /субтитр|продолжение следует|спасибо за просмотр|редактор/i.test(t)?'':t;}catch{return '';}}
+async function whisper(env,audio,ms){if(!env.AI||!audio||ms<500)return '';try{const d=await within(env.AI.run(WHISPER,{audio,language:'ru',vad_filter:true}),ms),t=str(d?.text,400);return /субтитр|продолжение следует|спасибо за просмотр|редактор/i.test(t)?'':t;}catch{return '';}}
 async function llama(env,sys,user,ms){if(!env.AI||ms<800)return null;try{const d=await within(env.AI.run(LLAMA,{messages:[{role:'system',content:sys},{role:'user',content:user}],max_tokens:350,temperature:.1}),ms),r=d?.response??d?.choices?.[0]?.message?.content;
  const t=typeof r==='object'&&r?JSON.stringify(r):String(r||'').trim();return t?{text:t,m:LLAMA}:null;}catch{return null;}}
 
@@ -677,7 +801,7 @@ async function lookup(env,b,q,until,ready){const now=clock(b.local_iso_time),t=L
  const r=await rate(t,Math.min(2500,until-Date.now()));if(r)return r;
  const src=await (ready||dig(q,Math.min(3300,until-Date.now()-1500)));if(!src)return {say:NO_DATA,src:'none'};
  const ask=DIG(q)+(now?'Сейчас '+now+'.\n\n':'')+src,body={contents:[{role:'user',parts:[{text:ask}]}],generationConfig:{temperature:.1,maxOutputTokens:300}};
- const list=(await queue(env)).sort((a,b)=>Number(/lite/.test(b))-Number(/lite/.test(a)));
+ const list=(await queue(env,until-Date.now())).sort((a,b)=>Number(/lite/.test(b))-Number(/lite/.test(a)));
  const x=await chain(env,list,body,until-(env.AI?1200:0),1300)||await llama(env,'Отвечай по-русски.',ask,until-Date.now());
  const say=x?voice(tidy(x.text)):'';return say&&!/не наш[её]л|нет (?:данных|информации|ответа)|не содерж/i.test(say)?{say,src:'web',m:x.m}:{say:NO_DATA,src:'none'};}
 
@@ -689,73 +813,93 @@ const gvoice=env=>env.GEMINI_TTS_VOICE||'Charon',gtts=env=>env.GEMINI_TTS_MODEL|
 async function azure(env,text,ms){if(!azureOn(env)||!idle('azure'))return null;const name=dmitry(env);
  const r=await fetch('https://'+env.AZURE_SPEECH_REGION+'.tts.speech.microsoft.com/cognitiveservices/v1',{method:'POST',signal:AbortSignal.timeout(ms),headers:{'Ocp-Apim-Subscription-Key':env.AZURE_SPEECH_KEY,'Content-Type':'application/ssml+xml','X-Microsoft-OutputFormat':'audio-24khz-48kbitrate-mono-mp3','User-Agent':'toy-assistant'},
   body:"<speak version='1.0' xml:lang='ru-RU'><voice name='"+name+"'>"+xml(text)+'</voice></speak>'}).catch(()=>null);
- if(!r?.ok){if(r)PAUSE.azure=Date.now()+(r.status===429?6e4:r.status===401||r.status===403?6e5:2e4);return null;}
+ if(!r?.ok){if(r){WHY.azure=r.status;PAUSE.azure=Date.now()+(r.status===429?6e4:r.status===401||r.status===403?6e5:2e4);}return null;}
  const a=new Uint8Array(await r.arrayBuffer());return a.length>400?{bytes:a,type:'audio/mpeg',voice:'azure/'+name}:null;}
-const b64=u=>{let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s);};
-const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const b64=u=>{if(u.toBase64)return u.toBase64();let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s);};
+// Ответ Gemini весит до полумегабайта, а процессора у бесплатного воркера 10 мс на запрос: разбор простым циклом.
+const unb64=s=>{if(Uint8Array.fromBase64)return Uint8Array.fromBase64(s);const t=atob(s),o=new Uint8Array(t.length);for(let i=0;i<t.length;i++)o[i]=t.charCodeAt(i);return o;};
 const riff=b=>b.startsWith('UklGR');
-// Сырой PCM 24 кГц 16 бит моно получает заголовок WAV.
-function wav(pcm,hz){const h=new DataView(new ArrayBuffer(44)),w=(o,s)=>{for(let i=0;i<s.length;i++)h.setUint8(o+i,s.charCodeAt(i));};
+// Сырой PCM 24 кГц 16 бит моно получает заголовок WAV: без него MediaPlayer звук не откроет. Обрывок последнего отсчёта отрезается.
+function wav(raw,rate){const pcm=raw.length%2?raw.subarray(0,raw.length-1):raw,hz=rate>=8000&&rate<=48000?rate:24000,h=new DataView(new ArrayBuffer(44)),w=(o,s)=>{for(let i=0;i<s.length;i++)h.setUint8(o+i,s.charCodeAt(i));};
  w(0,'RIFF');h.setUint32(4,36+pcm.length,true);w(8,'WAVEfmt ');h.setUint32(16,16,true);h.setUint16(20,1,true);h.setUint16(22,1,true);h.setUint32(24,hz,true);h.setUint32(28,hz*2,true);h.setUint16(32,2,true);h.setUint16(34,16,true);w(36,'data');h.setUint32(40,pcm.length,true);
  const o=new Uint8Array(44+pcm.length);o.set(new Uint8Array(h.buffer));o.set(pcm,44);return o;}
-async function gemini(env,text,ms){const m=gtts(env);if(!env.GEMINI_KEY||!idle(m))return null;
- const r=await fetch('https://generativelanguage.googleapis.com/v1beta/interactions',{method:'POST',signal:AbortSignal.timeout(ms),headers:{'Content-Type':'application/json','x-goog-api-key':env.GEMINI_KEY},
+const GAPI='https://generativelanguage.googleapis.com/v1beta/',GH=env=>({'Content-Type':'application/json','x-goog-api-key':env.GEMINI_KEY});
+// Сначала маршрут interactions, при отказе по форме запроса (400, 404) тот же текст идёт обычным generateContent.
+async function gemini(env,text,ms){const m=gtts(env),until=Date.now()+ms;if(!env.GEMINI_KEY||!idle(m)||ms<300)return null;
+ let r=await fetch(GAPI+'interactions',{method:'POST',signal:AbortSignal.timeout(ms),headers:GH(env),
   body:JSON.stringify({model:m,store:false,input:[{type:'user_input',content:[{type:'text',text}]}],response_format:{type:'audio'},generation_config:{speech_config:[{voice:gvoice(env)}]}})}).catch(()=>null);
- if(!r?.ok){if(r)PAUSE[m]=Date.now()+(r.status===429?await quotaWait(r):r.status===400||r.status===403||r.status===404?36e5:2e4);return null;}
- const d=await r.json().catch(()=>({})),p=(d.steps||[]).filter(s=>s.type==='model_output').flatMap(s=>s.content||[]).filter(c=>c.type==='audio'&&c.data).pop();if(!p)return null;
- return {b64:p.data,type:String(p.mime_type||''),voice:'gemini/'+gvoice(env)};}
+ if(r&&(r.status===400||r.status===404)&&until-Date.now()>400)r=await fetch(GAPI+'models/'+m+':generateContent',{method:'POST',signal:AbortSignal.timeout(until-Date.now()),headers:GH(env),
+  body:JSON.stringify({contents:[{parts:[{text}]}],generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:gvoice(env)}}}}})}).catch(()=>null);
+ if(!r?.ok){if(r){WHY[m]=r.status;PAUSE[m]=Date.now()+(r.status===429?await quotaWait(r):r.status===400||r.status===403||r.status===404?36e5:2e4);}return null;}
+ const d=await r.json().catch(()=>({})),old=(d.candidates?.[0]?.content?.parts||[]).map(x=>x.inlineData||x.inline_data).filter(x=>x?.data).map(x=>({data:x.data,mime_type:x.mimeType||x.mime_type}));
+ const p=[...old,...(d.steps||[]).filter(s=>s.type==='model_output').flatMap(s=>s.content||[]).filter(c=>c.type==='audio'&&c.data)].pop();if(!p)return null;
+ const type=String(p.mime_type||''),name='gemini/'+gvoice(env);
+ if(riff(p.data))return {b64:p.data,type:'audio/wav',voice:name};
+ if(/mpeg|mp3/i.test(type))return {b64:p.data,type:'audio/mpeg',voice:name};
+ const pcm=unb64(p.data);return pcm.length<400?null:{bytes:wav(pcm,+(/rate=(\d+)/.exec(type)||[])[1]),type:'audio/wav',voice:name};}
 // Основной голос один: им записан весь кэш приложения. Запасной звучит только в живом ответе, в кэш он не идёт.
 const main=env=>azureOn(env)?'azure/'+dmitry(env):env.GEMINI_KEY?'gemini/'+gvoice(env):'';
-async function speak(env,text,ms,only){if(!text||ms<500)return null;let x=await azure(env,text,ms).catch(()=>null);if(!x&&!(only&&azureOn(env)))x=await gemini(env,text,ms).catch(()=>null);
- if(x?.b64&&!riff(x.b64)){const hz=+(/rate=(\d+)/.exec(x.type)||[])[1]||24000;x={bytes:wav(unb64(x.b64),hz),voice:x.voice};}
- return x;}
+// Срок один на оба голоса: если Azure отказал сразу, остаток достаётся Gemini.
+async function speak(env,text,ms,only){const until=Date.now()+ms,t=spoken(text);if(!t||ms<500)return null;
+ return await azure(env,t,ms).catch(()=>null)||(only&&azureOn(env)?null:await gemini(env,t,until-Date.now()).catch(()=>null));}
+// Голос отказал надолго (норма или ключ), а не на секунды: приложение прекращает фоновую загрузку.
+const WHY={},spent=env=>{const m=azureOn(env)?'azure':gtts(env);return !idle(m)&&[401,403,429].includes(WHY[m]);};
 
 // ── Реплика.
 function facts(b){const v=(x,u)=>num(x)===null?'нет данных':x+u,now=clock(b.local_iso_time);
  return ['Местное время водителя: '+(now||'неизвестно')+'.','Город: '+(str(b.city,60)||str(b.default_city,60)||'неизвестен')+'.',
   'Показания машины: скорость '+v(b.speed,' км/ч')+', запас хода '+v(b.range_km,' км')+', заряд '+v(b.soc,' %')+', за бортом '+v(b.outside_temp,' °C')+', в салоне '+v(b.interior_temp,' °C')+', климат выставлен на '+v(b.climate_set,' °C')+'.'].join('\n');}
-async function turn(b,env,json){const start=Date.now(),end=start+TOTAL,wantVoice=b.tts!==false,talk=end-(wantVoice?SPEAK:0);
+// Уточнение («а завтра?», «а с каким счётом?») без прошлого вопроса ничего не значит: для поиска они склеиваются.
+function whole(said,hist){const last=hist.filter(h=>h.role==='user').pop()?.parts[0].text;
+ return last&&(/^(?:той,? )?(?:а|и|ну а|но) /i.test(said)||said.split(/\s+/).length<3)?last.replace(/[?.!\s]+$/,'')+', '+said:said;}
+async function turn(b,env,json){const start=Date.now(),end=start+Math.min(TOTAL,Math.max(3000,num(b.budget_ms)||TOTAL)),wantVoice=b.tts!==false,talk=end-(wantVoice?SPEAK:0);
  const heard=str(b.local_transcript,400),low=LOW(heard),audio=typeof b.audio_b64==='string'&&b.audio_b64.length>4e3&&b.audio_b64.length<6e5&&riff(b.audio_b64)?b.audio_b64:null;
  let said=heard,reply='',acts=[],src='',m='';
- const out=async()=>{reply=voice(reply);const s=wantVoice&&reply?await speak(env,reply,Math.max(0,end+300-Date.now())):null;
-  return json({v:2,transcript:said,reply,actions:acts,audio_b64:s?(s.b64||b64(s.bytes)):null,voice:s?s.voice:'',cache:!!s&&s.voice===main(env),src,m});};
+ const out=async()=>{reply=voice(reply);const s=wantVoice&&reply?await speak(env,reply,end-Date.now()):null;
+  return json({v:2,transcript:said,reply,actions:acts,audio_b64:s?(s.b64||b64(s.bytes)):null,audio_type:s?s.type:'',voice:s?s.voice:'',cache:!!s&&s.voice===main(env),src,m});};
  if(!audio&&!some(heard))return out();
- // Простой вопрос о погоде без города: модель не нужна.
- const w=low.replace(/[^а-яa-z ]/g,' ').split(/\s+/).filter(Boolean);
- if(WEATHER.test(low)&&w.every(x=>PLAIN.has(x))){const r=await weather(b,'',dayOf(low),Math.min(4500,talk-Date.now()));reply=r?.say||NO_DATA;src=r?'open-meteo':'none';return out();}
- const money=heard&&/курс|доллар|евро|юан/.test(low)?await rate(low,2500):null;
- if(money&&w.length<=9){reply=money.say;src=money.src;return out();}
- // Вопрос о том, что меняется: выдача поиска собирается заранее, пока думает модель.
- const fresh=FRESH.test(low)&&!WEATHER.test(low),ready=fresh?dig(heard,3000).catch(()=>''):null;
- // Чистый вопрос о свежем, текст надёжен, а поиска Google у ключа нет: сразу к найденному, без лишнего круга через модель.
- const g=await searcher(env).catch(()=>null);
- if(fresh&&!g&&w.length>=3&&QUEST.test(low)&&needs(low)&&!COMMAND.test(low)){const r=await lookup(env,b,heard,talk,ready);reply=r.say;src=r.src;m=r.m||'';return out();}
  const hist=(Array.isArray(b.history)?b.history:[]).slice(-6).map(h=>obj(h)).filter(h=>str(h.text,300)).map(h=>({role:h.role==='model'?'model':'user',parts:[{text:str(h.text,300)}]}));
  while(hist.length&&hist[0].role==='model')hist.shift();
+ // Простой вопрос о погоде без города: модель не нужна. «А завтра?» после такого же вопроса тоже.
+ const split=t=>t.replace(/[^а-яa-z ]/g,' ').split(/\s+/).filter(Boolean),simple=t=>{const l=split(t);return l.length>0&&l.every(x=>PLAIN.has(x));};
+ const w=split(low),before=LOW(hist.filter(h=>h.role==='user').pop()?.parts[0].text||''),more=/завтра|сегодня/.test(low)&&w.length<=4&&sky(before)&&simple(before);
+ if((sky(low)||more)&&simple(low)){const r=await weather(b,'',dayOf(low),Math.min(4500,talk-Date.now()));reply=r?.say||NO_DATA;src=r?'open-meteo':'none';return out();}
+ const money=heard&&/курс|доллар|евро|юан/.test(low)?await rate(low,Math.min(2000,talk-Date.now())):null;
+ if(money&&w.length<=9){reply=money.say;src=money.src;return out();}
+ // Вопрос о том, что меняется: выдача поиска собирается заранее, пока думает модель.
+ const query=whole(heard,hist),about=LOW(query),fresh=FRESH.test(about)&&!sky(about),ready=fresh?dig(query,3000).catch(()=>''):null;
+ // Чистый вопрос о свежем, текст надёжен, а поиска Google у ключа нет: сразу к найденному, без лишнего круга через модель.
+ const g=await searcher(env,talk-Date.now()).catch(()=>null);
+ if(fresh&&!g&&(w.length>=3||query!==heard)&&QUEST.test(low)&&needs(low)&&!COMMAND.test(low)){const r=await lookup(env,b,query,talk,ready);reply=r.say;src=r.src;m=r.m||'';return out();}
  const ask=facts(b)+'\nТекст распознавания: '+(some(heard)?'«'+heard+'»':'не разобран')+'.',parts=[{text:ask},...(audio?[{inline_data:{mime_type:'audio/wav',data:audio}}]:[])];
  const body={systemInstruction:{parts:[{text:SYS}]},contents:[...hist,{role:'user',parts}],generationConfig:{temperature:.2,maxOutputTokens:600}};
  let x=null;
  // С google_search формат ответа задаётся словами: responseMimeType вместе с инструментом API не принимает.
- if(g){x=await one(env,g,{...body,tools:[{google_search:{}}]},Math.min(4200,talk-Date.now()),'search:'+g).catch(()=>null);if(!x?.text)x=null;}
- const plain={...body,generationConfig:{...body.generationConfig,responseMimeType:'application/json'}};
- if(!x)x=await chain(env,await queue(env).catch(()=>[]),plain,talk-(env.AI?1500:0));
+ const plain={...body,generationConfig:{...body.generationConfig,responseMimeType:'application/json'}},last=talk-(env.AI?1500:0);
+ const usual=async()=>chain(env,await queue(env,last-Date.now()).catch(()=>[]),plain,last);
+ if(g){const s=one(env,g,{...body,tools:[{google_search:{}}]},Math.min(4500,talk-Date.now()),'search:'+g).then(r=>r.text?r:null,()=>null);
+  // Поиск молчит дольше 2,4 с: рядом стартует обычная модель, берётся первый ответ.
+  x=await within(s,2400).catch(()=>undefined);
+  if(x===undefined){const u=usual();x=await Promise.any([s,u].map(p=>p.then(r=>r||Promise.reject(0)))).catch(()=>null);}}
+ if(!x)x=await usual();
  if(!x&&env.AI){if(!some(said))said=await whisper(env,audio,Math.min(2500,talk-Date.now()));
   if(some(said))x=await llama(env,SYS,hist.map(h=>(h.role==='model'?'Той: ':'Водитель: ')+h.parts[0].text).join('\n')+'\n'+facts(b)+'\nВодитель сказал: «'+said+'».',talk-Date.now());}
  if(!x)return json({v:2,error:'brain',transcript:said,reply:'',actions:[],audio_b64:null},503);
  m=x.m;const o=pick(x.text)||{reply:'',actions:[]},list=(Array.isArray(o.actions)?o.actions:[]).slice(0,6).map(obj);
  if(some(str(o.transcript,400)))said=str(o.transcript,400);
  reply=str(o.reply,600);src=x.grounded?'google':'model';
- const wx=list.find(a=>a.name==='get_weather'),ws=list.find(a=>a.name==='web_search'),checked=list.filter(a=>a.name!=='get_weather'&&a.name!=='web_search').map(valid);
+ const full=whole(said,hist),wx=list.find(a=>a.name==='get_weather'),ws=list.find(a=>a.name==='web_search'),checked=list.filter(a=>a.name!=='get_weather'&&a.name!=='web_search').map(valid);
  acts=checked.filter(c=>c.a).map(c=>c.a).slice(0,4);
  const bad=checked.find(c=>c.err),words=LOW(said);
  if(wx){const d=['today','tomorrow','after_tomorrow'].includes(wx.day)?wx.day:dayOf(words),r=await weather(b,str(wx.city,60),d,Math.min(3500,talk-Date.now()));reply=r?.say||NO_DATA;src=r?'open-meteo':'none';}
  // Модель взялась за погоду сама, вопреки запрету: её слова не звучат. Назван другой город: подставлять местную погоду нельзя.
- else if(WEATHER.test(words)&&/сегодня|завтра|сейчас|будет|улиц|погод|прогноз|зонт/.test(words)&&!acts.length&&!x.grounded){const city=/\s[А-ЯЁ][а-яё]{2,}/.test(said.replace(/^Той[,.\s]*/i,'')),r=city?null:await weather(b,'',dayOf(words),Math.min(3500,talk-Date.now()));reply=r?.say||NO_DATA;src=r?'open-meteo':'none';}
- else if(ws||(!acts.length&&!x.grounded&&FRESH.test(words)&&needs(words))){const r=await lookup(env,b,ws?str(ws.text,200)||said:said,talk,fresh&&!ws?ready:null);reply=r.say;src=r.src;if(r.m)m=r.m;}
+ else if(sky(words)&&/сегодня|завтра|сейчас|будет|улиц|город|погод|прогноз|зонт|температур|градус/.test(words)&&!acts.length&&!x.grounded){const city=/\s[А-ЯЁ][а-яё]{2,}/.test(said.replace(/^Той[,.\s]*/i,'')),r=city?null:await weather(b,'',dayOf(words),Math.min(3500,talk-Date.now()));reply=r?.say||NO_DATA;src=r?'open-meteo':'none';}
+ else if(ws||(!acts.length&&!x.grounded&&FRESH.test(LOW(full))&&needs(words)&&!COMMAND.test(words)&&!/\?$/.test(reply))){ // встречный вопрос модели не заменяется поиском
+  const r=await lookup(env,b,ws?str(ws.text,200)||full:full,talk,fresh&&!ws?ready:null);reply=r.say;src=r.src;if(r.m)m=r.m;}
  else if(bad&&!acts.length)reply=bad.say||'Такого я не умею';
  return out();}
 // Слово «сейчас» или «сегодня» само по себе ещё не вопрос о мире: нужен вопрос и нет счёта или местного времени.
-const QUEST=/^(?:той )?(?:(?:а|ну|с|на|в|во|о|об|по|за) )?(?:кто|что|где|когда|почему|какой|какая|какое|какие|каков|сколько|чем|расскажи|скажи|подскажи|узнай|найди|новости|последние|есть ли|будет ли|правда)(?= |$)/,COMMAND=/включи|выключи|открой|закрой|сделай|поставь|позвони|поехали|громче|тише|маршрут/;
+const QUEST=/^(?:той )?(?:(?:а|и|ну|с|на|в|во|о|об|по|за) ){0,2}(?:кто|что|где|когда|почему|какой|какая|какое|какие|каким|какой|какую|каков|сколько|чем|расскажи|скажи|подскажи|узнай|найди|новости|последние|есть ли|будет ли|правда)(?= |$)/,COMMAND=/включи|выключи|открой|закрой|сделай|поставь|позвони|поехали|громче|тише|маршрут/;
 const needs=t=>!/умнож|раздел|плюс|минус|сколько будет|который час|какой (?:сегодня |сейчас )?день|какое (?:сегодня )?число|анекдот|сказк|стих/.test(t);
 
 async function probe(env){const t=async f=>{const t0=Date.now();try{return {ok:!!await f(),ms:Date.now()-t0};}catch(e){return {ok:false,ms:Date.now()-t0,err:String(e?.message||e).slice(0,80)};}};
@@ -763,7 +907,7 @@ async function probe(env){const t=async f=>{const t0=Date.now();try{return {ok:!
  const [brainOk,wx,az,gm,cf]=await Promise.all([t(()=>chain(env,q,{contents:[{role:'user',parts:[{text:'Ответь одним словом: да'}]}],generationConfig:{maxOutputTokens:20}},Date.now()+7000)),t(()=>weather({default_city:'Глазов'},'','today',5000)),t(()=>azure(env,'Готово',6000)),t(()=>gemini(env,'Готово',9000)),t(()=>llama(env,'Отвечай одним словом.','Ответь: да',7000))]);
  return {queue:q,search:await searcher(env).catch(()=>null),gemini:brainOk,weather:wx,tts_azure:az,tts_gemini:gm,workers_ai:cf};}
 const ttsHits=new Map();
-return {ACTIONS,pick,valid,voice,clock,main,
+return {
  async fetch(req,env,path,json){const a=auth(req,env),ip=req.headers.get('CF-Connecting-IP')||'?';
   if(path==='/v2/health'){if(req.method!=='GET')return json({v:2,error:'method'},405);
    const base={ok:true,v:2,key:!!env.GEMINI_KEY,toy:!!env.TOY_TOKEN,ai:!!env.AI,voice:main(env)||'none'};
@@ -776,8 +920,8 @@ return {ACTIONS,pick,valid,voice,clock,main,
   let b=null;try{b=await req.json();}catch{b=null;}
   if(!b||typeof b!=='object'||Array.isArray(b))return json({v:2,error:'bad-json'},400);
   if(path==='/v2/tts'){const text=clean(str(b.text,400));if(!text)return json({v:2,error:'text'},400);
-   const s=await speak(env,text,7500,true);if(!s)return json({v:2,error:'tts'},503);
-   return new Response(s.bytes||unb64(s.b64),{headers:{'Content-Type':s.type==='audio/mpeg'?'audio/mpeg':'audio/wav','X-Toy-Voice':s.voice,'Cache-Control':'no-store'}});}
+   const s=await speak(env,text,TOTAL,true);if(!s)return spent(env)?json({v:2,error:'tts-quota'},429):json({v:2,error:'tts'},503);
+   return new Response(s.bytes||unb64(s.b64),{headers:{'Content-Type':s.type==='audio/mpeg'?'audio/mpeg':'audio/wav','X-Toy-Voice':s.voice,'X-Toy-Keep':s.voice===main(env)?'1':'0','Cache-Control':'no-store'}});}
   try{return await turn(b,env,json);}catch(e){return json({v:2,error:'internal',detail:String(e?.message||e).slice(0,120),reply:'',actions:[],audio_b64:null},500);}}};
 })();
 

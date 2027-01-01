@@ -1,6 +1,7 @@
 // Тесты /v2 без сети: Google, Azure, Open-Meteo, ЦБ и поиск отвечают заготовками.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 
 const TOKEN='test-token-0123456789abcdef',ENV={GEMINI_API_KEY:'k',TOY_TOKEN:TOKEN};
 const NO='Точных актуальных данных сейчас не нашёл';
@@ -10,11 +11,13 @@ const WAVB='UklGR'+'A'.repeat(9000),MP3=new Uint8Array(900).fill(1);MP3[0]=255;M
 const meteo={current:{temperature_2m:-5.2,weather_code:73,wind_speed_10m:3.1},daily:{weather_code:[73,0,61],temperature_2m_max:[-3,1,2],temperature_2m_min:[-9,-4,-1],precipitation_probability_max:[70,5,80],wind_speed_10m_max:[4,2,5]}};
 function net(o={}){const calls=[];
  globalThis.fetch=async(input,init={})=>{const u=String(input),body=typeof init.body==='string'&&init.body[0]==='{'?JSON.parse(init.body):init.body;calls.push({u,body,h:init.headers});
+  assert.ok(init.signal instanceof AbortSignal,'запрос без предела времени: '+u);
   if(u.includes('/v1beta/models?'))return Response.json({models:(o.models||['gemini-3.5-flash-lite','gemini-3.8-flash']).map(m=>({name:'models/'+m,supportedGenerationMethods:['generateContent']}))});
+  if(u.includes(':generateContent')&&body.generationConfig?.responseModalities)return o.old?Response.json(o.old):new Response('{}',{status:404});
   if(u.includes(':generateContent')){const m=u.split('/models/')[1].split(':')[0],r=o.gen?o.gen(m,body):{text:'{"reply":"Да","actions":[]}'};
    if(r.status)return Response.json({error:{}},{status:r.status});
    return Response.json({candidates:[{content:{parts:[{text:r.text}]},groundingMetadata:r.grounded?{groundingChunks:[{}]}:undefined}]});}
-  if(u.includes('/v1beta/interactions'))return o.gtts?Response.json(o.gtts):new Response('{}',{status:429});
+  if(u.includes('/v1beta/interactions'))return o.gtts?Response.json(o.gtts):new Response('{}',{status:o.gttsStatus||429});
   if(u.includes('tts.speech.microsoft.com'))return o.azure?new Response(o.azure):new Response('',{status:401});
   if(u.includes('geocoding-api'))return Response.json(o.geo||{results:[{latitude:55.75,longitude:37.62,name:'Москва'}]});
   if(u.includes('api.open-meteo.com'))return o.meteo===null?new Response('',{status:500}):Response.json(o.meteo||meteo);
@@ -22,6 +25,8 @@ function net(o={}){const calls=[];
   if(u.includes('wikipedia.org'))return Response.json({});
   if(u.includes('bing.com/search'))return new Response(o.bw||'');
   if(u.includes('bing.com/news'))return new Response(o.bn||'');
+  if(u.includes('lite.duckduckgo'))return new Response(o.dl||'');
+  if(u.includes('site.example'))return new Response(o.page||'');
   return new Response('',{status:404});};
  return calls;}
 const rss=(...t)=>'<rss>'+t.map(x=>'<item><title>'+x+'</title><link>https://site.example/'+encodeURIComponent(x)+'</link><description>'+x+'</description><pubDate>Fri, 01 Jan 2027 10:00:00 GMT</pubDate></item>').join('')+'</rss>';
@@ -119,9 +124,10 @@ test('речь: Azure с ключом, иначе Gemini, иначе null без
 test('/v2/tts: звук, имя голоса, экранирование, отказ',async()=>{const A={...ENV,AZURE_SPEECH_KEY:'a',AZURE_SPEECH_REGION:'northeurope',TTS_VOICE:"x' onload='"};
  const calls=net({azure:MP3}),w=await load(),r=await w.fetch(req('/v2/tts',{text:'Окна <закрыты> & "всё"'}),A);
  assert.equal(r.headers.get('Content-Type'),'audio/mpeg');assert.equal(r.headers.get('X-Toy-Voice'),'azure/ru-RU-DmitryNeural','чужое имя голоса не принимается');assert.equal((await r.arrayBuffer()).byteLength,900);
- assert.ok(calls[0].body.includes('Окна &lt;закрыты&gt; &amp; &quot;всё&quot;'));
+ assert.ok(calls[0].body.includes('Окна &lt;закрыты&gt; и всё'));
  assert.equal((await w.fetch(req('/v2/tts',{text:'  '}),A)).status,400);
- net();assert.equal((await (await load()).fetch(req('/v2/tts',{text:'Готово'}),ENV)).status,503);});
+ net({gttsStatus:500});assert.equal((await (await load()).fetch(req('/v2/tts',{text:'Готово'}),ENV)).status,503,'сбой на секунды');
+ net();assert.equal((await (await load()).fetch(req('/v2/tts',{text:'Готово'}),ENV)).status,429,'норма кончилась: приложение прекратит фоновую загрузку');});
 
 test('в подсказку попадают время водителя и показания, пустые названы пустыми',async()=>{let b=null;
  await say('расскажи про жирафа',{gen:(m,x)=>{b=b||x;return {text:'{"reply":"Да","actions":[]}'};}},{history:[{role:'model',text:'старое'},{role:'user',text:'привет'},{role:'model',text:'Привет'}]});
@@ -129,8 +135,75 @@ test('в подсказку попадают время водителя и по
  assert.deepEqual(b.contents.map(c=>c.role),['user','model','user'],'история начинается с водителя');
  assert.ok(b.systemInstruction.parts[0].text.includes('climate_temp')&&b.systemInstruction.parts[0].text.includes('запрещено выдумывать'));});
 
-test('зависшая сеть: ответ приходит раньше, чем сдаётся приложение (8 с)',async()=>{net();const w=await load();
- const hang=globalThis.fetch;globalThis.fetch=(u,i={})=>String(u).includes('/v1beta/models?')?hang(u,i):new Promise((_,no)=>i.signal?.addEventListener('abort',()=>no(new Error('abort'))));
- // Таймеры AbortSignal.timeout в Node не держат процесс: без этого он выходит раньше ответа.
- const hold=setInterval(()=>{},500),t0=Date.now(),r=await w.fetch(req('/v2/turn',{...base,local_transcript:'кто выиграл вчера матч Зенит Спартак',tts:true}),ENV);clearInterval(hold);
- assert.ok(Date.now()-t0<7900,'заняло '+(Date.now()-t0));const b=await r.json();assert.equal(r.status,503);assert.equal(b.error,'brain');assert.equal(b.reply,'');});
+test('заголовок WAV байт в байт; нечётный хвост и чужая частота',async()=>{
+ const gt=(n,mime)=>({steps:[{type:'model_output',content:[{type:'audio',mime_type:mime,data:Buffer.alloc(n,7).toString('base64')}]}]});
+ const get=async(n,mime)=>{net({gtts:gt(n,mime)});const r=await (await load()).fetch(req('/v2/tts',{text:'Готово'}),ENV);assert.equal(r.status,200);assert.equal(r.headers.get('Content-Type'),'audio/wav');assert.equal(r.headers.get('X-Toy-Keep'),'1');return Buffer.from(await r.arrayBuffer());};
+ const w=await get(9600,'audio/L16;codec=pcm;rate=24000'),head=Buffer.alloc(44);
+ head.write('RIFF',0);head.writeUInt32LE(36+9600,4);head.write('WAVE',8);head.write('fmt ',12);head.writeUInt32LE(16,16);head.writeUInt16LE(1,20);head.writeUInt16LE(1,22);head.writeUInt32LE(24000,24);
+ head.writeUInt32LE(48000,28);head.writeUInt16LE(2,32);head.writeUInt16LE(16,34);head.write('data',36);head.writeUInt32LE(9600,40);
+ assert.deepEqual(w.subarray(0,44),head);assert.equal(w.length,9644);assert.ok(w.subarray(44).every(x=>x===7));
+ const odd=await get(9601,'audio/L16;rate=24000');assert.equal(odd.length,9644);assert.equal(odd.readUInt32LE(40),9600,'обрывок отсчёта отрезан');
+ const bad=await get(9600,'audio/L16;rate=7');assert.equal(bad.readUInt32LE(24),24000);
+ const none=await get(9600,'');assert.equal(none.readUInt32LE(28),48000);});
+
+test('Gemini TTS: маршрут interactions отказал по форме, работает generateContent',async()=>{
+ const old={candidates:[{content:{parts:[{inlineData:{mimeType:'audio/L16;codec=pcm;rate=24000',data:Buffer.alloc(4800).toString('base64')}}]}}]};
+ const calls=net({gttsStatus:404,old}),r=await (await load()).fetch(req('/v2/tts',{text:'Сейчас -7°'}),ENV);
+ assert.equal(r.status,200);assert.equal((await r.arrayBuffer()).byteLength,4844);
+ assert.equal(calls.at(-1).body.contents[0].parts[0].text,'Сейчас минус семь градусов');});
+
+test('голос получает числа словами, экран цифрами',async()=>{const A={...ENV,AZURE_SPEECH_KEY:'a',AZURE_SPEECH_REGION:'northeurope'};
+ const a=await say('какая погода',{azure:MP3},{tts:true},A),sent=a.calls.find(x=>x.u.includes('tts.speech')).body;
+ assert.match(a.b.reply,/^Сейчас минус 5 градусов/);assert.match(sent,/Сейчас минус пять градусов, снег, ветер три метра в секунду/);assert.doesNotMatch(sent.replace(/<[^>]+>/g,''),/\d/);});
+
+// Тот же файл проверяет TtsNormalizerTest.kt: голос облака и офлайн-голос говорят одинаково.
+test('нормализатор речи: общие образцы с приложением',()=>{
+ const src=readFileSync(new URL('../index.js',import.meta.url),'utf8').replace(/\r\n/g,'\n'),from=src.indexOf('const spoken='),to=src.indexOf('\n})();',from);
+ const spoken=new Function(src.slice(from,to+6)+'return spoken;')();let n=0;
+ for(const line of readFileSync(new URL('tts_cases.tsv',import.meta.url),'utf8').split(/\r?\n/)){if(!line.includes('\t')||line.startsWith('# '))continue;
+  const [raw,want]=line.split('\t').map(x=>x.replace(/\\n/g,'\n'));assert.equal(spoken(raw),want,raw);assert.equal(spoken(want),want,'повторная обработка: '+want);n++;}
+ assert.ok(n>50,'образцов '+n);
+ for(const bad of ['',null,undefined,'***','😀','https://a.ru'])assert.equal(spoken(bad),'');});
+
+test('погода на улице: не климат и не модель',async()=>{
+ for(const q of ['какая температура на улице','сколько градусов в городе','будет ли дождь завтра','сколько градусов на улице сейчас','какая погода завтра','какая максимальная температура завтра']){
+  const a=await say(q);assert.equal(a.b.src,'open-meteo',q);assert.deepEqual(a.b.actions,[],q);assert.equal(asked(a.calls).length,0,q);}
+ const c=await say('какая температура в салоне',{gen:()=>({text:'{"reply":"В салоне нет данных","actions":[]}'})});assert.equal(c.b.src,'model');});
+
+test('короткая память: «а завтра?» и «а с каким счётом?»',async()=>{
+ const h=(u,m)=>({history:[{role:'user',text:u},{role:'model',text:m}]});
+ const a=await say('а завтра',{},h('Какая сегодня погода?','Сейчас минус 5 градусов, снег'));assert.match(a.b.reply,/^Завтра /);assert.equal(asked(a.calls).length,0);
+ // В прошлом вопросе был город: его достаёт модель, местная погода не подставляется.
+ let seen=null;const m=await say('а завтра',{gen:(x,b)=>{seen=b;return {text:'{"reply":"","actions":[{"name":"get_weather","city":"Москва","day":"tomorrow"}]}'};}},h('Какая погода в Москве?','Москва: сейчас 2 градуса'));
+ assert.equal(m.b.reply.startsWith('Москва: завтра'),true,m.b.reply);assert.deepEqual(seen.contents.map(c=>c.role),['user','model','user']);assert.match(seen.contents[0].parts[0].text,/Москве/);
+ const bw=rss('Матч Зенит Спартак закончился со счётом 2:1');
+ const s=await say('а с каким счётом',{bw,gen:()=>({text:'Зенит выиграл 2:1'})},h('Кто выиграл вчерашний матч Зенит Спартак?','Выиграл Зенит'));
+ assert.equal(s.b.reply,'Зенит выиграл 2:1');assert.match(decodeURIComponent(s.calls.find(x=>x.u.includes('bing.com/search')).u),/Зенит Спартак, а с каким счётом/);
+ const alone=await say('а завтра',{gen:()=>({text:'{"reply":"Что именно завтра?","actions":[]}'})});assert.equal(alone.b.reply,'Что именно завтра?');});
+
+test('поиск: проверка на робота и пустая выдача не становятся фактами',async()=>{
+ const bw=rss('Матч Зенит Спартак сыгран'),q='кто выиграл матч Зенит Спартак';let text='';
+ const gen=(m,b)=>{text=b.contents[0].parts[0].text;return {text:'Выиграл Зенит'};};
+ await say(q,{bw,gen,page:'<body><h1>Подтвердите, что вы не робот</h1>'+'капча '.repeat(80)+'</body>'});assert.ok(text.includes('Матч Зенит Спартак сыгран'));assert.ok(!/капча/.test(text));
+ await say(q,{bw,gen,page:'<body>'+'Зенит победил Спартак два один. '.repeat(20)+'</body>'});assert.ok(text.includes('загружена сейчас'));
+ const none=await say(q,{bw:'<html>captcha</html>',dl:'<html><div class="anomaly-modal">Unfortunately, bots use DuckDuckGo too</div></html>',gen});assert.equal(none.b.reply,NO);assert.equal(none.b.src,'none');});
+
+const hangs=(pass=()=>false)=>{net();const real=globalThis.fetch;globalThis.fetch=(u,i={})=>{assert.ok(i.signal,'нет предела: '+u);return pass(String(u))?real(u,i):new Promise((_,no)=>i.signal.addEventListener('abort',()=>no(new Error('abort'))));};};
+// Таймеры AbortSignal.timeout в Node не держат процесс: без setInterval он выходит раньше ответа.
+const timed=async(path,body,env)=>{const w=await load(),hold=setInterval(()=>{},250),t0=Date.now();try{const r=await w.fetch(req(path,body),env);return {r,ms:Date.now()-t0};}finally{clearInterval(hold);}};
+
+test('зависшая сеть: ответ приходит раньше, чем сдаётся приложение (8 с)',async()=>{hangs();
+ const q={...base,local_transcript:'кто выиграл вчера матч Зенит Спартак',tts:true},a=await timed('/v2/turn',q,ENV);
+ assert.ok(a.ms<7300,'заняло '+a.ms);const b=await a.r.json();assert.ok(b.reply===''?a.r.status===503:b.reply===NO,JSON.stringify(b));
+ const stuck={run:()=>new Promise(()=>{})};
+ const c=await timed('/v2/turn',{...q,local_transcript:'расскажи про жирафа',budget_ms:3000},{...ENV,AI:stuck});assert.ok(c.ms<3300,'заняло '+c.ms);assert.equal(c.r.status,503);});
+
+test('поиск Google завис: отвечает обычная модель',async()=>{
+ net({models:['gemini-2.5-flash-lite','gemini-2.5-flash']});const real=globalThis.fetch;
+ globalThis.fetch=(u,i)=>String(i?.body||'').includes('google_search')?new Promise((_,no)=>i.signal.addEventListener('abort',()=>no(new Error('abort')))):real(u,i);
+ const a=await timed('/v2/turn',{...base,local_transcript:'расскажи про жирафа'},ENV);assert.equal((await a.r.json()).reply,'Да');assert.ok(a.ms<3500,'заняло '+a.ms);});
+
+test('речь не выходит за общий срок: Azure завис, ответ без звука приходит вовремя',async()=>{
+ hangs(u=>!/tts\.speech|interactions/.test(u));
+ const a=await timed('/v2/turn',{...base,local_transcript:'какая погода',tts:true,budget_ms:3000},{...ENV,AZURE_SPEECH_KEY:'a',AZURE_SPEECH_REGION:'northeurope'}),b=await a.r.json();
+ assert.ok(a.ms<3300,'заняло '+a.ms);assert.match(b.reply,/^Сейчас/);assert.equal(b.audio_b64,null);});

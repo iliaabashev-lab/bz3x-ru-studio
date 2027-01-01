@@ -121,6 +121,8 @@ object Aidl {
         const val DESCRIPTOR = "com.syncore.space.caradapter.chassiscontrol.IChassisControlAdapterService"
         const val SUB = "chassis_control_adapter"
         val getInstrumentCarSpeed = Rpc(DESCRIPTOR, 215, false, "getInstrumentCarSpeed")
+        val getCarSpeedVd = Rpc(DESCRIPTOR, 146, false, "getCarSpeedVd")
+        val getCarGearMode = Rpc(DESCRIPTOR, 36, false, "getCarGearMode")
         val getTirePressure = Rpc(DESCRIPTOR, 90, false, "getTirePressure")
         val setDriveModeCurrent = Rpc(DESCRIPTOR, 17, false, "setDriveModeCurrent")
         val getDriveModeCurrent = Rpc(DESCRIPTOR, 18, false, "getDriveModeCurrent")
@@ -278,6 +280,21 @@ object Aidl {
         const val ON = 1
         const val STANDBY = 2
         const val FAILURE = 3
+    }
+
+    /** com.syncore.space.caradapter.constant.GearMode, по номеру */
+    object Gear {
+        const val OFF = 0
+        const val D = 1
+        const val P = 2
+        const val R = 3
+        const val N = 4
+    }
+
+    /** com.syncore.space.caradapter.constant.ValidStatus, по номеру */
+    object SpeedValid {
+        const val NOT_VALID = 0
+        const val VALID = 1
     }
 
     /** com.syncore.space.caradapter.constant.common.ButtonState, по номеру */

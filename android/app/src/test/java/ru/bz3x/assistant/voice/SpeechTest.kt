@@ -48,14 +48,14 @@ class SpeechTest {
         assertEquals("яркость 70 процентов", RuText.norm("яркость 70%"))
         assertEquals("громкость 100", RuText.norm("громкость сто"))
         assertEquals("1 градус 3 градуса 15 градусов", listOf(1, 3, 15).joinToString(" ") { RuText.deg(it) })
-        assertEquals("2 и 4", RuText.tenth(2.4))
+        assertEquals("2,4", RuText.tenth(2.4))
         assertEquals("22", RuText.tenth(22.0))
     }
 
     @Test fun textForVoice() {
-        assertEquals("Завтра минус 5 градусов, ветер 3 метра в секунду", RuText.forSpeech("Завтра -5°C, ветер 3 м/с"))
-        assertEquals("Заряд 51 процент", RuText.forSpeech("**Заряд** 51%"))
-        assertEquals("Курс 92,5 рубля", RuText.forSpeech("Курс 92,5 ₽ https://cbr.ru"))
+        assertEquals("Завтра минус пять градусов, ветер три метра в секунду", RuText.forSpeech("Завтра -5°C, ветер 3 м/с"))
+        assertEquals("Заряд пятьдесят один процент", RuText.forSpeech("**Заряд** 51%"))
+        assertEquals("Курс девяносто два с половиной рубля", RuText.forSpeech("Курс 92,5 ₽ https://cbr.ru"))
         assertEquals(listOf("Курс 92.5 рубля.", "Вчера был 91."), RuText.sentences("Курс 92.5 рубля. Вчера был 91."))
     }
 

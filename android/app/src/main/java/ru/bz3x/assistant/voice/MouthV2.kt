@@ -1,6 +1,7 @@
 package ru.bz3x.assistant.voice
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import com.k2fsa.sherpa.onnx.OfflineTts
@@ -21,22 +22,26 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Голос. Порядок в режиме auto: запись из кэша, затем офлайн-голос, а запись фразы докачивается на потом.
+ * Голос. Порядок в режиме auto: запись из кэша, затем офлайн-голос, а запись частой фразы докачивается на потом.
  * cloud: кэш, сеть, офлайн. local: только офлайн. Ошибка звука не роняет службу, зависший звук обрывает сторож.
  */
 class MouthV2(private val ctx: Context, private val cloud: CloudClient) : MouthPort {
     val cache = TtsCache(File(ctx.filesDir, "tts_cache"))
+    private val budget = TtsBudget(PER_DAY, { Prefs.ttsBudget }, { Prefs.ttsBudget = it })
     private val maker = Executors.newSingleThreadExecutor { Thread(it, "toy-tts") }
     private val fetch = Executors.newSingleThreadScheduledExecutor { Thread(it, "toy-warm").apply { priority = Thread.MIN_PRIORITY } }
     private val warming = AtomicBoolean()
     @Volatile private var warmWait = WARM_RETRY_S
     private val turn = AtomicInteger()
     private var engine: OfflineTts? = null
+    /** Сколько раз фраза звучала без записи. Скачивается только то, что повторяется. */
+    private val heard = object : LinkedHashMap<String, Int>(64, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Int>) = size > 200
+    }
 
     @Volatile var localReady = false
         private set
-    /** Чем прозвучала последняя фраза: cache, cloud, local, none. */
-    @Volatile var last = "none"
+    @Volatile override var last = "none"
         private set
 
     fun load() {
@@ -99,7 +104,7 @@ class MouthV2(private val ctx: Context, private val cloud: CloudClient) : MouthP
             when (mode) {
                 "local" -> local(clean, active) || recorded(clean, active)
                 "cloud" -> given(clean, speech, active) || recorded(clean, active) || network(clean, active) || local(clean, active)
-                else -> given(clean, speech, active) || recorded(clean, active) || local(clean, active) || network(clean, active)
+                else -> given(clean, speech, active) || recorded(clean, active) || local(clean, active).also { if (it) later(text, clean) } || network(clean, active)
             }
         } catch (e: RuntimeException) {
             Diag.err("голос", "${e.javaClass.simpleName} ${e.message}")
@@ -112,10 +117,18 @@ class MouthV2(private val ctx: Context, private val cloud: CloudClient) : MouthP
         return ok
     }
 
+    /** Речь из облака: WAV играется прямо из памяти, MP3 из файла. */
     private fun given(text: String, speech: Speech?, active: () -> Boolean): Boolean {
         if (speech == null) return false
-        val f = cache.put(text, speech) ?: temp(speech.bytes) ?: return false
-        return play(f, active).also { if (it) last = "cloud" }
+        if (!TtsCache.isSound(speech.bytes)) {
+            Diag.err("голос", "облако прислало не звук")
+            return false
+        }
+        val wav = Wav.decode(speech.bytes)
+        val file = cache.put(text, speech)
+        val ok = if (wav != null) PcmPlayer.play(wav.pcm, wav.rate, Prefs.speed, active) else (file ?: temp(speech.bytes))?.let { play(it, active) } ?: false
+        if (ok) last = "cloud"
+        return ok
     }
 
     private fun recorded(text: String, active: () -> Boolean): Boolean {
@@ -123,62 +136,82 @@ class MouthV2(private val ctx: Context, private val cloud: CloudClient) : MouthP
         return play(f, active).also { if (it) last = "cache" }
     }
 
-    private fun network(text: String, active: () -> Boolean): Boolean = given(text, cloud.tts(text), active)
+    private fun network(text: String, active: () -> Boolean): Boolean = given(text, cloud.tts(text).speech, active)
 
     /** Запись не для хранения или диск её не принял: играем из временного файла. */
-    private fun temp(sound: ByteArray): File? {
-        if (!TtsCache.isSound(sound)) {
-            Diag.err("голос", "облако прислало не звук")
-            return null
-        }
-        return try { File(ctx.cacheDir, "say.snd").apply { writeBytes(sound) } } catch (_: IOException) { null }
-    }
+    private fun temp(sound: ByteArray): File? = try { File(ctx.cacheDir, "say.snd").apply { writeBytes(sound) } } catch (_: IOException) { null }
 
     // ---------- запись ----------
 
     private fun play(f: File, active: () -> Boolean): Boolean {
+        val wav = try { f.inputStream().use { i -> val head = ByteArray(12); if (i.read(head) == 12 && Wav.isWav(head)) Wav.decode(f.readBytes()) else null } } catch (_: IOException) { null }
+        if (wav != null) return PcmPlayer.play(wav.pcm, wav.rate, Prefs.speed, active)
         for (a in listOf(AudioFocusController.SPEECH, AudioFocusController.MEDIA)) {
             if (!active()) return true
-            val done = CountDownLatch(1)
-            val failed = AtomicBoolean()
-            val mp = MediaPlayer()
-            try {
-                mp.setAudioAttributes(a)
-                mp.setOnCompletionListener { done.countDown() }
-                mp.setOnErrorListener { _, what, extra ->
-                    Diag.err("голос", "запись: $what $extra")
-                    failed.set(true)
-                    done.countDown()
-                    true
-                }
-                mp.setDataSource(f.absolutePath)
-                mp.prepare()
-                val speed = Prefs.speed
-                if (speed != 1f) try { mp.playbackParams = PlaybackParams().setSpeed(speed) } catch (_: RuntimeException) {}
-                mp.start()
-                val length = mp.duration.takeIf { it > 0 }?.let { (it / speed).toLong() } ?: WATCHDOG_MAX_MS
-                val until = System.nanoTime() + minOf(length + WATCHDOG_MS, WATCHDOG_MAX_MS) * 1_000_000
-                while (active() && !done.await(30, TimeUnit.MILLISECONDS)) {
-                    if (System.nanoTime() > until) {
-                        Diag.err("голос", "запись зависла, остановлена сторожем")
-                        break
-                    }
-                }
-                if (!failed.get()) return true
-            } catch (e: IOException) {
-                Diag.err("голос", "запись не открылась: ${e.message}")
-                f.delete() // повреждённая запись скачается заново
-                return false
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                return true
-            } catch (e: RuntimeException) {
-                Diag.err("голос", "MediaPlayer: ${e.javaClass.simpleName}")
-            } finally {
-                try { mp.release() } catch (_: RuntimeException) {}
+            when (media(f, a, active)) {
+                true -> return true
+                false -> {}
+                null -> break
             }
         }
+        f.delete() // запись не играется: она скачается заново, а фразу скажет другой голос
         return false
+    }
+
+    /** true: прозвучало; false: не вышло с этим видом звука; null: файл повреждён или проигрыватель завис. */
+    private fun media(f: File, attrs: AudioAttributes, active: () -> Boolean): Boolean? {
+        val ready = CountDownLatch(1)
+        val done = CountDownLatch(1)
+        val failed = AtomicBoolean()
+        val mp = MediaPlayer()
+        /** Ждёт событие проигрывателя. false: время вышло. */
+        fun wait(l: CountDownLatch, ms: Long): Boolean {
+            val until = System.nanoTime() + ms * 1_000_000
+            while (active() && !l.await(20, TimeUnit.MILLISECONDS)) if (System.nanoTime() > until) return false
+            return true
+        }
+        try {
+            mp.setAudioAttributes(attrs)
+            mp.setOnPreparedListener { ready.countDown() }
+            mp.setOnCompletionListener { done.countDown() }
+            mp.setOnErrorListener { _, what, extra ->
+                Diag.err("голос", "запись: $what $extra")
+                failed.set(true)
+                ready.countDown()
+                done.countDown()
+                true
+            }
+            mp.setDataSource(f.absolutePath)
+            mp.prepareAsync()
+            if (!wait(ready, PREPARE_MS)) {
+                Diag.err("голос", "запись не подготовилась за $PREPARE_MS мс")
+                return null
+            }
+            if (!active()) return true
+            if (failed.get()) return false
+            val speed = Prefs.speed
+            if (speed != 1f) try { mp.playbackParams = PlaybackParams().setSpeed(speed) } catch (_: RuntimeException) {}
+            mp.start()
+            val length = mp.duration.takeIf { it > 0 }?.let { (it / speed).toLong() } ?: WATCHDOG_MAX_MS
+            if (!wait(done, minOf(length + WATCHDOG_MS, WATCHDOG_MAX_MS))) {
+                Diag.err("голос", "запись зависла, остановлена сторожем")
+                // Почти всё прозвучало: повторять фразу другим голосом незачем.
+                return if (mp.currentPosition > length / 2) true else null
+            }
+            if (!active()) { mp.setVolume(0f, 0f); Thread.sleep(PcmPlayer.HUSH_MS) }
+            return !failed.get()
+        } catch (e: IOException) {
+            Diag.err("голос", "запись не открылась: ${e.message}")
+            return null
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return true
+        } catch (e: RuntimeException) {
+            Diag.err("голос", "MediaPlayer: ${e.javaClass.simpleName}")
+            return false
+        } finally {
+            try { mp.release() } catch (_: RuntimeException) {}
+        }
     }
 
     // ---------- офлайн-голос ----------
@@ -194,11 +227,10 @@ class MouthV2(private val ctx: Context, private val cloud: CloudClient) : MouthP
                 val cur = next?.get(SYNTH_S, TimeUnit.SECONDS) ?: return heard
                 next = if (i + 1 < parts.size) make(parts[i + 1]) else null
                 if (!active()) return true
-                if (!PcmPlayer.play(cur.first, cur.second, active)) return heard
+                if (!PcmPlayer.play(cur.first, cur.second, 1f, active)) return heard
                 heard = true
                 last = "local"
             }
-            if (Prefs.ttsMode != "local") later(text)
             return true
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -225,47 +257,63 @@ class MouthV2(private val ctx: Context, private val cloud: CloudClient) : MouthP
 
     // ---------- запас записей ----------
 
-    /** Короткая фраза без чисел повторится: её запись скачивается на будущее. */
-    private fun later(text: String) {
-        if (text.length > 90 || text.any { it.isDigit() } || cache.has(text)) return
-        background(0) { cloud.tts(text)?.let { cache.put(text, it) } }
+    /** Короткая фраза без чисел прозвучала второй раз: её запись скачивается на будущее. */
+    private fun later(raw: String, text: String) {
+        if (text.length > 60 || raw.any { it.isDigit() } || cache.has(text)) return
+        val times = synchronized(heard) { ((heard[text] ?: 0) + 1).also { heard[text] = it } }
+        if (times >= 2) background(LATER_S) { fetchOne(text) }
     }
 
-    /** Скачать постоянные ответы. Нет связи или кончилась бесплатная норма голоса:
-     *  попытка повторится через 5 минут, дальше вдвое реже, но не реже раза в час. */
+    /** true: запись есть. Отказ по норме или ключу останавливает весь фон. */
+    private fun fetchOne(text: String): Boolean {
+        if (cache.has(text)) return true
+        if (budget.left() <= 0) return false
+        budget.spend()
+        val r = cloud.tts(text)
+        if (r.code in STOP_CODES) {
+            budget.rest()
+            Journal.w("mouth", "облако отказало в голосе (код ${r.code}): фоновая загрузка отложена")
+        }
+        return r.speech != null && cache.put(text, r.speech) != null
+    }
+
+    /** Скачать частые ответы. Готовые записи не скачиваются повторно. */
     override fun warm() = warm(0)
 
     private fun warm(delayS: Long) {
         if (Prefs.ttsMode == "local" || !warming.compareAndSet(false, true)) return
-        background(delayS) {
-            var left = 0
-            try {
-                for (p in Phrases.WARM) {
-                    if (cache.has(p)) continue
-                    val s = cloud.tts(p)
-                    if (s == null || cache.put(p, s) == null) { left++; break }
-                    warmWait = WARM_RETRY_S
-                    Thread.sleep(WARM_STEP_MS) // облако принимает не больше 60 запросов в минуту
-                }
-            } finally {
-                warming.set(false)
-            }
-            Journal.w("mouth", "записей голоса: ${cache.count()}")
-            if (left > 0) {
-                val wait = warmWait
-                warmWait = minOf(wait * 2, WARM_RETRY_MAX_S)
-                warm(wait)
-            }
-        }
+        step(delayS)
     }
 
-    private fun background(delayS: Long, f: () -> Unit) {
-        try {
-            fetch.schedule({
-                try { f() } catch (_: InterruptedException) {} catch (t: Throwable) { Diag.err("голос", "прогрев: ${t.javaClass.simpleName}") }
-            }, delayS, TimeUnit.SECONDS)
-        } catch (_: RejectedExecutionException) {
+    /** По одной записи за раз с паузой: бесплатный голос принимает считаные запросы в минуту. */
+    private fun step(delayS: Long) {
+        val queued = background(delayS) {
+            val next = Phrases.WARM.firstOrNull { !cache.has(RuText.forSpeech(it)) }
+            when {
+                next == null || Prefs.ttsMode == "local" || budget.left() <= 0 -> {
+                    warming.set(false)
+                    Journal.w("mouth", "записей голоса: ${cache.count()}")
+                }
+                cloud.busy || !cloud.online() -> step(WARM_STEP_S) // живой разговор важнее
+                fetchOne(RuText.forSpeech(next)) -> { warmWait = WARM_RETRY_S; step(WARM_STEP_S) }
+                budget.left() <= 0 -> warming.set(false)
+                else -> {
+                    val wait = warmWait
+                    warmWait = minOf(wait * 2, WARM_RETRY_MAX_S)
+                    step(wait)
+                }
+            }
         }
+        if (!queued) warming.set(false)
+    }
+
+    private fun background(delayS: Long, f: () -> Unit): Boolean = try {
+        fetch.schedule({
+            try { f() } catch (_: InterruptedException) {} catch (t: Throwable) { warming.set(false); Diag.err("голос", "прогрев: ${t.javaClass.simpleName}") }
+        }, delayS, TimeUnit.SECONDS)
+        true
+    } catch (_: RejectedExecutionException) {
+        false
     }
 
     fun close() {
@@ -283,6 +331,11 @@ class MouthV2(private val ctx: Context, private val cloud: CloudClient) : MouthP
         const val WARM_FIRST_S = 20L
         const val WARM_RETRY_S = 300L
         const val WARM_RETRY_MAX_S = 3_600L
-        const val WARM_STEP_MS = 1_300L
+        const val WARM_STEP_S = 25L
+        const val LATER_S = 5L
+        const val PREPARE_MS = 2_500L
+        /** Фоновых запросов голоса в сутки. */
+        const val PER_DAY = 15
+        val STOP_CODES = setOf(401, 403, 429)
     }
 }

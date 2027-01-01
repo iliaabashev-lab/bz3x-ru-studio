@@ -11,11 +11,23 @@ class AudioFocusController(ctx: Context) : FocusPort {
     private val am = ctx.getSystemService(AudioManager::class.java)
     private val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(SPEECH)
-        .setOnAudioFocusChangeListener { }
+        .setOnAudioFocusChangeListener(::changed)
         .build()
     private var held = false
+    @Volatile private var loss: () -> Unit = {}
 
-    override fun inCall() = am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION
+    /** Звонок идёт или уже звенит: кнопка на руле нужна телефону. */
+    override fun inCall() = am.mode.let { it == AudioManager.MODE_IN_CALL || it == AudioManager.MODE_IN_COMMUNICATION || it == AudioManager.MODE_RINGTONE }
+
+    override fun onLoss(f: () -> Unit) { loss = f }
+
+    private fun changed(change: Int) {
+        if (change != AudioManager.AUDIOFOCUS_LOSS && change != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) return
+        // Насовсем: система уже убрала наш запрос, отпускать нечего.
+        if (change == AudioManager.AUDIOFOCUS_LOSS) synchronized(this) { held = false }
+        Journal.w("focus", "звук отобран: $change")
+        loss()
+    }
 
     /** false: идёт звонок. Отказ системы вне звонка Тоя не останавливает: он ответит поверх музыки. */
     @Synchronized

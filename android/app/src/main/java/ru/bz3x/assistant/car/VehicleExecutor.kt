@@ -5,9 +5,13 @@ import android.media.AudioManager
 import ru.bz3x.assistant.Journal
 import ru.bz3x.assistant.voice.CarPort
 import ru.bz3x.assistant.voice.RuText
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Единственное место, где Той управляет машиной. Сюда приходят действия и офлайн-роутера, и облака.
@@ -18,7 +22,10 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
     /** [call] заполнен, когда нужно подтверждение звонка. */
     class Result(val say: String, val ok: Boolean = true, val call: AppActions.Contact? = null)
 
-    class Telemetry(val speed: Int?, val rangeKm: Int?, val soc: Int?, val outside: Float?, val climateSet: Float?)
+    /** [speed] уже проверена SpeedGate; [gear]: P, R, N, D или пусто; [speedValid]: сервис подтвердил скорость приборки. */
+    class Telemetry(
+        val speed: Int?, val rangeKm: Int?, val soc: Int?, val outside: Float?, val climateSet: Float?, val gear: String = "", val speedValid: Boolean? = null,
+    )
 
     val adapter = CarAdapterClient(ctx)
     val power = CarPowerClient(ctx)
@@ -27,17 +34,18 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
     private val androidCar = AndroidCar(ctx)
     private val apps = AppActions(ctx)
     private val audio = ctx.getSystemService(AudioManager::class.java)
-    private val worker = Executors.newSingleThreadExecutor { Thread(it, "toy-car") }
+    @Volatile private var worker = hands()
     private val shade = Executors.newSingleThreadExecutor { Thread(it, "toy-shade") }
     @Volatile private var shadeRun = 0
+
+    private fun hands(): ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "toy-car") }
 
     fun start() = listOf(adapter, power, media).forEach { it.start() }
 
     fun close() {
-        listOf(adapter, power, media).forEach { it.stop() }
-        shadeRun++
+        shade.shutdownNow() // шторка на полпути остановится сама, см. watchShade
+        listOf(adapter, power, media).forEach { it.close() }
         worker.shutdownNow()
-        shade.shutdownNow()
         androidCar.close()
     }
 
@@ -52,22 +60,57 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
         return r
     }
 
-    private fun <T> timed(body: () -> T): T? = try {
-        worker.submit(body).get(LIMIT_MS, TimeUnit.MILLISECONDS)
-    } catch (_: TimeoutException) {
-        Journal.w("car", "сервис машины молчит дольше $LIMIT_MS мс")
-        null
-    } catch (e: Exception) {
-        Journal.w("car", "исполнитель: ${e.cause ?: e}")
-        null
+    /** Машина проснулась: связи проверяются заново. */
+    fun revive(slept: Boolean) {
+        listOf(adapter, power, media).forEach { it.poke(slept) }
+        if (slept) androidCar.reset()
+    }
+
+    /** Отвечает ли подсервис климата. Не из главного потока. */
+    fun ready() = timed(STATUS_MS) { adapter.ready() } ?: false
+
+    private fun <T> timed(limit: Long = LIMIT_MS, body: () -> T): T? {
+        val on = worker
+        val begun = AtomicBoolean()
+        val f = try { on.submit(Callable { begun.set(true); body() }) } catch (_: RejectedExecutionException) { return null }
+        return try {
+            f.get(limit, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            Journal.w("car", "сервис машины молчит дольше $limit мс")
+            f.cancel(true)
+            // Поток застрял в чужом сервисе: следующая команда пойдёт по новому, а эта, очнувшись, ничего не сделает.
+            if (begun.get() && worker === on) { worker = hands(); on.shutdownNow() }
+            null
+        } catch (e: InterruptedException) {
+            f.cancel(true)
+            Thread.currentThread().interrupt()
+            null
+        } catch (e: Exception) {
+            Journal.w("car", "исполнитель: ${e.cause ?: e}")
+            null
+        }
     }
 
     // ---------- показания ----------
 
-    fun speed(): Int? {
-        val a = adapter.getInt(Aidl.ChassisAdapter.SUB, Aidl.ChassisAdapter.getInstrumentCarSpeed)?.takeIf { it in 0..300 }
-        return listOfNotNull(a, androidCar.speedKmh()).maxOrNull()
+    private fun chassis(rpc: Rpc) = adapter.getInt(Aidl.ChassisAdapter.SUB, rpc)
+
+    private fun gear(): String = when (chassis(Aidl.ChassisAdapter.getCarGearMode)) {
+        Aidl.Gear.P -> "P"
+        Aidl.Gear.R -> "R"
+        Aidl.Gear.N -> "N"
+        Aidl.Gear.D -> "D"
+        else -> ""
     }
+
+    private fun speedValid(): Boolean? = when (chassis(Aidl.ChassisAdapter.getCarSpeedVd)) {
+        Aidl.SpeedValid.VALID -> true
+        Aidl.SpeedValid.NOT_VALID -> false
+        else -> null
+    }
+
+    private fun speed(gear: String = gear(), valid: Boolean? = speedValid()): Int? =
+        SpeedGate.speed(chassis(Aidl.ChassisAdapter.getInstrumentCarSpeed), valid, gear.isNotEmpty().let { if (it) gear == "P" else null }, androidCar.speedKmh())
 
     private fun range() = adapter.getInt(Aidl.General.SUB, Aidl.General.getClusterVehicleRangeMileage)?.takeIf { it in 1..2000 }
     private fun soc() = adapter.getFloat(Aidl.DriveModeAdapter.SUB, Aidl.DriveModeAdapter.getDriveModeBattDisp)
@@ -77,7 +120,11 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
         adapter.getFloat(Aidl.HvacAdapter.SUB, Aidl.HvacAdapter.getHvacTemperature) { writeInt(area) }?.takeIf { it in 15f..33f }
 
     override fun telemetry(): Telemetry =
-        timed { Telemetry(speed(), range(), soc(), androidCar.outside(), setTemp(Aidl.Area.FRONT_LEFT)) }
+        timed(STATUS_MS) {
+            val gear = gear()
+            val valid = speedValid()
+            Telemetry(speed(gear, valid), range(), soc(), androidCar.outside(), setTemp(Aidl.Area.FRONT_LEFT), gear, valid)
+        }
             ?: Telemetry(null, null, null, null, null)
 
     private fun status(what: String): Result = when (what) {
@@ -249,11 +296,16 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
 
     private fun tempStep(zone: String, step: Double): Result {
         var last = 0.0
+        var edge = false
+        var moved = false
         for (area in zones(zone)) {
             val now = setTemp(area) ?: return Result("Не вижу текущую температуру, назовите число", false)
             last = (now + step).coerceIn(Units.TEMP_MIN, Units.TEMP_MAX)
+            if (last == now.toDouble()) { edge = true; continue }
+            moved = true
             putTemp(area, last)?.let { return Result(refusal(it), false) }
         }
+        if (edge && !moved) return Result((if (step > 0) "Теплее некуда, уже " else "Прохладнее некуда, уже ") + RuText.tenth(last))
         return Result((if (step > 0) "Теплее, " else "Прохладнее, ") + RuText.tenth(last))
     }
 
@@ -335,8 +387,9 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
                 Thread.sleep(120)
             }
         } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+            // Служба закрывается, а шторка едет: флаг прерывания уже снят, остановка уйдёт машине.
         }
+        Thread.interrupted() // прерванный поток иначе не сможет отдать остановку
         if (shadeRun == run) shadeOrder(Aidl.SunShade.STOP, "Остановил")
     }
 
@@ -443,8 +496,10 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
         val read = { adapter.getInt(Aidl.Avm.SUB, Aidl.Avm.getAvmDisplaySt) }
         val before = read()
         val error = adapter.order(Aidl.Avm.SUB, Aidl.Avm.setAvmVRSvmSwitch) { writeInt(if (on) AVM_ON else AVM_OFF) }
-        val ok = if (error == null && before != null) settled({ it != before }, read) else null
-        return confirmed(error, ok, if (on) "Показываю камеры" else "Убираю камеры")
+        if (error != null) return Result(refusal(error), false)
+        // Значений состояния камер контракт не описывает. Картинка могла уже быть такой, как просят: это не отказ.
+        if (before != null && settled({ it != before }, read) == false) return Result(if (on) "Камеры уже на экране или машина их сейчас не даёт" else "Камеры уже убраны")
+        return Result(if (on) "Показываю камеры" else "Убираю камеры")
     }
 
     // ---------- плеер и громкость ----------
@@ -496,6 +551,7 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
 
     companion object {
         private const val LIMIT_MS = 4_000L
+        private const val STATUS_MS = 1_500L // показания для облака: вопрос не ждёт молчащую машину
         private const val CHECKS = 6
         private const val CHECK_MS = 200L
         private const val SEAT_USUAL = 2 // «включи подогрев» без числа, см. OfflineCommandRouter

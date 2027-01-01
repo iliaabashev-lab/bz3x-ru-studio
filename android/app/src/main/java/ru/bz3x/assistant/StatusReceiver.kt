@@ -18,7 +18,9 @@ fun tokenSha256(token: String): String =
  * Состояние Той: `am broadcast --user N -f 32 -n ru.bz3x.assistant/.StatusReceiver` печатает в ответе одну строку
  * `sha=…;v=2;mic=1;rate=48000;rms=…;hardkey=1;scene509=ok;adapter=1;power=1;media=1;speed=0;range=412;soc=78;
  * tts=auto/local_ok;cache=58;city=…;last_err=…;screen_tr=0;btn=0;ww=1;on=1` и поля прежней версии, которые читает
- * студия: overlay, carui, ru, labels, missed. mic: выбранный источник, 0 без права на микрофон.
+ * студия: overlay, carui, ru, labels, missed. mic: выбранный источник, 0 без права на микрофон. fx: разрешена ли
+ * встроенная обработка микрофона, gear: передача, spd_ok: подтвердил ли сервис скорость приборки, turns: записей в
+ * чёрном ящике. С `--ez history true` ответ это сам ящик: JSON последних 20 обращений, см. FlightRecorder.
  * На Android 11 shell не читает папку приложения у водителя, поэтому ответ даёт само приложение. Отправителю нужно
  * право DUMP: оно есть у adb shell и не даётся обычным приложениям. Ключ не отдаётся, только его SHA-256.
  */
@@ -32,7 +34,7 @@ class StatusReceiver : BroadcastReceiver() {
         val pending = goAsync()
         Thread({
             try {
-                pending.resultData = line(ctx)
+                pending.resultData = if (intent.getBooleanExtra("history", false)) VoiceService.self?.history() ?: "[]" else line(ctx)
                 pending.resultCode = Activity.RESULT_OK
             } catch (e: RuntimeException) {
                 pending.resultCode = Activity.RESULT_CANCELED
@@ -75,6 +77,7 @@ class StatusReceiver : BroadcastReceiver() {
         val LIVE = listOf(
             "rate" to "0", "rms" to "0", "hardkey" to "0", "scene509" to "na", "adapter" to "0", "power" to "0", "media" to "0",
             "speed" to "na", "range" to "na", "soc" to "na", "tts" to "off", "cache" to "0", "city" to "", "stt" to "0", "wake" to "0", "src" to "0",
+            "fx" to "0", "gear" to "na", "spd_ok" to "na", "turns" to "0",
         )
     }
 }

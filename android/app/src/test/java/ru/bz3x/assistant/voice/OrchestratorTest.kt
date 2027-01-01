@@ -18,27 +18,31 @@ import kotlin.math.sin
 
 /** Разговор целиком на заглушках. Главное правило: что бы ни случилось, водитель что-то слышит, и Той возвращается в покой. */
 class OrchestratorTest {
-    private class World(var heard: String = "", val wakeOn: Boolean = true, guardMs: Long = 60_000) :
+    private class World(var heard: String = "", val wakeOn: Boolean = true, limits: VoiceOrchestrator.Limits = VoiceOrchestrator.Limits(listen = 60_000)) :
         FocusPort, MicPort, SttPort, ChimePort, MouthPort, CloudPort, CarPort, MemoryPort, VoiceOrchestrator.Ui {
         val log: MutableList<String> = Collections.synchronizedList(ArrayList())
         var call = false
         var held = false
         var silentMouth = false
+        var chimeStuck = false
+        var history: List<String> = emptyList()
+        var lost: () -> Unit = {}
         var deaf = false
         var turn: (String) -> CloudClient.Turn = { CloudClient.Turn("", emptyList(), null, CloudClient.NET) }
         var result: (CarAction) -> VehicleExecutor.Result = { VehicleExecutor.Result("ok ${it.name}") }
         var speaking: CountDownLatch? = null      // пока закрыта, Той «говорит»
         @Volatile var broken = false            // озвучку оборвали
-        @Volatile var last = State.LOADING
+        @Volatile var shown = State.LOADING
         var decoded = 0
 
         override val ring = PcmRing(12f)
         override var wanted = false
         override val wakeReady = true
         override val wake get() = wakeOn
-        val o = VoiceOrchestrator(this, this, this, this, this, this, this, guardMs).also { Diag.log = { _, _ -> }; it.attach(this, this) }
+        val o = VoiceOrchestrator(this, this, this, this, this, this, this, limits).also { Diag.log = { _, _ -> }; it.attach(this, this) }
 
         override fun inCall() = call
+        override fun onLoss(f: () -> Unit) { lost = f }
         override fun take(): Boolean { if (call) return false; held = true; return true }
         override fun drop() { held = false }
         override fun deafen() { deaf = true }
@@ -47,7 +51,7 @@ class OrchestratorTest {
         override fun feed(voice: FloatArray, total: Long) {}
         override fun restart() {}
         override fun decode(pcm: FloatArray): Future<String> { decoded = pcm.size; return CompletableFuture.completedFuture(heard) }
-        override fun listen(after: () -> Unit) { log += "сигнал"; after() }
+        override fun listen(after: () -> Unit) { log += "сигнал"; if (!chimeStuck) after() }
         override fun done() { log += "готово" }
         override fun error() { log += "ошибка" }
         override fun say(text: String, speech: Speech?): Boolean {
@@ -57,7 +61,11 @@ class OrchestratorTest {
         }
         override fun stop() { broken = true; speaking?.countDown() }
         override fun warm() {}
-        override fun turn(pcm: FloatArray, text: String, t: VehicleExecutor.Telemetry): CloudClient.Turn { log += "облако: $text"; return turn(text) }
+        override fun turn(pcm: FloatArray, text: String, t: VehicleExecutor.Telemetry, history: List<DialogMemory.Line>): CloudClient.Turn {
+            this.history = history.map { it.role + ": " + it.text }
+            log += "облако: $text"
+            return turn(text)
+        }
         override fun abort() {}
         override fun refreshCity() {}
         override fun run(a: CarAction): VehicleExecutor.Result { log += "машина: $a"; return result(a) }
@@ -65,7 +73,7 @@ class OrchestratorTest {
         override fun dial(c: AppActions.Contact): VehicleExecutor.Result { log += "звонок: ${c.name}"; return VehicleExecutor.Result("") }
         override fun dialog(on: Boolean) {}
         override fun keep(field: String, value: String) = "запомнил $field"
-        override fun state(s: State) { last = s }
+        override fun state(s: State) { shown = s }
         override fun line(who: String, text: String) {}
         override fun turnOff(why: String) { log += "выключен" }
 
@@ -80,8 +88,8 @@ class OrchestratorTest {
         fun phrase(text: String) { heard = text; sound(0.3, 0.0003); sound(1.0, 0.1); sound(1.0, 0.0003) }
         fun rest(): World {
             val until = System.currentTimeMillis() + 4_000
-            while (System.currentTimeMillis() < until) { if (last == State.IDLE || last == State.READY) break; Thread.sleep(5) }
-            assertTrue("не вернулся в покой: $last, $log", last == State.IDLE || last == State.READY)
+            while (System.currentTimeMillis() < until) { if (shown == State.IDLE || shown == State.READY) break; Thread.sleep(5) }
+            assertTrue("не вернулся в покой: $shown, $log", shown == State.IDLE || shown == State.READY)
             assertFalse("музыка осталась приглушённой: $log", held)
             return this
         }
@@ -192,11 +200,11 @@ class OrchestratorTest {
     @Test fun callIsConfirmedBySilenceAndStoppedByWord() {
         fun world() = World().also { w -> w.result = { VehicleExecutor.Result("Звоню Маше", true, AppActions.Contact("Маша", "1")) } }
         val yes = world(); yes.o.press(); yes.phrase("позвони Маше")
-        while (yes.last != State.CONFIRM) Thread.sleep(5)
+        while (yes.shown != State.CONFIRM) Thread.sleep(5)
         yes.sound(3.0, 0.0003); yes.rest()
         assertEquals("звонок: Маша", yes.log.last())
         val no = world(); no.o.press(); no.phrase("позвони Маше")
-        while (no.last != State.CONFIRM) Thread.sleep(5)
+        while (no.shown != State.CONFIRM) Thread.sleep(5)
         no.phrase("отмена"); no.rest()
         assertEquals("сказал: ${Phrases.NO_CALL}", no.log.last())
         assertFalse(no.log.any { it.startsWith("звонок") })
@@ -216,7 +224,7 @@ class OrchestratorTest {
         while (a.log.none { it == "ошибка" } && System.currentTimeMillis() < until) Thread.sleep(5)
         assertEquals("ошибка", a.log.last())
         // Микрофон не дал ни кадра и ничего не сообщил: срабатывает сторож.
-        val b = World(guardMs = -3_300); b.o.press()
+        val b = World(limits = VoiceOrchestrator.Limits(listen = -3_300)); b.o.press()
         while (b.log.none { it == "ошибка" } && System.currentTimeMillis() < until + 3000) Thread.sleep(5)
         assertEquals("ошибка", b.log.last())
     }
@@ -232,5 +240,156 @@ class OrchestratorTest {
     @Test fun everyPhraseGetsAnAnswer() {
         for (p in listOf("отмена", "спасибо", "который час", "повтори", "мой дом Кирова 5", "выключись", "веди через 2гис", "сделай 40 градусов", "ъ", "включи подогрев сиденья на 9", "не надо"))
             assertTrue(p, World().say(p).spoke())
+    }
+
+    // ---------- зависания и гонки ----------
+
+    private fun waitFor(what: String, ok: () -> Boolean) {
+        val until = System.currentTimeMillis() + 4_000
+        while (!ok()) { assertTrue("не дождался: $what", System.currentTimeMillis() < until); Thread.sleep(5) }
+    }
+
+    @Test fun hungCloudIsCutAndNextPhraseWorks() {
+        val w = World(limits = VoiceOrchestrator.Limits(listen = 60_000, think = 250))
+        w.turn = { CountDownLatch(1).await(); CloudClient.Turn("", emptyList(), null) }
+        w.say("расскажи новости")
+        assertEquals("ошибка", w.log.last())
+        w.say("громче")
+        assertEquals("сказал: ok volume_step", w.log.last())
+        assertEquals(listOf("завис", "готово"), w.o.recorder.dump().let { Regex("\"end\":\"([^\"]*)\"").findAll(it).map { m -> m.groupValues[1] }.toList() })
+    }
+
+    @Test fun hungServiceThatIgnoresInterruptsIsCutToo() {
+        val w = World(limits = VoiceOrchestrator.Limits(listen = 60_000, think = 250)); val free = CountDownLatch(1)
+        w.result = { while (free.count > 0) try { free.await() } catch (_: InterruptedException) {}; VehicleExecutor.Result("поздно") }
+        w.say("включи кондиционер")
+        assertEquals("ошибка", w.log.last())
+        w.result = { VehicleExecutor.Result("ok") }
+        w.say("громче"); free.countDown(); Thread.sleep(60)
+        assertEquals("сказал: ok", w.log.last())
+        assertFalse("${w.log}", w.log.any { it.contains("поздно") })
+    }
+
+    @Test fun hungVoiceIsCut() {
+        val w = World(limits = VoiceOrchestrator.Limits(listen = 60_000, speak = 250)); w.speaking = CountDownLatch(1)
+        // Проигрыватель не слушается остановки: сторож всё равно возвращает покой.
+        val w2 = w.also { it.o.press(); it.phrase("спасибо") }
+        w2.rest()
+        assertEquals("ошибка", w.log.last()); assertTrue(w.broken)
+        w.speaking = null; w.say("громче")
+        assertEquals("сказал: ok volume_step", w.log.last())
+    }
+
+    @Test fun hungChimeDoesNotBlockListening() {
+        val w = World(limits = VoiceOrchestrator.Limits(listen = 60_000, chime = 40)); w.chimeStuck = true
+        w.o.press(); Thread.sleep(120); w.phrase("громче"); w.rest()
+        assertEquals("сказал: ok volume_step", w.log.last())
+    }
+
+    @Test fun fastPressesAlwaysEndAtRest() {
+        for (n in 1..7) {
+            val w = World()
+            repeat(n) { w.o.press("508") }
+            if (n % 2 == 1) { w.phrase("громче"); w.rest(); assertEquals("$n", "сказал: ok volume_step", w.log.last()) } else w.rest()
+            assertTrue("$n: ${w.log}", w.spoke())
+            assertFalse(w.o.active)
+        }
+    }
+
+    @Test fun pressesFromManyThreadsNeverHang() {
+        val w = World(); w.turn = { CloudClient.Turn("ответ", emptyList(), null) }
+        val all = (1..4).map { k -> Thread { repeat(40) { i -> when ((i + k) % 4) { 0 -> w.o.press("508"); 1 -> w.o.woke(w.ring.total, ""); 2 -> w.o.press("btn"); else -> w.o.command("громче") }; if (i % 9 == 0) Thread.sleep(1) } } }
+        all.forEach { it.start() }; all.forEach { it.join() }
+        Thread.sleep(50)
+        repeat(3) { if (w.shown == State.LISTENING) w.o.press() }
+        w.rest()
+        w.say("тише"); assertEquals("сказал: ok volume_step", w.log.last())
+    }
+
+    @Test fun buttonRightAfterNameIsTheSameRequest() {
+        val w = World()
+        w.sound(1.0, 0.1); w.sound(0.6, 0.0003); w.o.woke(w.ring.total - 16000, ""); w.o.press("508"); w.phrase("пауза"); w.rest()
+        assertEquals(listOf("сигнал", "машина: media pause", "сказал: ok media"), w.log)
+        // Второе нажатие подряд уже отмена.
+        val c = World(); c.sound(0.6, 0.0003); c.o.woke(c.ring.total, ""); c.o.press(); assertTrue(c.o.active); c.o.press(); c.rest()
+        // И наоборот: имя во время слушания по кнопке ничего не меняет.
+        val b = World(); b.o.press("508"); b.o.woke(b.ring.total, "пауза"); b.phrase("пауза"); b.rest()
+        assertEquals(listOf("сигнал", "машина: media pause", "сказал: ok media"), b.log)
+    }
+
+    @Test fun incomingCallStopsTheAnswer() {
+        val w = World(); w.speaking = CountDownLatch(1)
+        w.o.press(); w.phrase("спасибо")
+        waitFor("речь") { w.log.any { it.startsWith("сказал") } }
+        w.call = true; w.lost(); w.rest()
+        assertTrue(w.broken)
+        // Звук забрал навигатор, звонка нет: Той договаривает.
+        val n = World(); n.speaking = CountDownLatch(1)
+        n.o.press(); n.phrase("спасибо")
+        waitFor("речь") { n.log.any { it.startsWith("сказал") } }
+        n.lost(); Thread.sleep(30)
+        assertFalse(n.broken); n.speaking!!.countDown(); n.rest()
+    }
+
+    @Test fun closedServiceStaysClosed() {
+        val w = World(); w.o.press(); w.o.close()
+        assertFalse(w.held)
+        w.o.press(); w.o.woke(0, ""); w.o.command("громче"); Thread.sleep(30)
+        assertEquals(listOf("сигнал"), w.log)
+    }
+
+    @Test fun callNeedsSilenceOrYes() {
+        fun ask(answer: String, lostMic: Boolean = false): World {
+            val w = World(); w.result = { VehicleExecutor.Result("Звоню Маше", true, AppActions.Contact("Маша", "1")) }
+            w.o.press(); w.phrase("позвони Маше")
+            waitFor("вопрос") { w.shown == State.CONFIRM }
+            if (lostMic) w.o.micLost(true) else w.phrase(answer)
+            waitFor("конец") { w.shown == State.IDLE || w.shown == State.NO_MIC }
+            return w
+        }
+        assertTrue(ask("да").log.contains("звонок: Маша"))
+        assertTrue(ask("давай звони").log.contains("звонок: Маша"))
+        for (x in listOf("нет не ей", "ой подожди", "стоп", "да нет отмени")) assertFalse(x, ask(x).log.any { it.startsWith("звонок") })
+        val dead = ask("", lostMic = true)
+        assertFalse("микрофон молчит: водитель мог просить отмену", dead.log.any { it.startsWith("звонок") })
+    }
+
+    // ---------- память разговора, связки команд, чёрный ящик ----------
+
+    @Test fun followUpCarriesTheTalk() {
+        val w = World(); w.turn = { CloudClient.Turn(if (it.contains("завтра")) "Завтра снег" else "Сейчас ясно", emptyList(), null) }
+        w.say("какая сегодня погода"); assertEquals(emptyList<String>(), w.history)
+        w.say("громче")
+        w.say("а завтра")
+        assertEquals("облако: а завтра", w.log.last { it.startsWith("облако") })
+        assertEquals(listOf("user: какая сегодня погода", "model: Сейчас ясно", "user: громче", "model: ok volume_step"), w.history)
+        assertEquals("сказал: Завтра снег", w.log.last())
+    }
+
+    @Test fun cloudHearsBetterThanPhone() {
+        val w = World(); w.turn = { CloudClient.Turn("Выиграл Зенит", emptyList(), null, heard = "кто выиграл матч") }
+        w.say("хто выграл мач"); w.say("а с каким счётом")
+        assertEquals(listOf("user: кто выиграл матч", "model: Выиграл Зенит"), w.history)
+    }
+
+    @Test fun twoCommandsOneAnswer() {
+        val w = World(); w.result = { VehicleExecutor.Result(if (it.name == "wheel_heat") "Руль грею" else "Ставлю 22") }
+        w.say("включи подогрев руля и поставь 22 градуса")
+        assertEquals(listOf("сигнал", "машина: wheel_heat on", "машина: climate_temp 22", "сказал: Руль грею и ставлю 22"), w.log)
+    }
+
+    @Test fun streetWeatherNeverTouchesClimate() {
+        val w = World(); w.say("какая температура на улице")
+        // Связи нет: отвечает датчик за бортом, климат не тронут.
+        assertEquals(listOf("сигнал", "облако: какая температура на улице", "машина: car_status outside", "сказал: ok car_status"), w.log)
+    }
+
+    @Test fun recorderKeepsEveryStage() {
+        val w = World(); w.turn = { CloudClient.Turn("Ответ \"в кавычках\"", emptyList(), null, heard = "кто такой Гагарин") }
+        w.o.press("508"); w.phrase("кто такой Гагарин"); w.rest(); w.say("включи кондиционер")
+        val d = w.o.recorder.dump()
+        for (x in listOf("\"by\":\"508\"", "\"by\":\"btn\"", "\"path\":\"cloud\"", "\"path\":\"local\"", "climate_ac on=ok", "\"cloud\":\"кто такой Гагарин\"", "Ответ 'в кавычках'")) assertTrue("$x в $d", d.contains(x))
+        repeat(30) { w.o.recorder.open("x") }
+        assertEquals(20, w.o.recorder.count())
     }
 }

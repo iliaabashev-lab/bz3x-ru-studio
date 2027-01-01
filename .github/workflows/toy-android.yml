@@ -6,9 +6,12 @@ name: toy-android
 # сборку и кладёт APK в ветку toy-apk, которая от места под артефакты не зависит.
 on:
   push:
-    branches: ['**']
+    # main и toy-v2 названы явно, '**' оставляет сборку и остальным веткам. Тегами toy-v* занят toy-release.yml.
+    branches: [main, toy-v2, '**']
     paths:
       - 'android/**'
+      - 'worker/**'
+      - 'AIDL_VERIFIED_MAP.md'
       - '.github/workflows/toy-android.yml'
   workflow_dispatch:
   # Двойник (twin-visit.yml) собирает себе ту же программу с библиотекой под x86_64,
@@ -44,6 +47,10 @@ jobs:
       # До моделей и подписи: ошибка в коде, командах или словаре видна за пару минут.
       - name: Таблицы машины, манифест, облако (без Gradle)
         run: python3 android/tools/validate.py
+
+      - name: Тесты облака (без сети)
+        working-directory: worker
+        run: node --test test/v1.test.mjs test/v2.test.mjs
 
       - name: Тесты команд, разговора, звука и словаря
         working-directory: android

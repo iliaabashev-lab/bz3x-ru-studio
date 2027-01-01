@@ -206,10 +206,57 @@ class RouterTest {
     @Test fun several() = table("""
         закрой окна и включи кондиционер => window 0 all; climate_ac on
         включи климат и подогрев руля => climate_power on; wheel_heat on
-        включи кондиционер, сделай 21 градус => climate_temp 21
+        включи кондиционер, сделай 21 градус => climate_ac on; climate_temp 21
         открой окно водителя и пассажира => window 100 front
         сделай 22 градуса и громкость 40 => climate_temp 22; volume 40
-    """.replace("включи кондиционер, сделай 21 градус => climate_temp 21\n", "\n"))
+        включи подогрев руля и поставь 22 градуса => wheel_heat on; climate_temp 22
+        закрой все окна и открой шторку => window 0 all; sunshade 100
+        закрой все окна, а ещё открой шторку => window 0 all; sunshade 100
+        Включи климат, сделай двадцать два с половиной градуса и громкость тридцать. => climate_power on; climate_temp 22.5; volume 30
+        включи кондиционер сделай 21 градус => climate_ac on; climate_temp 21
+        сделай 22 градуса, громкость 40 => climate_temp 22; volume 40
+        закрой окна, двери => window 0 all; doors_lock on
+        открой окно водителя закрой окно пассажира => window 100 driver; window 0 passenger
+        включи подогрев сиденья, руля => seat_heat 2 driver; wheel_heat on
+        включи, пожалуйста, кондиционер => climate_ac on
+        Слушай, сделай потеплее, мне холодно => climate_temp_step 1
+        громче, громче, громче => volume_step 10
+        поехали домой и включи музыку => navigate дом; media play
+        проложи маршрут до улицы Мира и Ленина => navigate улицы Мира и Ленина
+        поставь 21,5 градуса, водителю => climate_temp 21.5 driver
+        закрой окна, включи песню группы кино => cloud
+        сделай 40 градусов и громкость 20 => say: Могу от 18 до 32 градусов
+    """)
+
+    /** Погода никогда не трогает климат, климат никогда не ждёт сеть. */
+    @Test fun weatherIsNotClimate() {
+        table("""
+            какая температура на улице => cloud
+            сколько градусов на улице => cloud
+            сколько градусов в городе => cloud
+            сколько градусов снаружи => cloud
+            будет ли дождь => cloud
+            какая максимальная температура завтра => cloud
+            завтра будет теплее => cloud
+            на улице холодно => cloud
+            завтра жарко => cloud
+            минимальная температура ночью => cloud
+            какой ветер => cloud
+            а завтра => cloud
+            а с каким счётом => cloud
+            поставь 22 => climate_temp 22
+            сделай теплее => climate_temp_step 1
+            жарко => climate_temp_step -2
+            сколько заряд => car_status battery
+            давление в шинах => car_status tires
+            температура за бортом => car_status outside
+            на улице холодно, включи печку => climate_power on
+            дай свежий воздух с улицы => climate_recirc off
+        """)
+        val r = OfflineCommandRouter.route("какая температура на улице", clock) as Route.Cloud
+        assertEquals("без связи отвечает датчик машины", listOf("car_status outside"), r.local.map { it.toString() })
+        assertEquals(0, (OfflineCommandRouter.route("какая завтра температура", clock) as Route.Cloud).local.size)
+    }
 
     @Test fun cloud() = table("""
         какая погода завтра => cloud

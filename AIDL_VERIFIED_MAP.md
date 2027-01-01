@@ -2,7 +2,7 @@
 
 Файл собран `android/tools/aidl_map.py` из `aidl_contracts.json`. Kotlin-код берёт коды только отсюда, через `car/Aidl.kt` из того же скрипта.
 
-Методов: 76. Пустых (`EMPTY`) среди них нет, кроме одной ошибочной пометки, разобранной ниже.
+Методов: 78. Пустых (`EMPTY`) среди них нет, кроме одной ошибочной пометки, разобранной ниже.
 
 ## Запрещено
 
@@ -143,7 +143,9 @@
 
 | Код | Метод | Аргументы | Возврат | oneway | Реализация | Значения |
 |---|---|---|---|---|---|---|
-| 215 | `getInstrumentCarSpeed` | `-` | `int` | нет | PRESENT | км/ч |
+| 215 | `getInstrumentCarSpeed` | `-` | `int` | нет | PRESENT | км/ч; при пустом свойстве сервис отвечает 0, одному нулю верить нельзя |
+| 146 | `getCarSpeedVd` | `-` | `int` | нет | PRESENT | VALID=1: скорость достоверна |
+| 36 | `getCarGearMode` | `-` | `int` | нет | PRESENT | передача; P=2 стоянка |
 | 90 | `getTirePressure` | `int areaId` | `float` | нет | PRESENT | зона колеса, float |
 | 17 | `setDriveModeCurrent` | `int driveModeState` | `void` | нет | PRESENT | ECO_MODE, NORMAL_MODE, SPORT_MODE |
 | 18 | `getDriveModeCurrent` | `-` | `int` | нет | PRESENT | чтение режима |
@@ -216,6 +218,8 @@
 - `DoorLock` (`DoorLockState`): LOCK_DOOR=0, UN_LOCK_DOOR=1
 - `DriveMode` (`DriveModeState`): SPORT_MODE=2, NORMAL_MODE=4, ECO_MODE=5
 - `AutoHold` (`AutoHoldState`): OFF=0, ON=1, STANDBY=2, FAILURE=3
+- `Gear` (`GearMode`): OFF=0, D=1, P=2, R=3, N=4
+- `SpeedValid` (`ValidStatus`): NOT_VALID=0, VALID=1
 - `Button` (`ButtonState`): RELEASE=0, PRESS=1
 - Цвета подсветки: желтый=COLOR_9, голубой=COLOR_26, синий=COLOR_22, зеленый=COLOR_31, красный=COLOR_15, фиолетовый=COLOR_19, розовый=COLOR_3, белый=COLOR_1, оранжевый=COLOR_12
 

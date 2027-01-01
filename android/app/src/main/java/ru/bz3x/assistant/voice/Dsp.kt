@@ -146,7 +146,7 @@ class SoftAgc(private val target: Float = 0.12f, private val maxGain: Float = 12
 /** Кольцо последних секунд звука: из него берётся начало фразы, сказанное до срабатывания. */
 class PcmRing(seconds: Float, rate: Int = Dsp.RATE) {
     private val buf = FloatArray((seconds * rate).toInt())
-    var total = 0L
+    @Volatile var total = 0L
         private set
 
     @Synchronized

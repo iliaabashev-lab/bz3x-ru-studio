@@ -21,7 +21,7 @@ sealed class Route {
 
 /**
  * Команды машины без интернета. Фраза приводится к простому виду, делится на части («закрой окна и включи
- * климат»), каждая часть сверяется с разборщиками по порядку. Часть, которую понять не удалось, условие
+ * климат», «закрой окна, сделай 22»), каждая часть сверяется с разборщиками по порядку. Часть, которую понять не удалось, условие
  * («если», «когда») и вопросы о мире уходят в облако: угадывать запрещено.
  */
 object OfflineCommandRouter {
@@ -65,41 +65,88 @@ object OfflineCommandRouter {
         if (text.count { it.isLetter() } < 2) return Route.Junk
         talk(text, stripped, now)?.let { return it }
 
-        val condition = CONDITION.containsMatchIn(text)
-        val parts = split(text, stripped)
-        val found = ArrayList<CarAction>()
-        var failed = false
-        var strange = 0
-        try {
-            for (p in parts) {
-                val a = command(p)
-                if (a == null) failed = true
-                else {
-                    found += a
-                    if (a.none { it.name in FREE }) strange += p.words.count { !known(it) }
-                }
-            }
-        } catch (s: Say) {
-            return Route.Say(s.text)
+        if (weather(text)) {
+            // Погода всегда из облака; без связи про «сейчас» честно отвечает датчик за бортом.
+            val today = Regex("градус|температур|холодн|тепло|жарко").containsMatchIn(text) && !Regex("завтра|будет|вечер|ноч|утр|недел|выходн").containsMatchIn(text)
+            return Route.Cloud("погода", if (today) one("car_status", text = "outside") else emptyList())
         }
-        if (found.isEmpty()) {
+
+        val condition = CONDITION.containsMatchIn(text)
+        val plan = try { best(text, stripped) } catch (s: Say) { return Route.Say(s.text) }
+        if (plan.actions.isEmpty()) {
             val meaningful = text.split(' ').count { it !in FILLER && it.length > 1 }
             return if (meaningful == 0) Route.Junk else Route.Cloud(if (QUESTION.containsMatchIn(text)) "вопрос" else "не команда", emptyList())
         }
         return when {
             condition -> Route.Cloud("условие", emptyList())
-            failed -> Route.Cloud("понял не всё", emptyList())
-            strange >= 2 -> Route.Cloud("лишние слова", found)
-            else -> Route.Local(found)
+            plan.failed -> Route.Cloud("понял не всё", emptyList())
+            plan.strange >= 2 -> Route.Cloud("лишние слова", plan.actions)
+            else -> Route.Local(plan.actions)
         }
+    }
+
+    // ---------- погода ----------
+
+    private val SKY = Regex("(^| )(погод|прогноз|дожд|снег|снеж|гроз|осадк|гололед|туман|метел|ливень|ливн|мороз|влажност|ветр[аоуе]м?( |$)|какой ветер|ветер (сегодня|завтра|сильн))")
+    private val AIR_TALK = Regex("градус|температур|холод|тепл|жар|прохлад|душн")
+    private val OUTDOORS = Regex("(^| )(на улице|снаружи|в городе|завтра|послезавтра|вечером|ночью|утром|днем|на выходных|на неделе)( |$)")
+    private val CAR_TALK = Regex("за бортом|забортн|салон|климат|печк|кондиц|кондей|кондиш|обдув|вентилят|стекл|окн|окон|сиден|руль|руля|подогр|обогр|машин|воздух с улиц|шторк|двер|багажн|свет|фар")
+
+    /** «Какая температура на улице», «будет ли дождь», «завтра теплее?»: вопрос о погоде, климат не трогать. */
+    private fun weather(t: String) = !CAR_TALK.containsMatchIn(t) && (SKY.containsMatchIn(t) || AIR_TALK.containsMatchIn(t) && OUTDOORS.containsMatchIn(t))
+
+    // ---------- выбор деления ----------
+
+    private class Plan(val actions: List<CarAction>, val failed: Boolean, val strange: Int)
+
+    private fun plan(parts: List<Part>): Plan {
+        val found = ArrayList<CarAction>()
+        var failed = false
+        var strange = 0
+        for (p in parts) {
+            val a = command(p)
+            if (a == null) failed = true
+            else {
+                found += a
+                if (a.none { it.name in FREE }) strange += p.words.count { !known(it) }
+            }
+        }
+        return Plan(found, failed, strange)
+    }
+
+    private const val VERBS = "включи|выключи|выруби|вруби|отключи|сделай|поставь|установи|открой|закрой|приоткрой|прикрой|подними|опусти|прибавь|убавь|добавь|уменьши|увеличь|" +
+        "сложи|разложи|покажи|убери|погаси|зажги|запусти|останови|заблокируй|разблокируй|подогрей|согрей|очисти|проветри|позвони|поехали"
+    private val BEFORE_VERB = Regex("(?:\\s*[,;.]\\s*|\\s+)(?:(?:и|а|но)\\s+)?(?:(?:ещ[её]|потом|затем|также|заодно)\\s+)?(?=(?:$VERBS)(?![а-яё]))", RegexOption.IGNORE_CASE)
+    private val COMMA = Regex("\\s*[,;](?!\\d)\\s*(?:(?:а|и)\\s+)?(?:(?:ещ[её]|также|потом)\\s+)?")
+
+    /**
+     * Фразу делят по-разному: по «и», перед каждым глаголом, по запятым. Берётся деление, где понята каждая часть и
+     * команд больше, чем при простом. Одинаковые команды («теплее, мне холодно») не складываются.
+     */
+    private fun best(text: String, raw: String): Plan {
+        var stop: Say? = null
+        val plain = try { plan(split(text, raw)) } catch (s: Say) { stop = s; null }
+        val byVerb = BEFORE_VERB.split(raw.trim()).filter { it.isNotBlank() }
+        fun commas(s: String) = if (TRIP.containsMatchIn(RuText.norm(s))) s else COMMA.replace(s, " и ")
+        var top = plain?.takeIf { !it.failed }
+        for (pieces in listOf(byVerb, listOf(commas(raw)), byVerb.map(::commas))) {
+            val parts = pieces.flatMap { split(RuText.norm(it), it) }
+            if (parts.size < 2) continue
+            val p = try { plan(parts) } catch (_: Say) { continue }
+            if (p.failed || p.actions.size <= (top?.actions?.size ?: 1) || p.actions.distinctBy { it.name to it.zone }.size < p.actions.size) continue
+            top = p
+        }
+        return top ?: plain ?: throw stop!!
     }
 
     // ---------- деление на части ----------
 
+    private val TRIP = Regex("^(поехали|поедем|едем|маршрут|веди|проложи|построй|позвони|набери|отвези|довези) ?")
+
     private fun split(text: String, raw: String): List<Part> {
         // Свободный текст (адрес, имя) не делится: «поехали на Мира и Ленина».
-        if (Regex("^(поехали|поедем|едем|маршрут|веди|проложи|построй|позвони|набери|отвези|довези) ?").containsMatchIn(text)) return listOf(Part(text, raw))
-        val bits = text.replace(Regex(" (а также|а потом|а затем|затем|потом|плюс) "), " и ").split(" и ").map { it.trim() }.filter { it.isNotEmpty() }
+        if (TRIP.containsMatchIn(text)) return listOf(Part(text, raw))
+        val bits = text.replace(Regex(" (а также|а потом|а затем|а еще|и еще|еще и|затем|потом|плюс) "), " и ").split(" и ").map { it.trim() }.filter { it.isNotEmpty() }
         val joined = ArrayList<String>()
         for (b in bits) if (joined.isNotEmpty() && TAIL.matches(b)) joined[joined.size - 1] += " и $b" else joined += b
         var verb = ""
@@ -217,7 +264,7 @@ object OfflineCommandRouter {
             p.w("пробег", "одометр") && ask -> s("odometer")
             p.w("скорост") && ask && !p.w("вентилятор", "обдув", "ветр", "свет", "звук", "интернет", "максим") -> s("speed")
             p.re(Regex("(заряд|батаре|аккумулятор)")) && ask && !p.w("беспровод", "телефон", "станци", "=до", "врем", "порт", "лючок", "разъем") && !p.open && !p.close -> s("battery")
-            p.re(Regex("(за бортом|на улице|снаружи)")) && p.w("градус", "температур", "холодно", "жарко", "тепло") && !p.w("завтра", "будет", "вечер", "ноч", "утр") && p.num == null -> s("outside")
+            p.re(Regex("за бортом|забортн")) && !p.w("завтра", "будет") && p.num == null -> s("outside")
             p.re(Regex("^(состояни[ея] машины|статус машины|как машина|что с машиной)$")) -> s("all")
             else -> null
         }
@@ -495,6 +542,7 @@ object OfflineCommandRouter {
         val warm = p.w("тепле", "потепле", "жарче")
         val cool = p.w("холодне", "похолодне", "прохладне", "попрохладне")
         val topic = p.w("градус", "температур", "климат", "печк")
+        if (p.w("улиц")) return null // «на улице холодно» не просьба к климату
         if (warm || cool) return one("climate_temp_step", (if (warm) 1 else -1) * (n?.takeIf { it in 0.5..10.0 } ?: 1.0), zone = zone)
         if (p.re(Regex("(^| )(холодно|замерз[а-я]*|мерзну|прохладно|зябко)( |$)")) && p.words.size <= 4) return one("climate_temp_step", 2.0, zone = zone)
         if (p.re(Regex("(^| )(жарко|жара|душно|запарил[а-я]*)( |$)")) && p.words.size <= 4) return one("climate_temp_step", -2.0, zone = zone)

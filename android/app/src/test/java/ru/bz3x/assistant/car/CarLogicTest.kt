@@ -70,6 +70,35 @@ class CarLogicTest {
         assertFalse(f.accept(2, 5000, 0, 6000))
     }
 
+    /** Служба клавиш прислала события без времени нажатия: отпускание узнаётся по порядку. */
+    @Test fun releaseWithoutDownTimeIsNotASecondPress() {
+        val f = KeyFilter()
+        assertTrue(f.accept(0, 0, 0, 1000))
+        assertFalse("держал 900 мс", f.accept(1, 0, 0, 1900))
+        assertFalse("то же отпускание из второй службы", f.accept(1, 0, 0, 1920))
+        assertTrue(f.accept(0, 0, 0, 3000))
+        assertFalse(f.accept(1, 0, 0, 3080))
+        assertTrue("быстрое второе нажатие", f.accept(0, 0, 0, 3400))
+    }
+
+    @Test fun zeroSpeedIsNotTrustedBlindly() {
+        // Пустое свойство: сервис отдаёт «0 км/ч» и признак «неверно».
+        assertNull(SpeedGate.speed(0, false, null, null))
+        assertNull(SpeedGate.speed(0, null, false, null))
+        assertNull(SpeedGate.speed(null, null, null, null))
+        assertNull(SpeedGate.speed(-9004, true, null, null))
+        assertNull("передача D, признака нет", SpeedGate.speed(0, false, false, null))
+        assertEquals(0, SpeedGate.speed(0, true, false, null))
+        assertEquals(0, SpeedGate.speed(null, null, true, null))
+        assertEquals(0, SpeedGate.speed(0, false, null, 0))
+        assertEquals("любой источник с движением важнее", 60, SpeedGate.speed(0, true, true, 60))
+        assertEquals(50, SpeedGate.speed(50, false, true, 0))
+        val open = CarAction("trunk", text = "open")
+        assertEquals(SafetyGate.NO_SPEED, SafetyGate.refuse(open, SpeedGate.speed(0, false, null, null)))
+        assertEquals(SafetyGate.REFUSAL, SafetyGate.refuse(open, SpeedGate.speed(4, true, null, null)))
+        assertNull("климат и музыка скорость не ждут", SafetyGate.refuse(CarAction("climate_temp", 22.0), null))
+    }
+
     @Test fun wireConstants() {
         assertEquals(19, Aidl.Common.ACTIVE)
         assertEquals(3, Aidl.Common.COMMON_SUCCEED)

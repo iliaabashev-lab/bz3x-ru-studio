@@ -3,7 +3,9 @@ package ru.bz3x.assistant.car
 import android.content.ComponentName
 import android.content.Context
 import android.os.Binder
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.Parcel
 import android.view.KeyEvent
 import ru.bz3x.assistant.Journal
@@ -20,6 +22,7 @@ class HardKeyClient(ctx: Context, private val onKey: (KeyEvent, longPress: Boole
     @Volatile var scene509 = "na"
         private set
     private var dialog = false
+    private val ui = Handler(Looper.getMainLooper())
 
     // Сильная ссылка: без неё объект соберёт сборщик мусора и служба снимет подписку.
     private val callback = object : Binder() {
@@ -35,7 +38,7 @@ class HardKeyClient(ctx: Context, private val onKey: (KeyEvent, longPress: Boole
             if (event != null) {
                 val long = code == Aidl.KeyCallback.onKeyLongPress.code
                 Journal.w("key", "keyCode=${event.keyCode} action=${event.action} repeat=${event.repeatCount} scene=$scene long=$long")
-                if (event.keyCode == KEYCODE_VR) main.post { onKey(event, long) }
+                if (event.keyCode == KEYCODE_VR) ui.post { onKey(event, long) }
             }
             return true
         }
@@ -46,12 +49,12 @@ class HardKeyClient(ctx: Context, private val onKey: (KeyEvent, longPress: Boole
     override fun onReady(binder: IBinder) = subscribe()
 
     override fun onLost() {
-        main.removeCallbacks(recheck)
+        line.removeCallbacks(recheck)
         scene509 = "na"
     }
 
     private fun subscribe() {
-        main.removeCallbacks(recheck)
+        line.removeCallbacks(recheck)
         if (!connected || scene509 == "ok") return
         when (taken()) {
             null -> scene509 = "na"
@@ -65,7 +68,20 @@ class HardKeyClient(ctx: Context, private val onKey: (KeyEvent, longPress: Boole
         }
         Journal.w("key", "сцена 509: $scene509")
         // Штатного помощника могли отключить позже: проверка раз в 30 с, пока кнопка не наша.
-        if (scene509 != "ok") main.postDelayed(recheck, RECHECK_MS)
+        if (scene509 != "ok") line.postDelayed(recheck, RECHECK_MS)
+    }
+
+    /**
+     * После сна служба клавиш могла забыть подписку, оставшись живой: связь цела, а кнопка молчит. Своя подписка
+     * снимается и ставится заново; если сцена и без нас занята, её взял штатный помощник.
+     */
+    override fun onPoke(slept: Boolean) {
+        if (dialog) return // идёт разговор: кнопка только что работала
+        if (slept && scene509 == "ok") {
+            remove(SCENE_BG)
+            scene509 = "free"
+        }
+        subscribe()
     }
 
     private fun taken(): Boolean? {
@@ -97,7 +113,7 @@ class HardKeyClient(ctx: Context, private val onKey: (KeyEvent, longPress: Boole
 
     /** Диалог открыт: сцена 545 с высоким приоритетом, чтобы отмена кнопкой доходила до Тоя. */
     fun dialog(on: Boolean) {
-        main.post {
+        line.post {
             if (dialog != on) {
                 dialog = on
                 if (connected && scene509 == "ok") if (on) add(SCENE_ON) else remove(SCENE_ON)
@@ -106,7 +122,7 @@ class HardKeyClient(ctx: Context, private val onKey: (KeyEvent, longPress: Boole
     }
 
     override fun stop() {
-        main.post {
+        line.post {
             if (connected && scene509 == "ok") {
                 if (dialog) remove(SCENE_ON)
                 remove(SCENE_BG)

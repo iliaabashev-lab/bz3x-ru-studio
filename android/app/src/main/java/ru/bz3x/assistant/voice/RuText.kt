@@ -83,36 +83,14 @@ object RuText {
     fun km(n: Int) = "$n " + plural(n.toLong(), "километр", "километра", "километров")
     fun percent(n: Int) = "$n " + plural(n.toLong(), "процент", "процента", "процентов")
 
-    /** «22», «22 и 5», «2 и 4»: синтезатор читает десятичную запятую неровно. */
+    /** «22», «22,5», «2,4». Словами число станет перед озвучкой. */
     fun tenth(v: Double): String {
         val t = Math.round(v * 10)
-        return if (t % 10 == 0L) (t / 10).toString() else "${t / 10} и ${Math.abs(t % 10)}"
+        return if (t % 10 == 0L) (t / 10).toString() else "${t / 10},${Math.abs(t % 10)}"
     }
 
-    private val MD = Regex("[*_#`>|]")
-
-    /** Текст к озвучке: без ссылок и разметки, знаки словами. */
-    fun forSpeech(src: String): String {
-        var t = src.replace(Regex("https?://\\S+"), "").replace(MD, " ")
-        t = t.replace(Regex("(^|[\\s(])[-−](\\d)"), "$1минус $2")
-        t = units(t, "\\s*°\\s*[CС]?(?![а-яёa-z])", "градус", "градуса", "градусов")
-        t = units(t, "\\s*%", "процент", "процента", "процентов")
-        t = units(t, "\\s*км/ч", "километр в час", "километра в час", "километров в час")
-        t = units(t, "\\s*м/с", "метр в секунду", "метра в секунду", "метров в секунду")
-        t = units(t, "\\s*км(?![а-яё])", "километр", "километра", "километров")
-        t = units(t, "\\s*₽", "рубль", "рубля", "рублей")
-        t = Regex("\\$\\s*(\\d+)").replace(t) { m -> m.groupValues[1] + " " + plural(m.groupValues[1].toLong(), "доллар", "доллара", "долларов") }
-        t = t.replace(Regex("\\s+[—–-]\\s+"), ", ").replace(Regex("\\s+([,.!?])"), "$1")
-        return t.replace(Regex("\\s+"), " ").trim()
-    }
-
-    private fun units(t: String, sign: String, one: String, few: String, many: String) =
-        Regex("(\\d+(?:[.,]\\d+)?)$sign").replace(t) { m ->
-            val n = m.groupValues[1]
-            val whole = n.toLongOrNull()
-            // Дробь требует родительного: «2,5 градуса».
-            n + " " + if (whole == null) few else plural(whole, one, few, many)
-        }
+    /** Текст к озвучке: числа и единицы словами, без разметки и ссылок. */
+    fun forSpeech(src: String): String = TtsTextNormalizer.spoken(src)
 
     /** Предложения по одному: первое звучит, пока готовится следующее. */
     fun sentences(t: String): List<String> =

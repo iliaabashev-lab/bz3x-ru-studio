@@ -13,12 +13,12 @@ import ru.bz3x.assistant.Journal
  * Штатный сервис при пустом свойстве отвечает «0 км/ч», поэтому для запретов на ходу нужен ещё один источник.
  */
 class AndroidCar(private val ctx: Context) {
-    private var car: Car? = null
-    private var props: CarPropertyManager? = null
-    private var failed = false
+    @Volatile private var car: Car? = null
+    @Volatile private var props: CarPropertyManager? = null
+    @Volatile private var retryAt = 0L
 
     private fun float(prop: Int): Float? {
-        if (failed) return null
+        if (SystemClock.elapsedRealtime() < retryAt) return null
         return try {
             if (props == null) {
                 car = Car.createCar(ctx)
@@ -29,12 +29,19 @@ class AndroidCar(private val ctx: Context) {
             null // право CAR_SPEED водитель не выдал
         } catch (t: Throwable) {
             Journal.w("car", "android.car недоступен: $t")
-            failed = true
+            close()
+            retryAt = SystemClock.elapsedRealtime() + RETRY_MS
             null
         }
     }
 
     fun outside(): Float? = float(VehiclePropertyIds.ENV_OUTSIDE_TEMPERATURE)?.takeIf { it in -60f..70f }
+
+    /** После сна машины связь с android.car берётся заново. */
+    fun reset() {
+        close()
+        retryAt = 0
+    }
 
     /** Наибольшая скорость по Android Car и GPS, км/ч. null: ни один источник не ответил. */
     fun speedKmh(): Int? {
@@ -54,5 +61,9 @@ class AndroidCar(private val ctx: Context) {
         try { car?.disconnect() } catch (_: Exception) {}
         car = null
         props = null
+    }
+
+    private companion object {
+        const val RETRY_MS = 30_000L
     }
 }

@@ -286,6 +286,12 @@ class MainActivity : ToyScreen() {
         return box
     }
 
+    override fun onDestroy() {
+        ui.removeCallbacksAndMessages(null)
+        bg.shutdown()
+        super.onDestroy()
+    }
+
     override fun onPause() {
         currentFocus?.clearFocus()
         super.onPause()

@@ -85,7 +85,9 @@ PICK = [
         'setAvmVRSvmSwitch': '2 показать, 1 убрать: по соседним VR-свойствам, на машине сверить чтением getAvmDisplaySt',
         'getAvmDisplaySt': 'чтение показа камер'}),
     ('ChassisAdapter', 'adapter', 'chassis_control_adapter', None, {
-        'getInstrumentCarSpeed': 'км/ч', 'getTirePressure': 'зона колеса, float',
+        'getInstrumentCarSpeed': 'км/ч; при пустом свойстве сервис отвечает 0, одному нулю верить нельзя',
+        'getCarSpeedVd': 'VALID=1: скорость достоверна', 'getCarGearMode': 'передача; P=2 стоянка',
+        'getTirePressure': 'зона колеса, float',
         'setDriveModeCurrent': 'ECO_MODE, NORMAL_MODE, SPORT_MODE', 'getDriveModeCurrent': 'чтение режима',
         'setEnergyRecoverLevel': '2 слабая, 3 средняя, 100 сильная, 101 выкл: числа штатного голоса',
         'getEnergyRecoverLevel': 'чтение рекуперации',
@@ -122,6 +124,8 @@ ENUMS = [
     ('DoorLock', ('DoorAdapter', 'setAllDoorLockState', None), ['LOCK_DOOR', 'UN_LOCK_DOOR']),
     ('DriveMode', ('ChassisAdapter', 'setDriveModeCurrent', None), ['SPORT_MODE', 'NORMAL_MODE', 'ECO_MODE']),
     ('AutoHold', ('ChassisAdapter', 'getAvhSoftSwitch', RETURN), ['OFF', 'ON', 'STANDBY', 'FAILURE']),
+    ('Gear', ('ChassisAdapter', 'getCarGearMode', RETURN), ['OFF', 'D', 'P', 'R', 'N']),
+    ('SpeedValid', ('ChassisAdapter', 'getCarSpeedVd', RETURN), ['NOT_VALID', 'VALID']),
     ('Button', ('ChassisAdapter', 'setAvhSoftSwitch', None), ['RELEASE', 'PRESS']),
 ]
 COLORS = {'желтый': 9, 'голубой': 26, 'синий': 22, 'зеленый': 31, 'красный': 15,

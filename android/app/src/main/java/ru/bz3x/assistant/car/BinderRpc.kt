@@ -12,10 +12,14 @@ class Reply<out T>(val value: T?, val error: String?) {
 
 /** Вызовы Binder без .aidl-файлов: дескриптор и код берутся из [Aidl]. */
 object BinderRpc {
+    /** Исполнитель уже ответил «машина молчит»: запоздалая команда машине не уходит. */
+    private const val LATE = "отменено по времени"
+
     /** Обычный вызов: ждёт ответ и обязательно читает исключение сервиса. */
     fun <T> call(binder: IBinder?, rpc: Rpc, write: Parcel.() -> Unit = {}, read: Parcel.() -> T): Reply<T> {
         require(!rpc.oneway) { "${rpc.name}: oneway, нужен send" }
         if (binder == null) return Reply(null, "нет связи")
+        if (Thread.currentThread().isInterrupted) return Reply(null, LATE)
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         return guard(rpc) {
@@ -36,6 +40,7 @@ object BinderRpc {
     fun send(binder: IBinder?, rpc: Rpc, write: Parcel.() -> Unit = {}): Reply<Unit> {
         require(rpc.oneway) { "${rpc.name}: не oneway, нужен call" }
         if (binder == null) return Reply(null, "нет связи")
+        if (Thread.currentThread().isInterrupted) return Reply(null, LATE)
         val data = Parcel.obtain()
         return guard(rpc) {
             try {

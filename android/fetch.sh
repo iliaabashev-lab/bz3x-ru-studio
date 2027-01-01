@@ -46,6 +46,13 @@ cp "$ONNX" "$M/tts/model.onnx"
 cp "$D/tokens.txt" "$M/tts/"
 rm -rf "$APP/assets/espeak-ng-data" && cp -r "$D/espeak-ng-data" "$APP/assets/espeak-ng-data"
 
+# Имена ждёт код: Stt.kt и MouthV2.kt открывают ровно эти файлы (совпадение сверяет tools/validate.py). Настройки голоса
+# и частота (22050 Гц) вшиты в сам .onnx, поэтому соседний .onnx.json в APK не нужен.
+for F in "$M"/kws/{encoder.int8.onnx,decoder.onnx,joiner.int8.onnx,tokens.txt} "$M"/asr/{model.int8.onnx,tokens.txt} \
+         "$M"/tts/{model.onnx,tokens.txt} "$APP"/assets/espeak-ng-data/{phontab,phonindex,phondata,intonations,ru_dict}; do
+  [ -s "$F" ] || { echo "::error::нет файла модели $F" >&2; exit 1; }
+done
+
 find "$M" -type f -exec sha256sum {} \;
 du -sh "$APP/assets"
 rm -rf "$TMP"
