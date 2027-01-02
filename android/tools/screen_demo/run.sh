@@ -47,12 +47,13 @@ need "служба вернулась в список" "$(list)" "$KEYS:$SVC"
 scene night 6; shot guard; need "и переводит" "$([ "$(state labels)" -gt 10 ] && echo 1)" 1
 
 # Перезагрузка: настройки, служба и перевод на месте без единой команды.
+adb logcat -d -v time | grep -E "/Toy|ScreenDemo|FATAL|ANR in" | tail -400 > "$OUT/logcat-before.txt"
 adb reboot; sleep 10; boot; sleep 25
 need "после перезагрузки список служб тот же" "$(list)" "$KEYS:$SVC"
 adb shell wm size 1920x1080; adb shell wm density 240
 scene night 8; shot reboot; need "после перезагрузки перевод работает" "$([ "$(state labels)" -gt 10 ] && echo 1)" 1
 
-adb logcat -d -v time | grep -E " Toy|AndroidRuntime|ScreenDemo|FATAL" | tail -400 > "$OUT/logcat.txt"
+adb logcat -d -v time | grep -E "/Toy|AndroidRuntime|ScreenDemo|FATAL" | tail -400 > "$OUT/logcat.txt"
 need "падений нет" "$(grep -c "FATAL EXCEPTION" "$OUT/logcat.txt")" 0
 adb shell dumpsys gfxinfo $TOY | head -30 > "$OUT/gfx.txt"; adb shell top -b -n 1 | grep -m1 bz3x >> "$OUT/gfx.txt"
 python3 "$(dirname "$0")/check.py" "$OUT" | tee -a "$OUT/report.txt"; [ "${PIPESTATUS[0]}" = 0 ] || OK=1

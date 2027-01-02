@@ -128,6 +128,8 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
     private val proved = HashSet<String>()
     /** Отпечаток не сошёлся: перевод такого окна убран до второй сверки, по самим иероглифам. */
     private val doubted = HashSet<String>()
+    /** Сколько снимков подряд прежний экран под диалогом не узнан. */
+    private val misses = HashMap<String, Int>()
     /** Во сколько раз темнеет экран под окном с таким именем: «приложение/класс». Хранится на диске. */
     private val veils = HashMap<String, Float>()
     private var veilsDirty = false
@@ -273,7 +275,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
                         solid += win
                         epoch++
                         layer.drop { it.app && it.win != win }
-                        work.post { rights.retainAll(setOf(win)); memory.keys.retainAll(rights); prints.keys.retainAll(rights); proved.clear(); doubted.clear() }
+                        work.post { rights.retainAll(setOf(win)); memory.keys.retainAll(rights); prints.keys.retainAll(rights); proved.clear(); doubted.clear(); misses.clear() }
                     }
                 }
                 plan(0, true)
@@ -762,11 +764,14 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
             override fun onSuccess(s: AccessibilityService.ScreenshotResult) {
                 val buffer = s.hardwareBuffer
                 var bmp: Bitmap? = null
+                var same = true
                 try {
                     val hw = Bitmap.wrapHardwareBuffer(buffer, s.colorSpace)
                     bmp = hw?.copy(Bitmap.Config.ARGB_8888, false)
                     hw?.recycle()
-                    if (bmp != null && mark == epoch && !closed) study(bmp, drawn)
+                    // Окно открылось, пока снимок делался: его точки нельзя принять за прежний экран.
+                    same = mark == epoch && shape == form()
+                    if (bmp != null && same && !closed) study(bmp, drawn)
                 } catch (t: Throwable) {
                     Journal.w("screen", "цвета экрана: $t")
                 } finally {
@@ -775,7 +780,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
                 }
                 if (closed) return
                 // Пока снимок делался, экран сменился: цвета подхватит новый проход.
-                if (mark != epoch) plan(0) else settle(labels)
+                if (mark != epoch || !same) plan(0) else settle(labels)
             }
 
             override fun onFailure(code: Int) {
@@ -785,6 +790,16 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
                 settle(labels)
             }
         })
+    }
+
+    /** Какие окна стоят на экране прямо сейчас. */
+    private fun form(): List<Pair<Int, Box>> {
+        val windows = svc.windows
+        try {
+            return windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }.map { frame(it) }.map { it.id to it.box }
+        } finally {
+            for (w in windows) w.recycle()
+        }
     }
 
     private fun study(bmp: Bitmap, drawn: Set<Label>) {
@@ -830,11 +845,16 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
             val id = l.plane.id
             val k = trace(bmp, l.plane, l.covers, drawn, at)
             when {
-                k != null -> { shade(front, k); proved += pair(id); doubted -= pair(id) }
+                k != null -> { shade(front, k); proved += pair(id); doubted -= pair(id); misses -= pair(id) }
                 // Перевод на экране, и отпечаток не сошёлся. Он убирается, следующий снимок ищет под ним иероглифы.
                 doubted.add(pair(id)) && drawn.any { it.plane.id == id } -> proved -= pair(id)
+                // Диалог ещё выезжает или темнеет: один неудачный снимок ничего не значит, перевод пока не рисуется.
+                misses.merge(pair(id), 1, Int::plus)!! < MISSES -> {}
                 // Под окном уже другой экран: прежние надписи к нему не относятся.
-                else -> { rights -= id; memory -= id; plan(0, true) }
+                else -> {
+                    Journal.w("screen", "под окном ${front.name.ifEmpty { front.pkg }} другой экран, прежний перевод забыт: надписей ${l.plane.words.size}, отпечаток ${if (prints[id] == null) "не снят" else if (fresh(l.plane)) "не сошёлся" else "устарел"}")
+                    rights -= id; memory -= id; plan(0, true)
+                }
             }
         }
     }
@@ -1067,6 +1087,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         private const val VEILS = "screen_veils.tsv"
         private const val TRIES = 4
         private const val WEAK = 3
+        private const val MISSES = 4
         /** Снимок ради одного отпечатка делается не чаще. */
         private const val PRINT_GAP = 3000L
         /** После того как кадр без перевода нарисован, экрану нужно ещё несколько кадров, чтобы его показать. */
