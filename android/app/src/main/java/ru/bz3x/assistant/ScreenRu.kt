@@ -27,6 +27,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.util.Log
 import android.view.Display
 import android.view.View
 import android.view.WindowManager
@@ -659,6 +660,8 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         if (blind || wait > PATIENCE) unknown.filter { it.style == null && it.face == null && (blind || it.word.exact || it.word.ink != it.word.box) }.forEach(::provisional)
         next.values.filter { it.style == null && it.tries >= TRIES }.forEach(::provisional)
         show(next)
+        trail { "окна " + scene?.layers.orEmpty().joinToString(" ") { "${it.plane.id}${if (it.kept) "*" else ""}:${it.plane.words.size}" } + ", показано ${next.values.count { it.drawn }}, ждут: " +
+            next.values.filter { !it.drawn }.joinToString { "${it.word.ru}[${if (it.style == null) "нет цвета" else if (it.hidden) "закрыта" else "спорная"} ${it.tries}]" } }
         val s = scene
         val check = s != null && (s.doubt != null || s.layers.any { it.kept && pair(it.plane.id) !in proved })
         val need = unknown.isNotEmpty() || check || recolor && next.isNotEmpty() || next.values.any { it.hidden && it.tries < TRIES || it.drawn && (if (it.kept) it.guess && it.redo else it.redo || !it.checked) } || bare.any { it.style == null } || contested(next.values).isNotEmpty()
@@ -668,6 +671,9 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         val stale = s.layers.filter { !it.kept && it.plane.kind == Kind.APP && it.plane.words.isNotEmpty() && !fresh(it.plane) }
         if (stale.isNotEmpty()) shot(max(max(wait, SETTLE_MS), stale.minOf { printed[it.plane.id]?.second ?: 0L } + PRINT_GAP - now))
     }
+
+    /** Подробный журнал для разбора: adb shell setprop log.tag.ToyScreen DEBUG, потом adb logcat -s ToyScreen. */
+    private inline fun trail(text: () -> String) { if (Log.isLoggable("ToyScreen", Log.DEBUG)) Log.d("ToyScreen", text()) }
 
     private fun sign(p: Plane) = p.words.fold(1) { h, w -> (h * 31 + w.text.hashCode()) * 31 + w.box.hashCode() }
 
@@ -864,6 +870,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
             val gone = k == null && pair(id) !in proved && kept.getOrNull(n + 1)?.let { b ->
                 glyphs(bmp, b.plane, l.covers + Stack.around(l.plane.box, Box(0, 0, bmp.width, bmp.height)), drawn) != null
             } == true
+            trail { "под окном ${front.id} окно $id: ${if (k != null) "узнано, затемнение $k" else if (gone) "закрыто" else "не узнано, раз ${(strangers[pair(id)] ?: 0) + 1}"}" }
             when {
                 k != null -> { shade(front, k); proved += pair(id); doubted -= pair(id); strangers -= pair(id) }
                 // Перевод на экране, и отпечаток не сошёлся. Он убирается, следующий снимок ищет под ним иероглифы.

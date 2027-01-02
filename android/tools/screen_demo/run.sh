@@ -27,6 +27,7 @@ for s in day ru scroll color night panel dialog veil quick; do scene $s 3; shot 
 scene night 3; adb shell input tap 190 278; sleep 2; shot tab-zh
 
 adb shell settings put secure enabled_accessibility_services "$KEYS:$SVC"; adb shell settings put secure accessibility_enabled 1
+adb shell setprop log.tag.ToyScreen DEBUG
 tr_ true; sleep 3
 need "служба CarUi подключена" "$(state carui)" 1
 look() { scene "$1" "${3:-6}"; shot "$2"; say "$2: надписей $(state labels), без перевода $(state missed)"; }
@@ -47,7 +48,7 @@ need "служба вернулась в список" "$(list)" "$KEYS:$SVC"
 scene night 6; shot guard; need "и переводит" "$([ "$(state labels)" -gt 10 ] && echo 1)" 1
 
 # Перезагрузка: настройки, служба и перевод на месте без единой команды.
-adb logcat -d -v time | grep -E "/Toy|ScreenDemo|FATAL|ANR in" | tail -400 > "$OUT/logcat-before.txt"
+adb logcat -d -v time | grep -E "/Toy|ScreenDemo|FATAL|ANR in" | grep -v " car: " | tail -900 > "$OUT/logcat-before.txt"
 adb reboot; sleep 10; boot; sleep 25
 need "после перезагрузки список служб тот же" "$(list)" "$KEYS:$SVC"
 adb shell wm size 1920x1080; adb shell wm density 240
