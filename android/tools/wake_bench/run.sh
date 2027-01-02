@@ -29,6 +29,16 @@ for PART in dev test; do
 done
 ls -la "$SPEECH"
 
-kotlinc -nowarn -include-runtime -d "$TMP/bench.jar" "$HERE"/stub/*.kt "$HERE/Bench.kt" "$SRC"/com/k2fsa/sherpa/onnx/*.kt \
+MORE=()
+if [ -n "${TUNE:-}" ]; then
+  # Подбор настроек: нужен ещё искатель слова той же библиотеки, приложение им не пользуется.
+  get "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v$VER/sherpa-onnx/kotlin-api/KeywordSpotter.kt" "$TMP/KeywordSpotter.kt"
+  MORE=("$TMP/KeywordSpotter.kt" "$HERE/Tune.kt"); cp "$TMP/KeywordSpotter.kt" "$OUT/"
+fi
+kotlinc -nowarn -include-runtime -d "$TMP/bench.jar" "${MORE[@]}" "$HERE"/stub/*.kt "$HERE/Bench.kt" "$SRC"/com/k2fsa/sherpa/onnx/*.kt \
   "$SRC"/ru/bz3x/assistant/voice/{Dsp,WakeEar,WakeWord}.kt
+if [ -n "${TUNE:-}" ]; then
+  java -Xmx6g -Djava.library.path="$SO" -cp "$TMP/bench.jar" TuneKt android/app/src/main/assets/models "$TMP/voices" "$SPEECH" "$OUT/tune.tsv"
+  gzip -f "$OUT/tune.tsv"; exit 0
+fi
 java -Xmx5g -Djava.library.path="$SO" -cp "$TMP/bench.jar" BenchKt android/app/src/main/assets/models "$TMP/voices" "$SPEECH" "$OUT/wake.txt"

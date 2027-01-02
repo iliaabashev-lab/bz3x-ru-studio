@@ -23,6 +23,8 @@ jobs:
       - name: Модели
         run: bash android/fetch.sh > "$RUNNER_TEMP/fetch.txt"
       - name: Голоса, шум, живая речь
+        env:
+          TUNE: ${{ contains(github.event.head_commit.message, '[подбор]') && '1' || '' }}
         run: bash android/tools/wake_bench/run.sh "$RUNNER_TEMP/wake" 2>&1 | tee "$RUNNER_TEMP/wake.log"
         shell: bash
       - name: Отчёт в ветку wake-log

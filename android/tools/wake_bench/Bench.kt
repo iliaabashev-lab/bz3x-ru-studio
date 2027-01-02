@@ -13,6 +13,7 @@ import ru.bz3x.assistant.voice.WakeWord
 import java.io.File
 import java.util.Random
 import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.pow
 import kotlin.math.sqrt
@@ -77,6 +78,18 @@ val TRAPS = listOf(
     "Тогда давай завтра.", "То холодно, то жарко.", "Толком никто не объяснил.", "Танцуй, пока молодой.", "Чай или кофе?", "Там стоит знак.", "Достой до конца.", "Строй стоит на плацу.", "С той поры прошло пять лет.",
 )
 
+/** Каждая фраза каждым голосом в каждом темпе: фраза, кто говорит, звук 16 кГц. */
+fun speakAll(pool: ExecutorService, voices: List<File>, texts: List<String>, speeds: List<Float>) = voices.flatMap { dir ->
+    val onnx = dir.listFiles()!!.first { it.name.endsWith(".onnx") }.path
+    speeds.map { speed ->
+        pool.submit(Callable {
+            val tts = OfflineTts(null, OfflineTtsConfig(OfflineTtsModelConfig(vits = OfflineTtsVitsModelConfig(model = onnx, tokens = "$dir/tokens.txt", dataDir = "$dir/espeak-ng-data"), numThreads = 1)))
+            texts.map { t -> val g = tts.generate(t, 0, speed); Triple(t, "${dir.name.removePrefix("vits-piper-ru_RU-").removeSuffix("-medium")} x$speed", Resampler(g.sampleRate).let { r -> r.process(g.samples + FloatArray(4000)) }) }
+                .also { tts.release() }
+        })
+    }
+}.flatMap { it.get() }
+
 fun main(a: Array<String>) {
     val models = a[0]; val report = File(a[3])
     val voices = File(a[1]).listFiles()!!.filter { it.isDirectory }.sortedBy { it.name }
@@ -85,16 +98,7 @@ fun main(a: Array<String>) {
     val exacts = ThreadLocal.withInitial { ExactEar(null, models) }
 
     // Речь: каждая фраза каждым голосом в трёх темпах.
-    fun speak(texts: List<String>) = voices.flatMap { dir ->
-        val onnx = dir.listFiles()!!.first { it.name.endsWith(".onnx") }.path
-        listOf(0.9f, 1.0f, 1.25f).map { speed ->
-            pool.submit(Callable {
-                val tts = OfflineTts(null, OfflineTtsConfig(OfflineTtsModelConfig(vits = OfflineTtsVitsModelConfig(model = onnx, tokens = "$dir/tokens.txt", dataDir = "$dir/espeak-ng-data"), numThreads = 1)))
-                texts.map { t -> val g = tts.generate(t, 0, speed); Triple(t, "${dir.name.removePrefix("vits-piper-ru_RU-").removeSuffix("-medium")} x$speed", Resampler(g.sampleRate).let { r -> r.process(g.samples + FloatArray(4000)) }) }
-                    .also { tts.release() }
-            })
-        }
-    }.flatMap { it.get() }
+    fun speak(texts: List<String>) = speakAll(pool, voices, texts, listOf(0.9f, 1.0f, 1.25f))
 
     val rooms = listOf("тихо" to -40.0, "город, шум −15 дБ" to -15.0, "трасса, шум −8 дБ" to -8.0, "трасса с окном, шум −3 дБ" to -3.0)
     val calls = speak(CALLS); val traps = speak(TRAPS)
