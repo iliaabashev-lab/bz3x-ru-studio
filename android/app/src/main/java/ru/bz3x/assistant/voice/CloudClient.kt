@@ -72,22 +72,17 @@ class CloudClient(private val ctx: Context) : CloudPort {
         try { net.execute { c.disconnect() } } catch (_: RejectedExecutionException) { c.disconnect() }
     }
 
-    /** Тихий запрос, пока водитель ещё говорит: к концу фразы адрес найден и TLS готов. */
+    private val dial = Dial(net) {
+        val c = open("/v2/health")
+        c.requestMethod = "GET"
+        drain(c)
+    }
+
+    private fun warm() = SystemClock.elapsedRealtime() - usedAt < WARM_MS
+
+    /** Тихий дозвон, пока водитель ещё говорит: к концу фразы адрес найден и TLS готов. */
     override fun prewarm() {
-        if (Prefs.token.isBlank() || SystemClock.elapsedRealtime() - usedAt < WARM_MS || !online()) return
-        usedAt = SystemClock.elapsedRealtime()
-        try {
-            net.execute {
-                try {
-                    val c = open("/v2/health")
-                    c.requestMethod = "GET"
-                    drain(c)
-                } catch (_: IOException) {
-                    usedAt = NEVER
-                }
-            }
-        } catch (_: RejectedExecutionException) {
-        }
+        if (Prefs.token.isNotBlank() && !warm() && online()) dial.start()
     }
 
     /** Сеть сменилась: прошлое соединение не в счёт. */
@@ -118,6 +113,8 @@ class CloudClient(private val ctx: Context) : CloudPort {
 
     /** [cut]: номер отмены на начало разговора; null: фоновый запрос, кнопкой не рвётся. */
     private fun post(path: String, body: ByteArray, cut: Int?, readMs: Int = READ_MS): Answer {
+        // Соединения нет или оно остыло: сначала дозвон, он не зависает на одной неудачной попытке.
+        if (!warm()) dial.ready(DIAL_MS)
         val started = SystemClock.elapsedRealtime()
         try {
             return once(path, body, cut, readMs)
@@ -143,6 +140,7 @@ class CloudClient(private val ctx: Context) : CloudPort {
             c.outputStream.use { it.write(body) }
             return drain(c)
         } catch (e: IOException) {
+            usedAt = NEVER
             c.disconnect()
             throw e
         } finally {
@@ -318,6 +316,7 @@ class CloudClient(private val ctx: Context) : CloudPort {
     companion object {
         const val NET = "нет связи"
         private const val CONNECT_MS = 2_500
+        private const val DIAL_MS = 2_500L
         /** Не меньше TOTAL в worker/index.js плюс секунда: сверяет android/tools/validate.py. */
         private const val READ_MS = 8_000
         private const val MARGIN_MS = 1_000

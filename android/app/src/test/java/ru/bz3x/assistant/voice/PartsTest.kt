@@ -96,4 +96,24 @@ class PartsTest {
             assertTrue("$rate: без перегрузки", whole.all { Math.abs(it) <= 1.02f })
         }
     }
+
+    @Test fun hungConnectionIsOvertakenByTheNext() {
+        val net = java.util.concurrent.Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
+        val hang = java.util.concurrent.CountDownLatch(1)
+        val n = java.util.concurrent.atomic.AtomicInteger()
+        val d = Dial(net, 60, 5) { if (n.incrementAndGet() <= 2) { hang.await(); throw java.io.IOException("поздно") } }
+        val from = System.nanoTime()
+        val first = d.start()
+        assertTrue("идущий дозвон не повторяется", first === d.start())
+        assertTrue(d.ready(3_000))
+        assertTrue("два зависших не держат", (System.nanoTime() - from) / 1_000_000 < 1_500)
+        assertEquals(3, n.get())
+        hang.countDown()
+        val bad = java.util.concurrent.atomic.AtomicInteger()
+        assertFalse(Dial(net, 5, 4) { bad.incrementAndGet(); throw java.io.IOException("нет сети") }.ready(3_000))
+        assertEquals(4, bad.get())
+        assertFalse("дольше срока не ждём", Dial(net, 30, 2) { Thread.sleep(2_000) }.ready(100))
+        net.shutdownNow()
+        assertFalse("служба закрыта", Dial(net) {}.ready(100))
+    }
 }

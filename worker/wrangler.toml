@@ -3,14 +3,21 @@
 #   npx wrangler secret put TOY_TOKEN
 name = "toy"
 main = "index.js"
-compatibility_date = "2026-09-01"
+compatibility_date = "2026-12-07"
 workers_dev = true
+preview_urls = false
 # Переменные и секреты, заданные в панели Cloudflare, при деплое не стираются.
 keep_vars = true
 
 [ai]
 binding = "AI"
 
+# Воркер всегда работает во Франкфурте. Без этого часть запросов из России Cloudflare исполняет в Гонконге, а там
+# Gemini недоступен: пропадали и голос, и ответы. Проверка: заголовок ответа cf-placement.
+[placement]
+region = "gcp:europe-west3"
+
 # [vars]
-# GEMINI_MODEL = "gemini-2.5-flash"
+# GEMINI_MODEL = "gemini-3.5-flash-lite"
+# GEMINI_SEARCH_MODEL = ""   # поиск Google, нужен ключ с этой услугой; бесплатному ключу закрыт
 # GEMINI_TTS_VOICE = "Algenib"

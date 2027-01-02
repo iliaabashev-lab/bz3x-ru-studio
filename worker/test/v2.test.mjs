@@ -22,8 +22,10 @@ function net(o={}){const calls=[];
    return Response.json({candidates:[{content:{parts:[{text:r.text}]},groundingMetadata:r.grounded?{groundingChunks:[{}]}:undefined}]});}
   if(u.includes('geocoding-api'))return Response.json(o.geo||{results:[{latitude:55.75,longitude:37.62,name:'Москва',population:10381222}]});
   if(u.includes('api.open-meteo.com'))return o.meteo===null?new Response('',{status:500}):Response.json(o.meteo||meteo);
+  if(u.includes('api.coinbase.com'))return o.coin?Response.json({data:{amount:o.coin}}):new Response('',{status:500});
   if(u.includes('cbr-xml-daily'))return o.cbr===null?new Response('',{status:500}):Response.json(o.cbr||{Date:'2027-01-01T11:30:00+03:00',Valute:{USD:{Value:92.5,Nominal:1},EUR:{Value:100.123,Nominal:1},CNY:{Value:12.7,Nominal:1}}});
-  if(u.includes('wikipedia.org'))return Response.json({});
+  if(u.includes('wikipedia.org'))return Response.json(o.wiki?o.wiki(decodeURIComponent(u.split('gsrsearch=')[1])):{});
+  if(/tass\.ru|ria\.ru|lenta\.ru/.test(u))return new Response(o.feed?o.feed(u):'');
   if(u.includes('bing.com/search'))return new Response(o.bw||'');
   if(u.includes('bing.com/news'))return new Response(o.bn||'');
   if(u.includes('lite.duckduckgo'))return new Response(o.dl||'');
@@ -75,15 +77,53 @@ test('свежий вопрос: ответ только из найденног
  assert.equal(empty.b.reply,NO);
  const none=await say('кто выиграл вчера матч Зенит Спартак',{bw,gen:()=>({text:NO+'.'})});assert.equal(none.b.reply,NO);});
 
-test('поиск Google: берётся 2.5 Flash-Lite, без responseMimeType; 429 запоминается и не повторяется',async()=>{
- const models=['gemini-2.5-flash-lite','gemini-3.5-flash-lite'];let b1=null;
- const a=await say('кто сейчас президент Франции',{models,gen:(m,b)=>{b1=b1||{m,b};return {text:'Вот ответ:\n```json\n{"transcript":"кто сейчас президент Франции","reply":"По данным на январь 2027 года, имя из поиска.","actions":[],}\n```',grounded:true};}});
- assert.equal(b1.m,'gemini-2.5-flash-lite');assert.ok(b1.b.tools[0].google_search);assert.equal(b1.b.generationConfig.responseMimeType,undefined);
+test('поиск Google: включается только переменной, без responseMimeType; 429 запоминается и не повторяется',async()=>{
+ const G='gemini-3.8-flash',E={...ENV,GEMINI_SEARCH_MODEL:G},models=['gemini-3.5-flash-lite',G];let b1=null;
+ const off=await say('назови столицу России',{models});assert.ok(asked(off.calls).every(x=>!x.body.tools),'бесплатному ключу поиск Google закрыт');
+ assert.ok(asked(off.calls)[0].u.includes('/gemini-3.5-flash-lite:'),'первой идёт модель, открытая новым ключам');
+ const a=await say('кто сейчас президент Франции',{models,gen:(m,b)=>{b1=b1||{m,b};return {text:'Вот ответ:\n```json\n{"transcript":"кто сейчас президент Франции","reply":"По данным на январь 2027 года, имя из поиска.","actions":[],}\n```',grounded:true};}},{},E);
+ assert.equal(b1.m,G);assert.ok(b1.b.tools[0].google_search);assert.equal(b1.b.generationConfig.responseMimeType,undefined);
  assert.equal(a.b.src,'google');assert.equal(a.b.reply,'По данным на январь 2027 года, имя из поиска.');
  const gen=(m,b)=>b.tools?{status:429}:{text:'{"reply":"Москва, столица России","actions":[]}'};
- const c=await say('назови столицу России',{models,gen});assert.equal(c.b.reply,'Москва, столица России');
- const calls=net({models,gen});await c.w.fetch(req('/v2/turn',{...base,local_transcript:'назови столицу Италии'}),ENV);
- const again=asked(calls).filter(x=>x.body.tools&&x.u.includes('2.5-flash-lite'));assert.equal(again.length,0);});
+ const c=await say('назови столицу России',{models,gen},{},E);assert.equal(c.b.reply,'Москва, столица России');
+ const calls=net({models,gen});await c.w.fetch(req('/v2/turn',{...base,local_transcript:'назови столицу Италии'}),E);
+ const again=asked(calls).filter(x=>x.body.tools);assert.equal(again.length,0);});
+
+test('в найденном нет ответа: один точный поиск по запросу модели, потом честный отказ',async()=>{
+ const q='кто победил на последних выборах президента сша',bn=rss('Выборы президента в Сербии'),about='Президентские выборы в США 2024',seen=[];
+ const wiki=x=>{seen.push(x);return x===about?{query:{pages:{2:{index:2,title:'Вторая',extract:'вторая статья'},1:{index:1,title:about,extract:'Победу одержал Дональд Трамп, 5 ноября 2024 года.'}}}}:{};};
+ const gen=(m,b)=>{const t=b.contents.at(-1).parts[0].text;return {text:t.includes('Победу одержал')?'Дональд Трамп, выборы прошли 5 ноября 2024 года.':t.includes('«ПОИСК: »')?'ПОИСК: '+about:NO+'.'};};
+ const a=await say(q,{bn,wiki,gen});assert.equal(a.b.reply,'Дональд Трамп, выборы прошли 5 ноября 2024 года.');assert.equal(a.b.src,'web');assert.deepEqual(seen,[q,about]);assert.equal(asked(a.calls).length,2);
+ const last=JSON.stringify(asked(a.calls)[1].body);assert.ok(last.indexOf('Победу одержал')<last.indexOf('вторая статья'),'статьи идут по порядку поиска');
+ const b=await say(q,{bn,gen:()=>({text:'ПОИСК: '+about})});assert.equal(b.b.reply,NO,'просьба о поиске вслух не звучит');assert.ok(asked(b.calls).length<=2);});
+
+test('день месяца словом: звучит порядковым числом',async()=>{
+ const a=await say('какие сегодня главные новости',{bn:rss('Заметка'),gen:()=>({text:'Два января прошёл парад, а тридцать один декабря был салют. Двадцать два января будет матч, ему два года.'})},{tts:true});
+ assert.equal(a.b.reply,'2 января прошёл парад, а 31 декабря был салют. 22 января будет матч, ему два года.');
+ assert.match(JSON.stringify(spoke(a.calls)[0].body),/Второго января прошёл парад, а тридцать первого декабря был салют. Двадцать второго января/i);});
+
+test('новости: несколько источников, «данных нет» внутри новости не отказ',async()=>{
+ const item=(n,i)=>'<item><title>'+n+' заметка '+i+'</title><link>https://'+n+'/'+i+'</link><description>текст</description><pubDate>Fri, 01 Jan 2027 1'+i+':00:00 GMT</pubDate></item>',feed=u=>{const n=/tass\.ru|ria\.ru|lenta\.ru/.exec(u)[0];return '<rss>'+[0,1,2,3,4].map(i=>item(n,i)).join('')+'</rss>';};
+ let prompt='';const text='В Дубае произошли взрывы, данных о пострадавших нет. В Москве открыли станцию метро.';
+ const a=await say('какие сегодня главные новости',{feed,gen:(m,b)=>{prompt=b.contents.at(-1).parts[0].text;return {text};}});
+ assert.equal(a.b.reply,text);assert.match(prompt,/две или три разные/);
+ for(const n of ['tass.ru','ria.ru','lenta.ru'])assert.equal(prompt.split(n+' заметка').length-1,3,n);
+ assert.ok(a.b.ms>=0);});
+
+test('цена биткоина: живая цифра без модели, источник молчит: обычный поиск',async()=>{
+ const a=await say('сколько сейчас стоит биткоин',{coin:'46965.51'});assert.equal(a.b.reply,'Биткоин сейчас стоит примерно 47000 долларов');assert.equal(a.b.src,'coinbase');assert.equal(asked(a.calls).length,0);
+ assert.equal((await say('курс эфириума',{coin:'1541.41'})).b.reply,'Эфириум сейчас стоит примерно 1541 доллар');
+ const b=await say('сколько сейчас стоит биткоин',{gen:()=>({text:NO+'.'})});assert.equal(b.b.reply,NO);
+ const c=await say('сколько стоил биткоин год назад',{coin:'46965.51',gen:()=>({text:NO+'.'})});assert.notEqual(c.b.src,'coinbase');});
+
+test('погода в своём городе, названном вслух: модель не нужна; чужой город уходит модели',async()=>{
+ for(const q of ['какая сейчас погода в Глазове','Какая завтра погода в городе Глазов?']){const a=await say(q);assert.equal(asked(a.calls).length,0,q);assert.equal(a.b.src,'open-meteo');}
+ const b=await say('какая погода в Москве',{gen:()=>({text:'{"reply":"","actions":[{"name":"get_weather","city":"Москва","day":"today"}]}'})});assert.equal(asked(b.calls).length,1);assert.match(b.b.reply,/Москв/);});
+
+test('разбор жалобы: источники видны только с ключом приложения',async()=>{
+ const get=async token=>{net({bn:rss('Заметка')});const w=await load();return (await w.fetch(new Request('https://toy.example/v2/health?probe=1&q=заметка',{headers:token?{Authorization:'Bearer '+token,'X-Device-Id':'dev-0001-abcd','X-Toy-Client':'toy-android/2.0.0'}:{}}),ENV)).json();};
+ const a=await get(TOKEN);assert.equal(a.sources.bing_news.items,1);assert.match(a.steps[0].text,/Заметка/);assert.ok(a.google['gemini-3.5-flash-lite']);
+ const b=await get('');assert.equal(b.sources,undefined);assert.equal(b.ok,true);});
 
 test('звук уходит в модель одним запросом, без Whisper',async()=>{let parts=null;
  const a=await say('',{gen:(m,b)=>{parts=parts||b.contents.at(-1).parts;return {text:'{"transcript":"закрой окна и включи подогрев","reply":"Закрываю окна и включаю подогрев","actions":[{"name":"window","value":0,"zone":"all"},{"name":"seat_heat","value":2}]}'};}},{audio_b64:WAVB});
@@ -147,7 +187,7 @@ test('речь: рабочий способ запоминается, подач
 
 test('норма голоса: модели по очереди, срок отдыха честный',async()=>{
  const only=ok=>m=>m===ok?{d:voiced()}:{status:429,d:minute};
- for(const [ok,keep] of [[FLASH,'1'],[P31,'0'],[P25,'0']]){net({say:only(ok)});const r=await (await load()).fetch(req('/v2/tts',{text:'Окно открыто'}),ENV);assert.equal(r.status,200,ok);assert.equal(r.headers.get('X-Toy-Voice'),'gemini/Algenib');assert.equal(r.headers.get('X-Toy-Keep'),keep,'вечно хранится только голос основных моделей');}
+ for(const [ok,keep] of [[FLASH,'1'],[P31,'0'],[P25,'0']]){net({say:only(ok)});const r=await (await load()).fetch(req('/v2/tts',{text:'Окно открыто'}),ENV);assert.equal(r.status,200,ok);assert.equal(r.headers.get('X-Toy-Way').split('/')[0],ok);assert.equal(r.headers.get('X-Toy-Voice'),'gemini/Algenib');assert.equal(r.headers.get('X-Toy-Keep'),keep,'вечно хранится только голос основных моделей');}
  const calls=net({say:()=>({status:429,d:minute})}),w=await load(),a=await w.fetch(req('/v2/tts',{text:'Окно открыто'}),ENV);assert.equal(a.status,429);assert.ok(+a.headers.get('Retry-After')>30&&+a.headers.get('Retry-After')<=37);assert.equal(spoke(calls).length,4);
  await w.fetch(req('/v2/tts',{text:'Окно открыто'}),ENV);assert.equal(spoke(calls).length,4,'до срока модели не дёргаются');
  const d=net({say:()=>({status:429,d:daily})}),b=await (await load()).fetch(req('/v2/tts',{text:'Окно открыто'}),ENV),left=+b.headers.get('Retry-After');assert.ok(left>=60&&left<=86600,'до полуночи в Калифорнии: '+left);assert.ok(d.length);
@@ -159,7 +199,7 @@ test('пачка фраз: один запрос, длинные паузы, о�
  const raw=voiced(),calls=net({say:()=>({d:raw})}),w=await load(),r=await w.fetch(req('/v2/tts',{texts:['Хорошо, ставлю 22°','Сейчас открою окно.','Конечно, включаю Wi-Fi']}),ENV);
  assert.equal(r.status,200);assert.equal(r.headers.get('X-Toy-Keep'),'1');assert.equal(r.headers.get('X-Toy-Voice'),'gemini/Algenib');assert.deepEqual(await r.json(),raw);
  const s=spoke(calls);assert.equal(s.length,1);assert.equal(s[0].body.model,FLASH,'запас не тратит норму первой живой модели');
- assert.equal(s[0].body.input[0].content[0].text,'Хорошо, ставлю двадцать два градуса. <long pause> Сейчас открою окно. <long pause> Конечно, включаю вай-фай.');
+ assert.equal(s[0].body.input[0].content[0].text,'Хорошо, ставлю двадцать два градуса.\n\n<long pause>\n\nСейчас открою окно.\n\n<long pause>\n\nКонечно, включаю вай-фай.');
  const q=net({say:()=>({status:429,d:daily})}),no=await (await load()).fetch(req('/v2/tts',{texts:['Окно открыто']}),ENV);assert.equal(no.status,429);assert.ok(+no.headers.get('Retry-After')>=60);assert.equal(spoke(q).length,1,'старые модели запас не пишут');
  for(const bad of [[],['Да',''],Array(17).fill('Да'),[null]])assert.equal((await w.fetch(req('/v2/tts',{texts:bad}),ENV)).status,400);
  assert.equal((await w.fetch(req('/v2/tts',{text:'  '}),ENV)).status,400);
@@ -231,9 +271,9 @@ test('зависшая сеть: ответ приходит раньше, че�
  const c=await timed('/v2/turn',{...q,local_transcript:'расскажи про жирафа',budget_ms:3000},{...ENV,AI:stuck});assert.ok(c.ms<3300,'заняло '+c.ms);assert.equal(c.r.status,503);});
 
 test('поиск Google завис: отвечает обычная модель',async()=>{
- net({models:['gemini-2.5-flash-lite','gemini-2.5-flash']});const real=globalThis.fetch;
+ net({});const real=globalThis.fetch;
  globalThis.fetch=(u,i)=>String(i?.body||'').includes('google_search')?new Promise((_,no)=>i.signal.addEventListener('abort',()=>no(new Error('abort')))):real(u,i);
- const a=await timed('/v2/turn',{...base,local_transcript:'расскажи про жирафа'},ENV);assert.equal((await a.r.json()).reply,'Да');assert.ok(a.ms<3500,'заняло '+a.ms);});
+ const a=await timed('/v2/turn',{...base,local_transcript:'расскажи про жирафа'},{...ENV,GEMINI_SEARCH_MODEL:'gemini-3.8-flash'});assert.equal((await a.r.json()).reply,'Да');assert.ok(a.ms<3500,'заняло '+a.ms);});
 
 test('речь не выходит за общий срок: голос завис, ответ без звука приходит вовремя',async()=>{
  hangs(u=>!/interactions|-tts/.test(u));

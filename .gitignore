@@ -38,3 +38,4 @@ android/app/src/main/assets/models/
 android/app/src/main/assets/espeak-ng-data/
 android/local.properties
 *.jks
+worker/.wrangler/
