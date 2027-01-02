@@ -20,6 +20,9 @@ data class Style(
 class Grid(val x: Int, val y: Int, val w: Int, val h: Int, val px: IntArray) {
     val box = Box(x, y, x + w, y + h)
     operator fun get(sx: Int, sy: Int) = px[(sy - y) * w + (sx - x)]
+
+    /** Тот же кусок без затемнения в [k] раз. Цвет снимается с него: на тёмном снимке бледный текст подправило бы правило о контрасте. */
+    fun light(k: Float) = if (k >= 1f || k <= 0f) this else Grid(x, y, w, h, IntArray(px.size) { Tint.undim(px[it], k) })
 }
 
 /** Кем служит надпись на экране: от этого зависят начертание и запасные цвета. */

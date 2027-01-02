@@ -206,6 +206,16 @@ class TintTest {
         near(0xFF336699.toInt(), Tint.dim(Tint.undim(0xFF336699.toInt(), 0.7f), 0.7f))
     }
 
+    /** Бледный и синий текст под затемнением: цвет снимается как без него, правило о контрасте его не осветляет. */
+    @Test fun dimmedTextKeepsItsColour() {
+        val k = 0.4017f; val back = 0xFF22252E.toInt(); val b = Box(40, 20, 170, 50)
+        for (fg in listOf(0xFFA7A8AB.toInt(), 0xFF4DA3E8.toInt(), 0xFF6A6E78.toInt())) {
+            val s = Canvas(400, 80, Tint.dim(back, k)); s.glyphs(b, Tint.dim(fg, k))
+            val look = Tint.look(s.grid().light(k), word(b), b)!!
+            near(Tint.dim(back, k), Tint.dim(look.style.bg, k)); near(Tint.dim(fg, k), Tint.dim(look.style.fg, k))
+        }
+    }
+
     @Test fun dialogShade() {
         val a = Canvas(960, 540, night)
         for (i in 0 until 30) a.rect(Box(i * 31, 40 + i * 14, i * 31 + 60, 90 + i * 14), if (i % 2 == 0) blue else white)

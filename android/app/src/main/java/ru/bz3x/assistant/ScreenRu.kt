@@ -921,7 +921,10 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
     private fun glyphs(bmp: Bitmap, back: Plane, covers: List<Box>, drawn: Set<Label>, known: Float? = null): Float? {
         val patches = drawn.map { it.patch }
         val own = labels.values.filter { it.plane.id == back.id }.associateBy { key(it.word.box, it.word.text) }
-        val seen = ArrayList<Triple<Label?, Tint.Look?, Style?>>()
+        class Spot(val label: Label?, val word: Word, val grid: Grid, val style: Style?) {
+            fun look(k: Float) = Tint.look(grid.light(k), word, word.ink, emptyList())
+        }
+        val seen = ArrayList<Spot>()
         for (w in back.words) {
             val l = own[key(w.box, w.text)]
             if (known != null && (l == null || l.drawn || l.style?.sure == true)) continue
@@ -929,13 +932,16 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
             val word = l?.word ?: w
             if (!word.exact && word.ink == word.box || word.ink.seen(covers + patches) < 0.95f) continue
             val g = crop(bmp, word.ink.grow(6)) ?: continue
-            seen += Triple(l, Tint.look(g, word, word.ink, emptyList()), l?.style ?: styles.find(word, night()))
+            seen += Spot(l, word, g, l?.style ?: styles.find(word, night()))
             if (seen.size >= (if (known != null) 60 else 24)) break
         }
-        val k = known ?: Tint.under(seen.map { it.second to it.third }, veil()) ?: return null
+        val k = known ?: Tint.under(seen.map { it.look(1f) to it.style }, veil()) ?: return null
         // Цвета остальных берутся прямо отсюда: после затемнения получится ровно то, что на снимке.
-        for ((l, look, style) in seen) if (l != null && look != null && look.seen && style?.sure != true) {
-            l.style = look.style.copy(bg = Tint.undim(look.style.bg, k), fg = Tint.undim(look.style.fg, k), bg2 = Tint.undim(look.style.bg2, k), padL = 0, padR = 0, sure = false)
+        for (s in seen) {
+            val l = s.label ?: continue
+            if (s.style?.sure == true) continue
+            val look = s.look(k)?.takeIf { it.seen } ?: continue
+            l.style = look.style.copy(padL = 0, padR = 0, sure = false)
             l.redo = true
             l.guess = false
             fit(l)
