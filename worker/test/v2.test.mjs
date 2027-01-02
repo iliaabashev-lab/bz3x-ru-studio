@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {build} from '../words.mjs';
 
 const TOKEN='test-token-0123456789abcdef',ENV={GEMINI_API_KEY:'k',TOY_TOKEN:TOKEN};
 const NO='Извините, точных данных сейчас не нашёл',CANT='Извините, такого я не умею';
@@ -280,7 +281,9 @@ test('речь не выходит за общий срок: голос зави
  const a=await timed('/v2/turn',{...base,local_transcript:'какая погода',tts:true,budget_ms:3000},ENV),b=await a.r.json();
  assert.ok(a.ms<3300,'заняло '+a.ms);assert.match(b.reply,/^Сейчас/);assert.equal(b.audio_b64,null);});
 
-const shown=async(texts,gen,{w,env=ENV}={})=>{const calls=net({gen});w||=await load();const r=await w.fetch(req('/v2/screen',{texts}),env);return {status:r.status,b:await r.json(),calls,w,h:r.headers};};
+// Вычитка: fix правит русский текст пары; без него вычитка возвращает всё как было.
+const proof=(gen,fix=t=>t)=>gen&&((m,b)=>/корректор/.test(b?.systemInstruction?.parts[0].text)?{text:JSON.stringify(JSON.parse(b.contents[0].parts[0].text).map(([,t])=>fix(t)))}:gen(m,b));
+const shown=async(texts,gen,{w,env=ENV,fix}={})=>{const calls=net({gen:fix===null?gen:proof(gen,fix)});w||=await load();const r=await w.fetch(req('/v2/screen',{texts}),env);return {status:r.status,b:await r.json(),calls,w,h:r.headers};};
 test('экран: пачка надписей переводится одним запросом к лёгкой модели',async()=>{
  const zh=['座椅迎宾','剩余{1}公里','香氛浓度','张伟'],a=await shown(zh,()=>({text:'["«Приветствие»","Осталось {1} км","Сила аромата.",null]'}));
  assert.equal(a.status,200);assert.deepEqual(a.b.texts,['Приветствие','Осталось {1} км','Сила аромата',null]);
@@ -291,6 +294,15 @@ test('экран: пачка надписей переводится одним 
 test('экран: забытая моделью буква ё возвращается, правильные слова не меняются',async()=>{
  const a=await shown(['雨刮','座椅','账单','标记'],()=>({text:'["Чувствительность щеток","Подогрев включен, обогрев сиденья включена","Все счета","Черный, темная и ЗЕЛЕНЫЙ"]'}));
  assert.deepEqual(a.b.texts,['Чувствительность щёток','Подогрев включён, обогрев сиденья включена','Все счета','Чёрный, тёмная и ЗЕЛЁНЫЙ']);});
+
+test('экран: незнакомое слово уходит на вычитку до ответа, знакомые не проверяются второй раз',async()=>{
+ const zh=['请踩下制动踏板','座椅','充电口盖'],say=()=>({text:'["Выжмите пемель тормоза","Сиденье","Лючок зарядки"]'}),a=await shown(zh,say,{fix:t=>t.replace('пемель','педаль')});
+ assert.deepEqual(a.b.texts,['Выжмите педаль тормоза','Сиденье','Лючок зарядки']);
+ const g=asked(a.calls);assert.equal(g.length,2);assert.deepEqual(JSON.parse(g[1].body.contents[0].parts[0].text),[['请踩下制动踏板','Выжмите пемель тормоза']]);
+ assert.deepEqual((await shown(zh,say,{fix:()=>'Press brake'})).b.texts[0],'Выжмите пемель тормоза','негодная вычитка не оставляет иероглифы');
+ const b=await shown(zh.slice(0,1),(m,b)=>/корректор/.test(b.systemInstruction.parts[0].text)?{text:'не массив'}:{text:'["Выжмите пемель тормоза"]'},{fix:null});
+ assert.equal(b.status,503,'без вычитки опечатку запомнили бы навсегда');
+ assert.equal(readFileSync(new URL('../index.js',import.meta.url),'utf8').match(/const WORDS='([^']*)'/)[1],build(),'словарь изменился: node words.mjs');});
 
 test('экран: негодный перевод не показывается, кривая пачка не приклеивается к чужим кнопкам',async()=>{
  const a=await shown(['座椅','剩余{1}公里','灯光','空调'],()=>({text:'["座椅","Осталось много","http://x.ru свет","Climate"]'}));
