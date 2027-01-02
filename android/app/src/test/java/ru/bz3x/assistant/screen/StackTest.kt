@@ -84,40 +84,35 @@ class StackTest {
         val left = word("座椅", Box(100, 200, 200, 240))
         val right = word("运动", Box(1700, 240, 1760, 280))
         val full = app(1, 1, words = listOf(left, right))
-        fun read(vararg w: Word) = Plane(1, 1, Kind.APP, "app", Box(0, 0, 1280, 1080), words = w.toList(), body = screen)
-        assertEquals(listOf("座椅", "运动"), Stack.whole(read(left), full).words.map { it.text })
-        assertEquals(listOf("座椅", "运动"), Stack.whole(read(left), Stack.whole(read(left), full)).words.map { it.text })
-        val other = word("灯光", Box(100, 200, 200, 240))
-        assertEquals(listOf("灯光"), Stack.whole(read(other), full).words.map { it.text })
-        assertEquals(1, Stack.whole(app(1, 1, words = listOf(left)), full).words.size)
+        val open = Box(0, 0, 1280, 1080)
+        fun read(vararg w: Word) = app(1, 1, words = w.toList())
+        fun texts(p: Plane) = p.words.map { it.text }
+        assertEquals(listOf("座椅", "运动"), texts(Stack.whole(read(left), full, open)))
+        assertEquals(listOf("座椅", "运动"), texts(Stack.whole(read(left), Stack.whole(read(left), full, open), open)))
+        // Экран уже другой, или панели нет: прежние надписи не подмешиваются.
+        assertEquals(listOf("灯光"), texts(Stack.whole(read(word("灯光", Box(100, 200, 200, 240))), full, open)))
+        assertEquals(listOf("座椅"), texts(Stack.whole(read(left), full, screen)))
 
-        // Панель открывается: надписи под ней уже спрятаны, а границы экрана ещё прежние. Через миг доходят и границы.
-        val past = Past(); val early = past.read(app(1, 1, words = listOf(left)), full, 1_000)
-        assertEquals(1, early.words.size)
-        val under = past.read(read(left), early, 1_050)
-        assertEquals(listOf("座椅", "运动"), under.words.map { it.text })
-        // Панель закрыта, но границы ещё прежние: надпись читается снова и не удваивается.
-        assertEquals(2, past.read(read(left, right), under, 1_100).words.size)
+        // Панель открывается: надписи под ней уже спрятаны, а самой её в списке ещё нет. Через миг появляется и она.
+        val past = Past(); val early = past.read(read(left), full, screen, 1_000)
+        assertEquals(listOf("座椅"), texts(early))
+        val under = past.read(read(left), early, open, 1_050)
+        assertEquals(listOf("座椅", "运动"), texts(under))
+        // Панель закрыта, но в списке ещё стоит: надпись читается снова и не удваивается.
+        assertEquals(2, past.read(read(left, right), under, open, 1_100).words.size)
         // Надпись исчезла с экрана сама, а панель открыли позже: старая надпись не возвращается.
-        val late = Past(); val gone = late.read(app(1, 1, words = listOf(left)), full, 1_000)
-        assertEquals(1, late.read(read(left), gone, 5_000).words.size)
+        val late = Past(); val gone = late.read(read(left), full, screen, 1_000)
+        assertEquals(1, late.read(read(left), gone, open, 5_000).words.size)
     }
 
-    /** Панель закрыла правую часть экрана: Android 11 укоротил его границы, но целое окно и надписи под панелью не забыты. */
-    @Test fun screenUnderPanelStaysWhole() {
-        val whole = app(1, 1, words = listOf(word("运动", Box(1700, 240, 1760, 280))))
-        val cut = whole.moved(app(1, 1, Box(0, 0, 1280, 1080)))
-        assertEquals(Box(0, 0, 1280, 1080), cut.box)
-        assertEquals(screen, cut.body)
-        val panel = app(2, 2, Box(1280, 0, 1920, 1080))
-        val open = Stack.build(listOf(panel, cut), emptyList(), setOf(1, 2), screen).layers.last()
-        assertEquals(0f, open.plane.words[0].ink.seen(open.covers), 0f)
-        // Панель закрылась, открылся диалог: надпись видна и помнится.
-        val dialog = app(3, 3, Box(560, 320, 1360, 760))
-        val back = Stack.build(listOf(dialog), listOf(cut), setOf(1, 3), screen).layers.last()
-        assertTrue(back.kept)
-        assertEquals(1f, back.plane.words[0].ink.seen(back.covers), 0f)
-        // Взгляд только на место панели: остальной экран закрыт.
+    /** Открытая часть экрана под панелью и взгляд только на место панели. */
+    @Test fun sightUnderPanel() {
+        val home = app(1, 1); val panel = app(2, 2, Box(1280, 0, 1920, 1080)); val bar = app(7, 9, Box(0, 1008, 1920, 1080))
+        assertEquals(Box(0, 0, 1280, 1008), Stack.sight(home, listOf(home, panel, bar)))
+        assertEquals(screen, Stack.sight(home, listOf(home)))
+        // Диалог посередине ничего из рамки не вычитает: надписи вокруг него читаются.
+        assertEquals(screen, Stack.sight(home, listOf(home, app(3, 3, Box(560, 320, 1360, 760)))))
+        assertTrue(Stack.sight(home, listOf(home, app(4, 4))).empty)
         val only = Stack.around(panel.box, screen)
         assertEquals(1f, Box(1300, 10, 1900, 1000).seen(only), 0f)
         assertEquals(0f, Box(10, 10, 1200, 1000).seen(only), 0f)

@@ -391,7 +391,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
             for ((w, f) in own.zip(frames)) {
                 val old = reads[f.id]
                 val fresh = dirty.remove(f.id) || old == null || old.box != f.box || started - (readAt[f.id] ?: 0) > STALE_MS
-                val got = if (fresh) read(w, f, old ?: memory[f.id]) else old!!.moved(f)
+                val got = if (fresh) read(w, f, old ?: memory[f.id], Stack.sight(f, frames)) else old!!.moved(f)
                 // Окно не ответило или отдало пустоту, так бывает, пока над ним открывается диалог: секунду верим прежнему
                 // чтению, а в следующий проход спрашиваем снова.
                 val mute = fresh && got.words.isEmpty() && got.solid.isEmpty() && got.cards.isEmpty()
@@ -477,16 +477,15 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
 
     /** Узлы экрана берутся из общего запаса Android и возвращаются в него сразу, как прочитаны. */
     @Suppress("DEPRECATION")
-    private fun read(w: AccessibilityWindowInfo, f: Plane, old: Plane?): Plane {
+    private fun read(w: AccessibilityWindowInfo, f: Plane, old: Plane?, sight: Box): Plane {
         val root = w.root ?: return f
         try {
             val pkg = root.packageName?.toString().orEmpty()
             val kind = if (pkg == svc.packageName) Kind.OWN else if (Ink.camera(pkg)) Kind.CAMERA else f.kind
-            // Надписи, закрытые сейчас панелью, тоже запоминаются: её закроют, и под диалогом они понадобятся.
-            val body = Rect().also { root.getBoundsInScreen(it) }.box().let { b -> display()?.let(b::cut) ?: b }.join(f.box)
-            val r = Reading(body, old, (weak[f.id] ?: 0) >= WEAK)
+            val r = Reading(f.box, old, (weak[f.id] ?: 0) >= WEAK)
             if (kind != Kind.OWN && kind != Kind.KEYBOARD) visit(root, null, false, r, 0)
-            return past.read(Plane(f.id, f.layer, kind, pkg, f.box, f.focused, f.touch, r.cards, f.veil, r.words, r.solid, r.scrolls, f.seen, f.name, body), old, SystemClock.uptimeMillis()).also { p -> trail { "окно ${f.id}: место ${f.box}, целиком $body, прочитано ${r.words.size}, было ${old?.words?.size} целиком ${old?.body}, стало ${p.words.size}" } }
+            return past.read(Plane(f.id, f.layer, kind, pkg, f.box, f.focused, f.touch, r.cards, f.veil, r.words, r.solid, r.scrolls, f.seen, f.name), old, sight, SystemClock.uptimeMillis())
+                .also { p -> trail { "окно ${f.id}: открыто $sight из ${f.box}, прочитано ${r.words.size}, было ${old?.words?.size}, стало ${p.words.size}" } }
         } finally {
             root.recycle()
         }
@@ -600,7 +599,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
 
     private fun fit(l: Label) {
         val w = l.word
-        val place = Fit.place(w, l.plane.solid, l.plane.words, l.plane.body, l.style?.padL ?: 0, l.style?.padR ?: 0)
+        val place = Fit.place(w, l.plane.solid, l.plane.words, l.plane.box, l.style?.padL ?: 0, l.style?.padR ?: 0)
         val cell = Fit.cell(place, w.ink, l.free).let { if (l.plane.kind == Kind.CAMERA && w.button == null) Fit.near(it, w.ink) else it }
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
         paint.typeface = if (l.style?.bold == true) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
@@ -699,7 +698,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         l.redo = !blind && l.redos < 2
         l.guess = true
         l.checked = false
-        l.style = if (l.plane.kind == Kind.CAMERA) Tint.CHIP.copy(sure = false) else Tint.fallback(l.role, dark, scene?.layers?.any { it.plane.body.area > l.plane.body.area * 1.2 } == true, w.active, w.on)
+        l.style = if (l.plane.kind == Kind.CAMERA) Tint.CHIP.copy(sure = false) else Tint.fallback(l.role, dark, scene?.layers?.any { it.plane.box.area > l.plane.box.area * 1.2 } == true, w.active, w.on)
     }
 
     /** [shown]: позвать, когда кадр с этими надписями отдан на экран. */
@@ -847,7 +846,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         if (blackShots >= 2) for (l in labels.values) if (l.hidden) { l.hidden = false; l.tries = TRIES; provisional(l) }
         for (p in s.layers) {
             if (p.kept || p.plane.kind != Kind.APP) continue
-            val print = Tint.print(p.plane.body, p.covers + patches, at)
+            val print = Tint.print(p.plane.box, p.covers + patches, at)
             printed[p.plane.id] = sign(p.plane) to SystemClock.uptimeMillis()
             if (print == null) { prints -= p.plane.id; continue }
             prints[p.plane.id] = print
@@ -948,7 +947,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
             w = w.at(ink, Fit.size(w.text, ink))
             l.word = w
         }
-        val cell = Fit.place(w, l.plane.solid, l.plane.words, l.plane.body).cell
+        val cell = Fit.place(w, l.plane.solid, l.plane.words, l.plane.box).cell
         val g = crop(bmp, cell.join(w.button?.takeIf { it.area < cell.area * 12 } ?: cell).grow(6)) ?: return true
         val taken = (l.covers + patches).filter { it.hits(cell) }
         if (w.ink.seen(taken) < 0.6f) return true
@@ -976,7 +975,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         l.checked = true
         if (s == Tint.CHIP) return
         if (l.covers.any { it.hits(l.patch.grow(4)) }) return
-        val cell = Fit.place(l.word, l.plane.solid, l.plane.words, l.plane.body).cell
+        val cell = Fit.place(l.word, l.plane.solid, l.plane.words, l.plane.box).cell
         val g = crop(bmp, (if (l.tight) l.patch.join(cell) else l.patch).grow(6)) ?: return
         l.face = Tint.face(g, l.patch, s)
         val within = (l.word.button ?: l.word.home).join(l.patch)

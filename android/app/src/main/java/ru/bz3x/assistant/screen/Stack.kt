@@ -65,16 +65,15 @@ enum class Kind { APP, SYSTEM, KEYBOARD, CAMERA, OWN }
 /**
  * Одно окно экрана. [cards]: его непрозрачные части, если само окно во весь экран прозрачное. [veil]: видно ли сквозь
  * окно во весь экран то, что под ним; null, пока не проверено. [seen]: номер прохода, когда система показывала окно.
- * [box] Android 11 считает без того, что закрыто окнами сверху; [body]: окно целиком.
  */
 class Plane(
     val id: Int, val layer: Int, val kind: Kind, val pkg: String, val box: Box, val focused: Boolean = false,
     val touch: List<Box> = listOf(box), val cards: List<Box> = emptyList(), val veil: Boolean? = null,
     val words: List<Word> = emptyList(), val solid: List<Box> = emptyList(), val scrolls: List<Box> = emptyList(),
-    val seen: Long = 0, val name: String = "", val body: Box = box,
+    val seen: Long = 0, val name: String = "",
 ) {
     /** То же содержимое при новом положении среди окон. */
-    fun moved(f: Plane) = Plane(id, f.layer, kind, pkg, f.box, f.focused, f.touch, cards, f.veil, words, solid, scrolls, f.seen, f.name, body.join(f.box))
+    fun moved(f: Plane) = Plane(id, f.layer, kind, pkg, f.box, f.focused, f.touch, cards, f.veil, words, solid, scrolls, f.seen, f.name)
 }
 
 /**
@@ -123,21 +122,26 @@ object Stack {
             lost !in ids && (front != null && front.id in under || app[lost]?.let { a -> a.isNotEmpty() && under.any { it in ids && app[it] == a } } == true)
         }
 
+    /** Открытая часть окна: рамка вокруг всего, что не закрыто окнами выше него. Вне её Android 11 надписей не отдаёт. */
+    fun sight(f: Plane, all: List<Plane>): Box =
+        f.box.minus(all.filter { it.layer > f.layer }.flatMap { it.touch }).reduceOrNull(Box::join) ?: Box(0, 0, 0, 0)
+
     /**
      * Новое чтение экрана вместе с тем, что сейчас закрыто панелью. Android 11 помечает закрытые надписи невидимыми и в
      * чтение они не попадают, а когда панель закроют, под диалогом понадобятся. Берутся из прежнего чтения того же экрана.
+     * [sight]: открытая часть окна.
      */
-    fun whole(p: Plane, old: Plane?): Plane {
-        if (old == null || p.box == p.body || !same(p, old)) return p
+    fun whole(p: Plane, old: Plane?, sight: Box): Plane {
+        if (old == null || sight.holds(p.box) || !same(p, old)) return p
         val has = p.words.mapTo(HashSet()) { it.text to it.box }
-        val words = old.words.filter { !it.box.hits(p.box) && (it.text to it.box) !in has }
+        val words = old.words.filter { !it.box.hits(sight) && (it.text to it.box) !in has }
         if (words.isEmpty()) return p
-        return Plane(p.id, p.layer, p.kind, p.pkg, p.box, p.focused, p.touch, p.cards, p.veil, p.words + words, (p.solid + old.solid.filter { !it.hits(p.box) }).distinct(), p.scrolls, p.seen, p.name, p.body)
+        return Plane(p.id, p.layer, p.kind, p.pkg, p.box, p.focused, p.touch, p.cards, p.veil, p.words + words, (p.solid + old.solid.filter { !it.hits(sight) }).distinct(), p.scrolls, p.seen, p.name)
     }
 
     /** Тот же экран того же окна: большая часть прочитанных надписей уже была на своих местах. */
     fun same(p: Plane, old: Plane): Boolean {
-        if (old.body != p.body || p.words.isEmpty()) return false
+        if (old.box != p.box || p.words.isEmpty()) return false
         val before = old.words.mapTo(HashSet()) { it.text to it.box }
         return p.words.count { (it.text to it.box) in before } >= p.words.size * 0.6f
     }
@@ -169,15 +173,15 @@ object Stack {
 
 /**
  * Чтения окон вместе с тем, что закрыто панелью ([Stack.whole]). Панель появляется не разом: надписи под ней система уже
- * прячет, а границы экрана ещё прежние. Такое чтение выглядит полным, поэтому предыдущее помнится ещё [keepMs].
+ * прячет, а самой её в списке окон ещё нет. Такое чтение выглядит полным, поэтому предыдущее помнится ещё [keepMs].
  */
 class Past(private val keepMs: Long = 2_000) {
     private val rich = HashMap<Int, Pair<Plane, Long>>()
 
-    fun read(p: Plane, old: Plane?, now: Long): Plane {
+    fun read(p: Plane, old: Plane?, sight: Box, now: Long): Plane {
         rich[p.id]?.let { if (now - it.second > keepMs) rich -= p.id }
-        if (old != null && p.box == p.body && p.words.size < old.words.size && Stack.same(p, old)) rich.getOrPut(p.id) { old to now }
-        return Stack.whole(Stack.whole(p, old), rich[p.id]?.first)
+        if (old != null && sight.holds(p.box) && p.words.size < old.words.size && Stack.same(p, old)) rich.getOrPut(p.id) { old to now }
+        return Stack.whole(Stack.whole(p, old, sight), rich[p.id]?.first, sight)
     }
 
     fun retain(ids: Set<Int>) { rich.keys.retainAll(ids) }
