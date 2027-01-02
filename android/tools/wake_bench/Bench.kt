@@ -165,7 +165,7 @@ fun main(a: Array<String>) {
         for ((text, who, h) in c) if (h.none { it.sure }) say("  пропуск | $text | $who | " + (h.joinToString { it.heard }.ifEmpty { "слух молчит" }) + " | на слух: " + (unheard["$text|$who"] ?: ""))
         for ((text, who, h) in t) for (x in h) say("  ${if (x.sure) "ЛОЖНОЕ" else "отсеяно"} | $text | $who | +${x.rest} | ${x.heard}")
         // Сторож от ухудшений, а не цель: ниже этого новая версия слуха хуже нынешней.
-        val least = when (n) { -40.0 -> 0.85; -15.0 -> 0.75; -8.0 -> 0.6; else -> 0.0 }
+        val least = when (n) { -40.0 -> 0.85; -15.0 -> 0.78; -8.0 -> 0.7; else -> 0.0 }
         if (both < c.size * least) bad = true
         if (f2 > t.size / 50) bad = true
     }

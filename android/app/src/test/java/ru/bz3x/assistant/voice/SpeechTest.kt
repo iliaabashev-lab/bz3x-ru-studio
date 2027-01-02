@@ -72,6 +72,7 @@ class SpeechTest {
         assertNotNull("после имени пошла речь", WakeWord.find(w("ой", 0.5, 0.7, "включи", 1.3, 1.6), 2f, WakeWord.Hit(0.5f, "", sure = false)))
         val like = WakeWord.find(w("ой", 0.5, 0.7, "включи", 0.75, 1.0), 2f)!!
         assertFalse(like.sure); assertEquals("включи", like.rest)
+        assertTrue(WakeWord.find(w("привет", 0.1, 0.4, "ктой", 0.45, 0.7), 2f)!!.call)
         assertNull(WakeWord.find(w("то", 0.5, 0.7, "есть", 0.75, 1.0), 2f))
         assertNull(WakeWord.find(w("то", 0.5, 0.7, "есть", 0.75, 1.0, "мы", 1.1, 1.3), 2f))
         assertNotNull(WakeWord.find(w("то", 0.5, 0.7, "есть", 0.75, 1.0, "закрой", 1.1, 1.3), 2f))
