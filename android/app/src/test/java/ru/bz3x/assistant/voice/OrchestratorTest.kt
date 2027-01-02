@@ -1,5 +1,6 @@
 package ru.bz3x.assistant.voice
 
+import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -9,7 +10,6 @@ import ru.bz3x.assistant.car.AppActions
 import ru.bz3x.assistant.car.CarAction
 import ru.bz3x.assistant.car.SafetyGate
 import ru.bz3x.assistant.car.VehicleExecutor
-import java.util.Collections
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Future
@@ -20,7 +20,7 @@ import kotlin.math.sin
 class OrchestratorTest {
     private class World(var heard: String = "", val wakeOn: Boolean = true, limits: VoiceOrchestrator.Limits = VoiceOrchestrator.Limits(listen = 60_000)) :
         FocusPort, MicPort, SttPort, ChimePort, MouthPort, CloudPort, CarPort, MemoryPort, VoiceOrchestrator.Ui {
-        val log: MutableList<String> = Collections.synchronizedList(ArrayList())
+        val log: MutableList<String> = CopyOnWriteArrayList()
         var call = false
         var held = false
         var silentMouth = false

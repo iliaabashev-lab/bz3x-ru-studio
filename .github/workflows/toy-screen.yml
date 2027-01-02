@@ -12,6 +12,7 @@ on:
       - 'android/app/src/main/java/ru/bz3x/assistant/CarUi.kt'
       - 'android/app/src/main/java/ru/bz3x/assistant/Keeper.kt'
       - 'android/tools/screen_demo/**'
+      - 'android/app/src/test/java/ru/bz3x/assistant/**'
       - '.github/workflows/toy-screen.yml'
       - '.github/workflows/toy-android.yml'
 
