@@ -316,7 +316,11 @@ class OrchestratorTest {
 
     @Test fun hungChimeDoesNotBlockListening() {
         val w = World(limits = VoiceOrchestrator.Limits(listen = 60_000, chime = 40)); w.chimeStuck = true
-        w.o.press(); Thread.sleep(120); w.phrase("громче"); w.rest()
+        w.o.press()
+        // Сколько сторож идёт до срабатывания, зависит от загрузки машины: ждём его самого, а не время.
+        val hold = VoiceOrchestrator::class.java.getDeclaredField("vadHold").apply { isAccessible = true }
+        waitFor("сторож сигнала") { !hold.getBoolean(w.o) }
+        w.phrase("громче"); w.rest()
         assertEquals("сказал: ok volume_step", w.log.last())
     }
 
