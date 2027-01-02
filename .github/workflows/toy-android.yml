@@ -56,6 +56,19 @@ jobs:
         working-directory: android
         run: gradle --no-daemon testReleaseUnitTest
 
+      # Имя упавшего теста видно на странице сборки без входа и без чтения всего журнала.
+      - name: Какие тесты упали
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as E
+          for f in glob.glob('android/app/build/test-results/**/*.xml', recursive=True):
+              for c in E.parse(f).iter('testcase'):
+                  for x in c.findall('failure'):
+                      why = (x.get('message') or x.text or '').replace('\n', ' ')[:400]
+                      print(f"::error::{c.get('classname')}.{c.get('name')} {c.get('time')} с: {why}")
+          PY
+
       - name: Библиотека sherpa-onnx и модели
         run: bash android/fetch.sh
 
