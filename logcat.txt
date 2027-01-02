@@ -1,0 +1,58 @@
+01-02 10:21:38.148 D/AndroidRuntime(  300): >>>>>> START com.android.internal.os.ZygoteInit uid 0 <<<<<<
+01-02 10:21:38.184 I/AndroidRuntime(  300): Using default boot image
+01-02 10:21:38.184 I/AndroidRuntime(  300): Leaving lock profiling enabled
+01-02 10:21:38.279 D/AndroidRuntime(  301): >>>>>> START com.android.internal.os.ZygoteInit uid 0 <<<<<<
+01-02 10:21:38.320 I/AndroidRuntime(  301): Using default boot image
+01-02 10:21:38.320 I/AndroidRuntime(  301): Leaving lock profiling enabled
+01-02 10:21:42.351 I/AndroidRuntime(  712): VM exiting with result code 0, cleanup skipped.
+01-02 10:21:42.366 I/AndroidRuntime(  726): VM exiting with result code 0, cleanup skipped.
+01-02 10:21:48.329 I/Toy     ( 1634): carui: служба подключена, перевод: true
+01-02 10:21:48.678 I/Toy     ( 1634): screen: перевод экрана: словарь 18860, из облака 0, цветов 127, включён: true
+01-02 10:21:50.048 I/Toy     ( 1634): boot: android.intent.action.LOCKED_BOOT_COMPLETED
+01-02 10:21:51.014 I/Toy     ( 1634): car: MediaCenter: служба не найдена, повтор через 1 с
+01-02 10:21:51.014 I/Toy     ( 1634): car: CarPower: служба не найдена, повтор через 1 с
+01-02 10:21:51.022 I/Toy     ( 1634): car: CarAdapter: служба не найдена, повтор через 1 с
+01-02 10:21:51.034 I/Toy     ( 1634): car: HardKey: служба не найдена, повтор через 1 с
+01-02 10:21:51.368 I/Toy     ( 1634): toy: сеть есть
+01-02 10:21:51.477 I/Toy     ( 1634): mic: открыт: источник 1, 16000 Гц, обработка снята
+01-02 10:21:52.018 I/Toy     ( 1634): car: CarPower: служба не найдена, повтор через 2 с
+01-02 10:21:52.023 I/Toy     ( 1634): car: MediaCenter: служба не найдена, повтор через 2 с
+01-02 10:21:52.036 I/Toy     ( 1634): car: CarAdapter: служба не найдена, повтор через 2 с
+01-02 10:21:52.062 I/Toy     ( 1634): car: HardKey: служба не найдена, повтор через 2 с
+01-02 10:21:53.183 I/Toy     ( 1634): car: CarAdapter.chassis_control_adapter: нет связи
+01-02 10:21:53.183 I/Toy     ( 1634): car: getCarGearMode: нет связи
+01-02 10:21:54.141 I/Toy     ( 1634): car: CarPower: служба не найдена, повтор через 4 с
+01-02 10:21:54.268 I/Toy     ( 1634): car: MediaCenter: служба не найдена, повтор через 4 с
+01-02 10:21:54.302 I/Toy     ( 1634): car: CarAdapter: служба не найдена, повтор через 4 с
+01-02 10:21:54.312 I/Toy     ( 1634): car: HardKey: служба не найдена, повтор через 4 с
+01-02 10:21:57.771 I/Toy     ( 1634): mouth: офлайн-голос готов
+01-02 10:21:58.144 I/Toy     ( 1634): car: CarPower: служба не найдена, повтор через 8 с
+01-02 10:21:58.289 I/Toy     ( 1634): car: MediaCenter: служба не найдена, повтор через 8 с
+01-02 10:21:58.338 I/Toy     ( 1634): car: HardKey: служба не найдена, повтор через 8 с
+01-02 10:21:58.344 I/Toy     ( 1634): car: CarAdapter: служба не найдена, повтор через 8 с
+01-02 10:21:58.998 I/Toy     ( 1634): stt: точная модель готова
+01-02 10:21:59.006 I/Toy     ( 1634): stt: модель имени готова
+01-02 10:22:02.301 I/Toy     ( 1634): boot: android.intent.action.BOOT_COMPLETED: служба уже работает
+01-02 10:22:03.001 D/AndroidRuntime( 4187): >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+01-02 10:22:03.012 I/AndroidRuntime( 4187): Using default boot image
+01-02 10:22:03.012 I/AndroidRuntime( 4187): Leaving lock profiling enabled
+01-02 10:22:03.074 D/AndroidRuntime( 4187): Calling main entry com.android.commands.input.Input
+01-02 10:22:03.083 D/AndroidRuntime( 4187): Shutting down VM
+01-02 10:22:06.152 I/Toy     ( 1634): car: CarPower: служба не найдена, повтор через 16 с
+01-02 10:22:06.298 I/Toy     ( 1634): car: MediaCenter: служба не найдена, повтор через 16 с
+01-02 10:22:06.348 I/Toy     ( 1634): car: HardKey: служба не найдена, повтор через 16 с
+01-02 10:22:06.353 I/Toy     ( 1634): car: CarAdapter: служба не найдена, повтор через 16 с
+01-02 10:22:22.164 I/Toy     ( 1634): car: CarPower: служба не найдена, повтор через 32 с
+01-02 10:22:22.316 I/Toy     ( 1634): car: MediaCenter: служба не найдена, повтор через 32 с
+01-02 10:22:22.365 I/Toy     ( 1634): car: HardKey: служба не найдена, повтор через 32 с
+01-02 10:22:22.370 I/Toy     ( 1634): car: CarAdapter: служба не найдена, повтор через 32 с
+01-02 10:22:32.962 I/ScreenDemo( 1609): scene=night
+01-02 10:22:37.508 I/Toy     ( 1634): car: getCarSpeedVd: нет связи
+01-02 10:22:37.509 I/Toy     ( 1634): car: getInstrumentCarSpeed: нет связи
+01-02 10:22:37.509 I/Toy     ( 1634): car: android.car недоступен: java.lang.NoClassDefFoundError: Failed resolution of: Landroid/car/Car;
+01-02 10:22:37.510 I/Toy     ( 1634): car: CarAdapter.general: нет связи
+01-02 10:22:37.510 I/Toy     ( 1634): car: getClusterVehicleRangeMileage: нет связи
+01-02 10:22:37.510 I/Toy     ( 1634): car: CarAdapter.drive_mode_adapter: нет связи
+01-02 10:22:37.510 I/Toy     ( 1634): car: getDriveModeBattDisp: нет связи
+01-02 10:22:37.510 I/Toy     ( 1634): car: CarAdapter.hvac_adapter: нет связи
+01-02 10:22:37.510 I/Toy     ( 1634): car: getHvacTemperature: нет связи
