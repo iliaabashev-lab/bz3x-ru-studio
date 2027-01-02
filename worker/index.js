@@ -766,7 +766,7 @@ function valid(a){const o=obj(a),s=Object.hasOwn(ACTIONS,o.name)?ACTIONS[o.name]
 // ── Погода: Open-Meteo, без ключа. Модель к цифрам не прикасается.
 const WEATHER=/погод|прогноз|дожд|снег|снеж|ливен|ливн|гроз|мороз|гололед|зонт|ветрен|ветер|ветра|осадк/;
 const PLAIN=new Set('какая какой какое погода погоды погоду погодой сейчас сегодня завтра послезавтра на улице улицу будет ли дождь дождя снег снега гроза скажи подскажи покажи прогноз а что там с за окном холодно тепло жарко нужен зонт брать ветер мороз днем утром вечером и ночью мне той ну осадки есть идет пойдет ожидается температура температуру градусов градуса градус сколько в городе снаружи ветра сильный максимальная минимальная теплее холоднее холодно потеплеет похолодает сейчас понедельник вторник среду четверг пятницу субботу воскресенье выходные выходных неделю неделе эту этой эти ближайшие ближайшую во через день дня дней два три четыре пять шесть пожалуйста'.split(' '));
-const SKY=c=>c===0?'ясно':c<3?'переменная облачность':c===3?'пасмурно':c===45||c===48?'туман':c===56||c===57||c===66||c===67?'ледяной дождь':c<58?'морось':c<68?'дождь':c<78?'снег':c<83?'ливень':c<87?'снегопад':c>=95?'гроза':'облачно';
+const SKY=c=>c===0?'ясно':c<3?'переменная облачность':c===3?'пасмурно':c===45||c===48?'туман':c===56||c===57?'морось и гололёд':c<58?'морось':c===66||c===67?'дождь и гололёд':c<68?'дождь':c<78?'снег':c<83?'ливень':c<87?'снегопад':c>=95?'гроза':'облачно';
 const deg=n=>(n<0?'минус ':'')+Math.abs(n)+' '+plural(n,'градус','градуса','градусов');
 const sgn=n=>(n<0?'минус ':'')+Math.abs(n);
 const WHERE=/улиц|снаруж|в городе|за окном|завтра|ночью|вечером|утром|днем/,AIR=/температур|градус|холод|тепл|жарк/;
@@ -805,7 +805,7 @@ async function weather(b,city,days,ms,asked=''){if(days==='far')return {say:FAR}
  const where=name?(big?'В городе '+name+' ':name+': '):'',up=x=>x[0].toUpperCase()+x.slice(1),cap=x=>name?x:up(x);
  if(days==='week'){const all=[0,1,2,3,4,5,6].filter(i=>lo(i)!==null&&hi(i)!==null);if(all.length<5)return null;
   const damp=all.filter(i=>num(D.weather_code?.[i])>=51&&(wet(i)===null||wet(i)>=40)),names=damp.map(i=>i?i===1?'завтра':now===null?'':DAYIN[new Date(now+i*864e5).getUTCDay()]:'сегодня').filter(Boolean);
-  return {say:where+cap('на неделе ')+span(Math.min(...all.map(lo)),Math.max(...all.map(hi)))+'. '+(!damp.length?'Осадков не ожидается':damp.length>3||names.length<damp.length?'Осадки почти каждый день':'Осадки вероятны '+(names.length>1?names.slice(0,-1).join(', ')+' и '+names.at(-1):names[0]))};}
+  return {say:where+cap('за неделю ')+span(Math.min(...all.map(lo)),Math.max(...all.map(hi)))+'. '+(!damp.length?'Осадков не ожидается':damp.length>3||names.length<damp.length?'Осадки возможны почти всю неделю':'Осадки возможны '+(names.length>1?names.slice(0,-1).join(', ')+' и '+names.at(-1):names[0]))};}
  const take=i=>/зонт/.test(asked)&&wet(i)!==null?(wet(i)>=40?'Зонт лучше взять. ':'Зонт вряд ли понадобится. '):'';
  if(days.length>1||days[0]){const parts=days.map((i,n)=>{const c=num(D?.weather_code?.[i]),r=span(lo(i),hi(i)),title=i===0?'сегодня':i===1?'завтра':i===2&&/послезавтра/.test(asked)||now===null?'послезавтра':DAYIN[new Date(now+i*864e5).getUTCDay()];
    return !r||c===null?'':(n?up(title):where+cap(title))+' '+SKY(c)+', '+r+breeze(D.wind_speed_10m_max?.[i])+(rain(i)?'. '+rain(i):'');});
