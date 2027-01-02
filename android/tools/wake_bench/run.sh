@@ -18,6 +18,7 @@ for V in ruslan denis dmitri irina; do
 done
 
 # Живая речь: открытый набор FLEURS (Google, CC BY 4.0), русские записи разных людей.
+command -v ffmpeg > /dev/null || { sudo apt-get update -q > /dev/null; sudo apt-get install -y -q ffmpeg > /dev/null; }
 SPEECH="$TMP/speech.s16"; : > "$SPEECH"
 for PART in dev test; do
   get "https://huggingface.co/datasets/google/fleurs/resolve/main/data/ru_ru/audio/$PART.tar.gz" "$TMP/f.tar.gz"
