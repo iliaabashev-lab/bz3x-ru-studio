@@ -116,8 +116,8 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
     /** Последнее чтение каждого окна: окно без новых событий заново не читается. */
     private val reads = HashMap<Int, Plane>()
     private val readAt = HashMap<Int, Long>()
-    /** Когда окно последний раз отдало хоть что-то. */
-    private val heardAt = HashMap<Int, Long>()
+    /** С какого времени окно отвечает пустотой. */
+    private val muteAt = HashMap<Int, Long>()
     /** Окна, которые ещё могут быть на экране, хотя система их не отдаёт (под диалогом). */
     private val rights = HashSet<Int>()
     private val memory = LinkedHashMap<Int, Plane>()
@@ -390,9 +390,9 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
                 // Окно не ответило или отдало пустоту, так бывает, пока над ним открывается диалог: секунду верим прежнему
                 // чтению, а в следующий проход спрашиваем снова.
                 val mute = fresh && got.words.isEmpty() && got.solid.isEmpty() && got.cards.isEmpty()
-                val last = memory[f.id]?.takeIf { mute && it.words.isNotEmpty() && started - (heardAt[f.id] ?: 0) < MUTE_MS }
+                if (!mute) muteAt -= f.id
+                val last = memory[f.id]?.takeIf { mute && it.words.isNotEmpty() && started - muteAt.getOrPut(f.id) { started } < MUTE_MS }
                 val p = last?.moved(f) ?: got
-                if (!mute) heardAt[f.id] = started
                 if (last != null) { dirty += f.id; again = true }
                 if (got === f || last != null) readAt -= f.id else if (fresh) readAt[f.id] = started
                 reads[f.id] = p
@@ -410,7 +410,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         val ids = now.mapTo(HashSet()) { it.id }
         reads.keys.retainAll(ids)
         readAt.keys.retainAll(ids)
-        heardAt.keys.retainAll(ids)
+        muteAt.keys.retainAll(ids)
         scrolls.keys.retainAll(ids)
         weak.keys.retainAll(ids)
         val took = SystemClock.uptimeMillis() - started
