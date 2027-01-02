@@ -486,7 +486,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
             val body = Rect().also { root.getBoundsInScreen(it) }.box().let { b -> display()?.let(b::cut) ?: b }.join(f.box)
             val r = Reading(body, old, (weak[f.id] ?: 0) >= WEAK)
             if (kind != Kind.OWN && kind != Kind.KEYBOARD) visit(root, null, false, r, 0)
-            return past.read(Plane(f.id, f.layer, kind, pkg, f.box, f.focused, f.touch, r.cards, f.veil, r.words, r.solid, r.scrolls, f.seen, f.name, body), old, SystemClock.uptimeMillis())
+            return past.read(Plane(f.id, f.layer, kind, pkg, f.box, f.focused, f.touch, r.cards, f.veil, r.words, r.solid, r.scrolls, f.seen, f.name, body), old, SystemClock.uptimeMillis()).also { p -> trail { "окно ${f.id}: место ${f.box}, целиком $body, прочитано ${r.words.size}, было ${old?.words?.size} целиком ${old?.body}, стало ${p.words.size}" } }
         } finally {
             root.recycle()
         }
