@@ -136,6 +136,8 @@ for name, text in (('dialog', 'диалог'), ('veil', 'прозрачное о
     print('      сразу после открытия позади переведено точек:', changed(z, load(name + '-first'), BACK, 12)[0])
 g = changed(load('dialog-ru'), load('ghost-ru'), (1370, 0, 1920, 1000), 12)
 rule('закрытая панель под диалогом не всплывает', g[0] < 1500, g)
+g = changed(load('dialog-ru'), load('ghost-first'), (1370, 0, 1920, 1000), 12)
+rule('надписи из-под закрытой панели переведены сразу, как открылся диалог', g[0] < 1500, g)
 rule('экран открылся вместе с диалогом: после закрытия перевод верный', changed(done, load('after-quick'))[0] < 3000, changed(done, load('after-quick'))[0])
 rule('повторное открытие даёт тот же вид', changed(done, load('night-again'))[0] < 3000, changed(done, load('night-again'))[0])
 sys.exit(1 if bad else 0)

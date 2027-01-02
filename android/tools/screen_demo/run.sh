@@ -35,7 +35,7 @@ look day day-ru; look color color-ru; look night night-ru
 # Диалог и панель открываются поверх уже переведённого экрана. Сразу после появления и спустя время.
 look dialog dialog-first 1; sleep 5; shot dialog-ru; adb shell input keyevent 4; sleep 4; shot after-dialog
 look veil veil-first 1; sleep 5; shot veil-ru; adb shell input keyevent 4; sleep 4; shot after-veil
-look panel panel-ru; look dialog ghost-ru; adb shell input keyevent 4; sleep 3
+look panel panel-ru; look dialog ghost-first 1; sleep 5; shot ghost-ru; adb shell input keyevent 4; sleep 3
 # Экран и диалог появились одновременно: прочитать экран система уже не даёт.
 look day day-again; look quick quick-ru; adb shell input keyevent 4; sleep 4; shot after-quick
 look night night-again; adb shell input tap 190 278; sleep 5; shot tab-ru
