@@ -1,5 +1,6 @@
 package ru.bz3x.assistant.screen
 
+import ru.bz3x.assistant.Zh
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -39,21 +40,27 @@ object Fit {
     fun place(w: Word, solid: List<Box>, words: List<Word>, window: Box, padL: Int = 0, padR: Int = 0): Place {
         val b = w.box
         val ink = w.ink
-        val hug = (ink.l - b.l) + (b.r - ink.r) < b.w * 0.15f + 8
-        val frame = if (hug) w.home else b
+        // Рамка сделана по иероглифам. Если место букв неизвестно, у кнопки рамка это сама кнопка.
+        val hug = if (w.exact) (ink.l - b.l) + (b.r - ink.r) < b.w * 0.15f + 8 else w.button != b
+        // Перевод не выходит за кнопку: её край виден. Нажимаемая надпись без своей подложки кнопкой не считается.
+        val btn = w.button?.takeIf { it.holds(b) && !(it == b && hug) }
+        val home = if (btn != null && btn.area < w.home.area) btn else w.home
+        val frame = if (hug) home else b
         val gapL = max(0, ink.l - frame.l)
         val gapR = max(0, frame.r - ink.r)
         val side = when {
+            !w.exact && ink == b -> if (w.button == b) Side.CENTER else Side.START
             max(gapL, gapR) < frame.w * 0.06f && w.button == null -> Side.START
             abs(gapL - gapR) < max(frame.w * 0.12f, 6f) -> Side.CENTER
             gapR < gapL * 0.35f && gapR < frame.w * 0.15f -> Side.END
             else -> Side.START
         }
         val own = b.join(ink)
-        var limL = min(own.l, w.home.l + 2)
-        var limR = max(own.r, w.home.r - 2)
-        var limT = min(own.t, w.home.t + 1)
-        var limB = max(own.b, w.home.b - 1)
+        val pad = if (btn != null && home == btn) (btn.w * 0.05f).toInt().coerceIn(4, 16) else 2
+        var limL = min(ink.l, home.l + pad)
+        var limR = max(ink.r, home.r - pad)
+        var limT = min(own.t, home.t + 1)
+        var limB = max(own.b, home.b - 1)
         val twins = words.mapTo(HashSet()) { it.box }
         for (s in solid) {
             if (s == b || s.holds(b) || b.holds(s)) continue
@@ -67,11 +74,11 @@ object Fit {
                 if (s.t >= b.b - 2) limB = min(limB, if (half) (b.b + s.t) / 2 else s.t - 1)
             }
         }
-        limL = min(limL, own.l); limR = max(limR, own.r); limT = min(limT, own.t); limB = max(limB, own.b)
-        var l = own.l
-        var r = own.r
+        limL = min(limL, ink.l); limR = max(limR, ink.r); limT = min(limT, own.t); limB = max(limB, own.b)
+        var l = ink.l
+        var r = ink.r
         when (side) {
-            Side.CENTER -> min(own.l - limL, limR - own.r).let { l -= it; r += it }
+            Side.CENTER -> min(ink.l - limL, limR - ink.r).let { l -= it; r += it }
             Side.START -> { l = ink.l; r = limR }
             Side.END -> { l = limL; r = ink.r }
         }
@@ -85,8 +92,27 @@ object Fit {
     }
 
     /**
-     * Часть окна, отведённая надписи. Граница с каждой другой проходит посередине промежутка между китайскими буквами, по
-     * той стороне, где он шире. Правило одно для обеих, поэтому их места не пересекаются никогда.
+     * Место под перевод с учётом чистого фона [free] на снимке. Надпись по центру остаётся по центру: если с одной стороны
+     * что-то мешает, место убавляется с обеих.
+     */
+    fun cell(p: Place, ink: Box, free: Box?): Box {
+        val c = (if (free == null) p.cell else p.cell.cut(free)).join(ink).cut(p.room)
+        if (p.side != Side.CENTER) return c
+        val half = max(min(ink.cx - c.l, c.r - ink.cx), (ink.w + 1) / 2)
+        return Box(ink.cx - half, c.t, ink.cx + half, c.b).cut(p.room)
+    }
+
+    /** Размер шрифта по следу букв на снимке: иероглиф занимает квадрат, остальные знаки около половины. */
+    fun size(text: String, ink: Box): Float {
+        val n = text.sumOf { if (Zh.cjk(it)) 1.0 else if (it == '\n') 0.0 else 0.55 }.toFloat().coerceAtLeast(1f)
+        val one = ink.w / n * 1.03f
+        return if (ink.h > one * 1.6f) kotlin.math.sqrt(ink.w * ink.h / (n * 1.3f)) else min(one, ink.h * 1.15f)
+    }
+
+    /**
+     * Часть окна, отведённая надписи. Граница с каждой другой проходит посередине промежутка между китайскими буквами.
+     * Строки одна над другой делятся по высоте, чтобы длинному переводу оставалась вся ширина, соседи в одной строке по
+     * ширине. Правило одно для обеих надписей, поэтому их места не пересекаются никогда.
      */
     fun room(w: Word, words: List<Word>, window: Box): Box {
         var (l, t, r, b) = window
@@ -96,7 +122,7 @@ object Fit {
             if (o === w || a.hits(c)) continue
             val across = max(c.l - a.r, a.l - c.r)
             val along = max(c.t - a.b, a.t - c.b)
-            if (across >= along) {
+            if (along < min(a.h, c.h) * 0.3f && across >= 0) {
                 if (c.l >= a.r) r = min(r, (a.r + c.l) / 2) else l = max(l, (c.r + a.l) / 2)
             } else if (c.t >= a.b) b = min(b, (a.b + c.t) / 2) else t = max(t, (c.b + a.t) / 2)
         }

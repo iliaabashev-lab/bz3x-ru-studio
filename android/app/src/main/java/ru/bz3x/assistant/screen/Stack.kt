@@ -41,11 +41,15 @@ data class Box(val l: Int, val t: Int, val r: Int, val b: Int) {
  * Китайская надпись, прочитанная с экрана. Узла Android внутри нет: он возвращён системе сразу после чтения.
  * [ink]: где стоят буквы, [size]: размер шрифта, [line]: высота строки или 0, если она неизвестна, [home]: ближайший
  * контейнер шире самой надписи, [button]: кнопка или строка списка, в которой она лежит, [ru]: готовый перевод.
+ * [exact]: место букв назвал сам элемент; иначе [ink] это вся его рамка, а буквы ищутся на снимке.
  */
 class Word(
     val text: String, val box: Box, val ink: Box, val size: Float, val line: Float, val home: Box, val pkg: String,
     val id: String = "", val cls: String = "", val state: Int = ON, val button: Box? = null, val ru: String = "",
+    val exact: Boolean = true,
 ) {
+    fun at(ink: Box, size: Float) = Word(text, box, ink, size, line, home, pkg, id, cls, state, button, ru, exact)
+
     val on get() = state and ON != 0
     val active get() = state and (SELECTED or CHECKED) != 0
 
@@ -100,6 +104,13 @@ object Stack {
             else -> listOf(p.box)
         }
     }
+
+    /**
+     * Какие из пропавших окон закрыты насовсем. Окно прячет только новое окно над ним. Если нынешнее переднее [front]
+     * уже было на экране вместе с пропавшим ([company]), прятать его нечему: его закрыли.
+     */
+    fun closed(front: Plane?, ids: Set<Int>, rights: Set<Int>, company: Map<Int, Set<Int>>): Set<Int> =
+        if (front == null) emptySet() else rights.filterTo(HashSet()) { it !in ids && front.id in company[it].orEmpty() }
 
     /** [now]: окна, которые отдаёт система; [before]: прочитанные раньше; [rights]: какие из них ещё могут быть на экране. */
     fun build(now: List<Plane>, before: List<Plane>, rights: Set<Int>, screen: Box): Scene {

@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 
 /** Цвета снимаются с нарисованного здесь же экрана, поэтому верный ответ известен точно. */
 class TintTest {
@@ -128,6 +129,52 @@ class TintTest {
         assertFalse(now.sure)
         assertTrue(Tint.ratio(now.fg, now.bg) >= 3.9)
         assertEquals(white, Tint.recolor(old, bg, Style(blue, white)).fg)
+    }
+
+    /** Буквы находятся внутри кнопки сами, без подсказки элемента. */
+    @Test fun findsGlyphs() {
+        val s = Canvas(400, 120, night)
+        val btn = Box(40, 20, 300, 108)
+        s.round(btn, 14, 0xFF2C303A.toInt())
+        val ink = Box(138, 48, 204, 80)
+        s.glyphs(ink, white)
+        val found = Tint.glyphs(s.grid(), btn)!!
+        assertTrue("$found", abs(found.cx - ink.cx) <= 4 && found.grow(5).holds(ink) && ink.grow(5).holds(found))
+        assertNull("пустая кнопка", Tint.glyphs(Canvas(400, 120, night).grid(), btn))
+    }
+
+    /** Подложка на переходе цвета длиннее китайской надписи: её концы совпадают с фоном под ними. */
+    @Test fun longPatchOnGradient() {
+        val s = Canvas(800, 100, 0)
+        val (a, c) = 0xFF0B3C6F.toInt() to 0xFF1E8FCB.toInt()
+        for (x in 0 until 800) s.rect(Box(x, 0, x + 1, 100), Tint.mix(a, c, x / 800f))
+        val patch = Box(40, 30, 440, 70)
+        val e = Tint.ends(s.grid(), Style(Tint.mix(a, c, 0.05f), white, Tint.mix(a, c, 0.15f)), patch)
+        near(Tint.mix(a, c, 40 / 800f), e.bg)
+        near(Tint.mix(a, c, 440 / 800f), e.bg2)
+        assertTrue(Tint.match(s.grid(), patch, Box(0, 0, 800, 100), e) > 0.95f)
+        assertTrue("чужой фон виден сразу", Tint.match(s.grid(), patch, Box(0, 0, 800, 100), Style(night, white)) < 0.3f)
+        // На ровном фоне ничего не меняется.
+        val flat = Style(night, white)
+        assertEquals(flat, Tint.ends(Canvas(800, 100, night).grid(), flat, patch))
+    }
+
+    /** Отпечатка нет: экран под диалогом узнаётся по иероглифам, другой экран за него не принимается. */
+    @Test fun knowsScreenByItsWords() {
+        val k = 0.4f
+        val boxes = List(4) { Box(40, 20 + it * 60, 170, 50 + it * 60) }
+        fun looks(draw: Boolean, back: Int = night): List<Tint.Look?> {
+            val s = Canvas(400, 280, Tint.dim(back, k))
+            if (draw) for (b in boxes) s.glyphs(b, Tint.dim(white, k))
+            return boxes.map { Tint.look(s.grid(), word(it), it) }
+        }
+        val was = Style(night, white)
+        assertEquals(k, Tint.under(looks(true).map { it to was }, 1f)!!, 0.03f)
+        assertNull("надписей на местах нет", Tint.under(looks(false).map { it to was }, 1f))
+        assertNull("фон совсем другой", Tint.under(looks(true, 0xFFF5F6FA.toInt()).map { it to was }, 1f))
+        assertEquals("цвета неизвестны, но все надписи на местах", 0.5f, Tint.under(looks(true).map { it to null }, 0.5f)!!, 0f)
+        assertNull("по одной надписи без цветов не судят", Tint.under(looks(true).take(1).map { it to null }, 0.5f))
+        near(0xFF336699.toInt(), Tint.dim(Tint.undim(0xFF336699.toInt(), 0.7f), 0.7f))
     }
 
     @Test fun dialogShade() {

@@ -22,13 +22,16 @@ import android.widget.TextView;
 
 /**
  * Китайский экран в цветах bZ3X 1920x1080 для проверки перевода остатка на настоящем Android 11.
- * am start -n com.gxatek.cockpit.demo/.Demo --es scene night|day|panel|dialog|veil|ru|scroll|color
+ * am start -n com.gxatek.cockpit.demo/.Demo --es scene night|day|panel|dialog|veil|quick|ru|scroll|color
+ * panel, dialog, veil открываются поверх экрана night, если он уже показан; quick: экран и диалог появляются сразу вместе.
  */
 public class Demo extends Activity {
     private int screen, card, text, note, off;
     private FrameLayout root;
     private Dialog dialog;
     private PopupWindow panel;
+    private boolean settings;
+    private TextView tab;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -43,6 +46,18 @@ public class Demo extends Activity {
         String scene = i.getStringExtra("scene") == null ? "night" : i.getStringExtra("scene");
         if (dialog != null) { dialog.dismiss(); dialog = null; }
         if (panel != null) { panel.dismiss(); panel = null; }
+        boolean over = scene.equals("panel") || scene.equals("dialog") || scene.equals("veil");
+        if (!over || !settings) content(scene);
+        settings = over || scene.equals("night") || scene.equals("quick");
+        root.post(() -> {
+            if (scene.equals("panel")) panel();
+            if (scene.equals("dialog") || scene.equals("quick")) dialog(false);
+            if (scene.equals("veil")) dialog(true);
+            Log.i("ScreenDemo", "scene=" + scene);
+        });
+    }
+
+    private void content(String scene) {
         boolean day = scene.equals("day");
         screen = day ? 0xFFF5F6FA : 0xFF000000;
         card = day ? 0xFFE8EAF0 : 0xFF22252E;
@@ -57,12 +72,6 @@ public class Demo extends Activity {
         else if (scene.equals("scroll")) list();
         else if (scene.equals("color")) colors();
         else settings();
-        root.post(() -> {
-            if (scene.equals("panel")) panel();
-            if (scene.equals("dialog")) dialog(false);
-            if (scene.equals("veil")) dialog(true);
-            Log.i("ScreenDemo", "scene=" + scene);
-        });
     }
 
     private GradientDrawable shape(int color, int r) {
@@ -96,6 +105,12 @@ public class Demo extends Activity {
         return t;
     }
 
+    private void paint(TextView t, boolean on) {
+        t.setBackground(shape(on ? 0xFF0078D4 : off, 14));
+        t.setTextColor(on ? Color.WHITE : text);
+        t.setSelected(on);
+    }
+
     private FrameLayout box(FrameLayout at, int x, int y, int w, int h, int color, int r) {
         FrameLayout f = new FrameLayout(this);
         f.setBackground(shape(color, r));
@@ -115,7 +130,11 @@ public class Demo extends Activity {
         label(root, "车辆设置", 60, 40, WRAP, WRAP, 44, text, LEFT).setTypeface(Typeface.DEFAULT_BOLD);
         label(root, "ADiGO 2.0", 1660, 48, WRAP, WRAP, 28, note, LEFT);
         String[] menu = {"座椅", "灯光", "空调", "显示", "声音", "蓝牙", "驾驶", "系统"};
-        for (int i = 0; i < menu.length; i++) button(root, menu[i], 60, 130 + i * 104, 260, 88, 32, i == 0);
+        for (int i = 0; i < menu.length; i++) {
+            TextView t = button(root, menu[i], 60, 130 + i * 104, 260, 88, 32, i == 0);
+            if (i == 0) tab = t;
+            t.setOnClickListener(v -> { paint(tab, false); tab = t; paint(tab, true); });
+        }
         FrameLayout a = box(root, 360, 130, 740, 880, card, 20);
         String[][] rows = {{"座椅加热", "已连接"}, {"座椅通风", ""}, {"智能座椅通风加热", "未连接"}, {"锁车自动关窗", "请稍后"}, {"自动除雾", ""}, {"Wi-Fi 5 GHz", "Подключено"}};
         for (int i = 0; i < rows.length; i++) {

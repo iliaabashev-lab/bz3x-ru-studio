@@ -2,8 +2,9 @@ package ru.bz3x.assistant.screen
 
 /**
  * Память цветов: один раз снятый вид элемента подходит и при следующем открытии экрана, и после перезагрузки, поэтому
- * перевод появляется сразу в нужных цветах, без снимка. Общий ключ описывает элемент (приложение, имя, состояние, ночь),
- * точный добавляет текст: он нужен, когда под одним именем встречаются разные цвета.
+ * перевод появляется сразу в нужных цветах, без снимка. Точный ключ включает текст. Общий описывает только элемент
+ * (приложение, имя, состояние, ночь): он годится на ту секунду, пока новой надписи ещё нет на снимке. У элемента без
+ * имени общего ключа нет: под одним классом TextView живут и заголовки, и подписи, и кнопки.
  */
 class Styles(private val limit: Int = 4000) {
     private val map = object : LinkedHashMap<String, Style>(256, 0.75f, true) {
@@ -14,26 +15,27 @@ class Styles(private val limit: Int = 4000) {
         private set
     val size get() = map.size
 
-    private fun common(w: Word, night: Boolean) = "${w.pkg}|${w.id.substringAfterLast('/').ifEmpty { w.cls }}|${w.state}|${if (night) 1 else 0}|${(w.size / 6).toInt()}"
-    private fun exact(w: Word, night: Boolean) = common(w, night) + "|" + clean(w.text)
+    private fun name(w: Word) = "${w.pkg}|${w.id.substringAfterLast('/').ifEmpty { "#" + w.cls.substringAfterLast('.') }}|"
+    private fun tail(w: Word, night: Boolean) = "${w.state}|${if (night) 1 else 0}"
+    private fun common(w: Word, night: Boolean) = if (w.id.isEmpty()) null else name(w) + tail(w, night)
+    private fun exact(w: Word, night: Boolean) = name(w) + tail(w, night) + "|${w.box.w}x${w.box.h}|" + clean(w.text)
     private fun clean(s: String) = s.replace(Regex("[\\t\\r\\n]"), " ").take(40)
 
-    fun find(w: Word, night: Boolean): Style? = map[exact(w, night)] ?: map[common(w, night)]
+    /** Вид именно этой надписи, снятый раньше. */
+    fun find(w: Word, night: Boolean): Style? = map[exact(w, night)]
+
+    /** Вид другой надписи того же элемента: цвета, скорее всего, те же, рисунок у края может быть другим. */
+    fun like(w: Word, night: Boolean): Style? = common(w, night)?.let { map[it] }?.copy(padL = 0, padR = 0, sure = false)
 
     fun learn(w: Word, night: Boolean, s: Style) {
-        val c = common(w, night)
         val e = exact(w, night)
-        val had = map[c]
-        if (had == null && s.sure) map[c] = s
-        else if (had != null && alike(had, s) && s.sure) { if (map.remove(e) == null) return } else if (map[e] == s) return else map[e] = s
-        dirty = true
+        if (map[e] != s) { map[e] = s; dirty = true }
+        // Переход цвета зависит от места и длины надписи, соседям он не подходит.
+        if (s.sure && s.bg == s.bg2) common(w, night)?.let { if (map[it] != s) { map[it] = s; dirty = true } }
     }
 
-    private fun alike(a: Style, b: Style) =
-        Tint.far(a.bg, b.bg) <= 12 && Tint.far(a.bg2, b.bg2) <= 12 && Tint.far(a.fg, b.fg) <= 45 && a.radius / 4 == b.radius / 4 && a.padL == b.padL && a.padR == b.padR
-
-    /** Вид соседнего элемента того же приложения с таким же фоном: например, активная вкладка, уже снятая раньше. */
-    fun mate(pkg: String, bg: Int): Style? = map.entries.lastOrNull { it.value.sure && it.key.startsWith("$pkg|") && Tint.far(it.value.bg, bg) <= 15 }?.value
+    /** Тот же элемент на таком же фоне: например, активная вкладка, уже снятая раньше. */
+    fun mate(w: Word, bg: Int): Style? = if (w.id.isEmpty()) null else map.entries.lastOrNull { it.value.sure && it.key.startsWith(name(w)) && Tint.far(it.value.bg, bg) <= 15 }?.value
 
     fun dump(): String {
         dirty = false

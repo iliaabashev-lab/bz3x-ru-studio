@@ -59,6 +59,19 @@ class StackTest {
         assertEquals(listOf(top.box, dialog.box), three.layers[2].covers)
     }
 
+    /** Закрытая панель не всплывает под следующим диалогом, а экран под ним остаётся. */
+    @Test fun closedPanelIsForgotten() {
+        val home = app(1, 1, focused = false)
+        val panel = app(2, 2, Box(1280, 0, 1920, 1080))
+        val both = setOf(1, 2)
+        // Панель закрыли, впереди экран, который был виден вместе с ней.
+        assertEquals(setOf(2), Stack.closed(home, setOf(1), both, mapOf(1 to setOf(1), 2 to both)))
+        // Открылся диалог: оба окна пропали из списка, но закрытыми не считаются.
+        assertEquals(emptySet<Int>(), Stack.closed(app(3, 1, Box(560, 320, 1360, 760)), setOf(3), both, mapOf(1 to both, 2 to both)))
+        assertEquals(emptySet<Int>(), Stack.closed(null, setOf(1), both, mapOf(2 to both)))
+        assertEquals(panel.id, 2)
+    }
+
     @Test fun newScreenRemovesOld() {
         val back = app(1, 1, words = listOf(word("设置", Box(100, 100, 200, 140))))
         val next = app(2, 1, veil = false)

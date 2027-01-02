@@ -183,6 +183,26 @@ object Tint {
         return Look(style, !Ink.hidden(rows, most, w.line), free, most)
     }
 
+    /** След букв внутри [box], когда элемент не сказал, где они: рамка всего, что заметно отличается от фона. Скруглённые углы не в счёт. */
+    fun glyphs(g: Grid, box: Box, taken: List<Box> = emptyList()): Box? {
+        val a = box.cut(g.box)
+        val pad = (min(a.w, a.h) * 0.15f).toInt()
+        val inner = Box(a.l + pad, a.t + pad, a.r - pad, a.b - pad)
+        if (inner.empty) return null
+        val (bg, share) = common(g, listOf(inner), taken) ?: return null
+        if (share < 0.25f) return null
+        fun each(f: (Int, Int, Int) -> Unit) {
+            for (y in inner.t until inner.b) for (x in inner.l until inner.r) if (taken.none { x in it.l until it.r && y in it.t until it.b }) f(x, y, far(g[x, y], bg))
+        }
+        var most = 0
+        each { _, _, d -> if (d > most) most = d }
+        if (most < 60) return null
+        var (l, t, r, b) = Box(Int.MAX_VALUE, Int.MAX_VALUE, 0, 0)
+        each { x, y, d -> if (d >= most * 0.4f) { l = min(l, x); t = min(t, y); r = max(r, x + 1); b = max(b, y + 1) } }
+        // Буквы доходят до края осмотренного: значит, продолжаются и за ним.
+        return Box(if (l <= inner.l) a.l else l - 1, if (t <= inner.t) a.t else t - 1, if (r >= inner.r) a.r else r + 1, if (b >= inner.b) a.b else b + 1)
+    }
+
     /** Насколько чистый фон тянется от букв во все стороны. */
     private fun spread(g: Grid, ink: Box, cell: Box, clean: (Int, Int) -> Boolean): Box {
         val lim = cell.cut(g.box)
@@ -216,6 +236,36 @@ object Tint {
         val out = patch.grow(4).cut(within)
         val zone = listOf(Box(out.l, out.t, out.r, patch.t - 1), Box(out.l, patch.b + 1, out.r, out.b), Box(out.l, out.t, patch.l - 1, out.b), Box(patch.r + 1, out.t, out.r, out.b))
         return common(g, zone.filter { !it.empty })
+    }
+
+    /**
+     * Переход цвета снимается заново по краям готовой подложки: она длиннее китайской надписи, и по цветам у букв её
+     * дальний конец получился бы темнее или светлее фона.
+     */
+    fun ends(g: Grid, s: Style, patch: Box, taken: List<Box> = emptyList()): Style {
+        val p = patch.cut(g.box)
+        if (p.w < 12 || p.h < 12) return s
+        fun one(z: Box) = common(g, listOf(z), taken, mix(s.bg, s.bg2, 0.5f))?.takeIf { it.second >= 0.5f }?.first
+        val (x0, x1) = one(Box(p.l, p.t, p.l + 4, p.b)) to one(Box(p.r - 4, p.t, p.r, p.b))
+        val (y0, y1) = one(Box(p.l, p.t, p.r, p.t + 2)) to one(Box(p.l, p.b - 2, p.r, p.b))
+        val across = if (x0 != null && x1 != null) far(x0, x1) else 0
+        val along = if (y0 != null && y1 != null) far(y0, y1) else 0
+        if (max(across, along) !in 4..240) return s
+        return if (across >= along) s.copy(bg = x0!!, bg2 = x1!!, down = false) else s.copy(bg = y0!!, bg2 = y1!!, down = true)
+    }
+
+    /** Какая доля полоски вокруг перевода того же цвета, что и его подложка. */
+    fun match(g: Grid, patch: Box, within: Box, s: Style): Float {
+        val out = patch.grow(4).cut(within).cut(g.box)
+        var n = 0
+        var all = 0
+        for (y in out.t until out.b) for (x in out.l until out.r) {
+            if (x in patch.l - 1 until patch.r + 1 && y in patch.t - 1 until patch.b + 1) continue
+            all++
+            val k = if (s.down) (y - patch.t).toFloat() / patch.h else (x - patch.l).toFloat() / patch.w
+            if (far(g[x, y], mix(s.bg, s.bg2, k.coerceIn(0f, 1f))) <= 30) n++
+        }
+        return if (all == 0) 1f else n.toFloat() / all
     }
 
     /** Фон вокруг перевода остался прежним: для перехода цвета подходит любая точка между его краями. */
@@ -266,6 +316,31 @@ object Tint {
         fun good(list: List<Int>) = list.count { far(at(p.x[it], p.y[it]), dim(p.c[it], k)) <= 42 } >= list.size * 0.7f
         val marks = open.filter { it < p.marks }
         return if (marks.size >= 4 && good(marks) && good(open)) k.coerceAtMost(1f) else null
+    }
+
+    /** Цвет, который после затемнения в [k] раз станет [c]. */
+    fun undim(c: Int, k: Float) = if (k >= 1f || k <= 0f) c else rgb((r(c) / k + 0.5f).toInt(), (g(c) / k + 0.5f).toInt(), (b(c) / k + 0.5f).toInt())
+
+    /**
+     * То же, что [through], когда отпечатка нет или он от прошлой страницы: прежний экран узнаётся по самим иероглифам
+     * на своих местах. Пара: что видно на месте надписи и какой она была. [usual]: обычное затемнение под таким окном.
+     */
+    fun under(seen: List<Pair<Look?, Style?>>, usual: Float): Float? {
+        val there = seen.mapNotNull { (l, s) -> if (l?.seen == true) l to s?.takeIf { it.sure } else null }
+        if (there.isEmpty() || there.size < seen.size * 0.7f) return null
+        fun sum(c: Int) = r(c) + g(c) + b(c)
+        val ks = ArrayList<Float>()
+        for ((l, s) in there) if (s != null) {
+            if (sum(s.bg) >= 90) ks += sum(l.style.bg).toFloat() / sum(s.bg)
+            if (sum(s.fg) >= 240) ks += sum(l.style.fg).toFloat() / sum(s.fg)
+        }
+        // Цвета прежнего экрана неизвестны: одной-двух надписей для вывода мало.
+        if (ks.isEmpty()) return if (there.size >= 3) usual else null
+        ks.sort()
+        val k = ks[ks.size / 2]
+        if (k !in 0.05f..1.15f) return null
+        val known = there.filter { it.second != null }
+        return if (known.count { (l, s) -> far(l.style.bg, dim(s!!.bg, k)) <= 42 } >= known.size * 0.7f) min(k, 1f) else null
     }
 
     /**

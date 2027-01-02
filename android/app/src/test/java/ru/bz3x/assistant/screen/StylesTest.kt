@@ -16,17 +16,35 @@ class StylesTest {
         val s = Styles()
         assertNull(s.find(word("座椅"), true))
         s.learn(word("座椅"), true, grey)
-        assertEquals("соседняя вкладка сразу в тех же цветах", grey, s.find(word("灯光"), true))
-        assertNull("активная выглядит иначе", s.find(word("座椅", Word.ON or Word.SELECTED), true))
-        assertNull("и ночь с днём тоже", s.find(word("座椅"), false))
+        assertEquals(grey, s.find(word("座椅"), true))
+        assertNull("чужие цвета за свои не выдаются", s.find(word("灯光"), true))
+        assertEquals("но до снимка соседняя вкладка в тех же цветах", grey.copy(sure = false), s.like(word("灯光"), true))
+        assertNull("активная выглядит иначе", s.like(word("座椅", Word.ON or Word.SELECTED), true))
+        assertNull("и ночь с днём тоже", s.like(word("座椅"), false))
         s.learn(word("座椅", Word.ON or Word.SELECTED), true, blue)
-        assertEquals(blue, s.find(word("灯光", Word.ON or Word.SELECTED), true))
-        // Под тем же именем другой цвет: запоминается для этого текста, общий не портится.
+        assertEquals(blue.bg, s.like(word("灯光", Word.ON or Word.SELECTED), true)!!.bg)
         s.learn(word("警告"), true, blue)
         assertEquals(blue, s.find(word("警告"), true))
         assertEquals(grey, s.find(word("座椅"), true))
-        assertEquals(blue, s.mate("app", blue.bg))
-        assertNull(s.mate("other", blue.bg))
+        assertEquals(blue, s.mate(word("灯光"), blue.bg))
+        assertNull(s.mate(word("灯光", id = "com.gxa:id/other"), blue.bg))
+    }
+
+    /** У безымянных надписей общий только класс TextView: цвет заголовка кнопке не достаётся. */
+    @Test fun namelessShareNothing() {
+        val s = Styles()
+        s.learn(word("座椅", id = ""), true, blue)
+        assertEquals(blue, s.find(word("座椅", id = ""), true))
+        assertNull(s.find(word("灯光", id = ""), true))
+        assertNull(s.like(word("灯光", id = ""), true))
+        assertNull(s.mate(word("灯光", id = ""), blue.bg))
+    }
+
+    /** Переход цвета зависит от места надписи: соседней он не подходит. */
+    @Test fun gradientIsPersonal() {
+        val s = Styles()
+        s.learn(word("座椅"), true, blue.copy(bg2 = grey.bg))
+        assertNull(s.like(word("灯光"), true))
     }
 
     @Test fun survivesRestart() {

@@ -8,8 +8,8 @@ import kotlin.random.Random
 
 class FitTest {
     private val screen = Box(0, 0, 1920, 1080)
-    private fun word(ink: Box, home: Box = screen, box: Box = ink, button: Box? = null, id: String = "", size: Float = 28f, state: Int = Word.ON) =
-        Word("座椅加热", box, ink, size, 33f, home, "app", id, "android.widget.TextView", state, button, "Подогрев сидений")
+    private fun word(ink: Box, home: Box = screen, box: Box = ink, button: Box? = null, id: String = "", size: Float = 28f, state: Int = Word.ON, exact: Boolean = true) =
+        Word("座椅加热", box, ink, size, 33f, home, "app", id, "android.widget.TextView", state, button, "Подогрев сидений", exact)
 
     /** Замена StaticLayout: знак шириной 0,55 кегля, строка высотой 1,17 кегля, перенос только по пробелам. */
     private fun fits(text: String, w: Int, h: Int) = { size: Float, rows: Int ->
@@ -47,7 +47,57 @@ class FitTest {
         assertEquals(Fit.Side.CENTER, c.side)
         assertTrue("место берётся внутри кнопки", btn.holds(c.cell))
         assertEquals("центр не съехал", 200, c.cell.cx)
-        assertTrue(c.cell.w > 180)
+        assertEquals("до края кнопки остаётся поле", 180, c.cell.w)
+    }
+
+    /** Подложка не выходит за кнопку: её край и скругление остаются видны. */
+    @Test fun staysInsideButton() {
+        val card = Box(0, 0, 900, 400)
+        val btn = Box(100, 100, 208, 172)
+        val p = Fit.place(word(Box(126, 122, 182, 150), card, btn, btn), emptyList(), emptyList(), screen)
+        assertEquals(Fit.Side.CENTER, p.side)
+        assertTrue("${p.cell}", p.cell.l >= 104 && p.cell.r <= 204)
+        assertEquals(154, p.cell.cx)
+        // Кнопка шире карточки не делает места больше.
+        assertTrue(Fit.place(word(Box(126, 122, 182, 150), btn, btn, btn), emptyList(), emptyList(), screen).cell.w in 90..104)
+    }
+
+    /** Элемент не сказал, где буквы: в кнопке они по центру, в строке слева. */
+    @Test fun unknownInk() {
+        val btn = Box(60, 234, 320, 322)
+        assertEquals(Fit.Side.CENTER, Fit.place(word(btn, screen, btn, btn, exact = false), emptyList(), emptyList(), screen).side)
+        val line = Box(60, 400, 320, 440)
+        assertEquals(Fit.Side.START, Fit.place(word(line, screen, line, exact = false), emptyList(), emptyList(), screen).side)
+    }
+
+    /** Значок с одной стороны надписи по центру убавляет место с обеих, центр не съезжает. */
+    @Test fun centreStaysCentred() {
+        val btn = Box(60, 234, 320, 322)
+        val ink = Box(158, 262, 222, 294)
+        val p = Fit.place(word(ink, screen, btn, btn), emptyList(), emptyList(), screen)
+        val c = Fit.cell(p, ink, Box(140, 236, 318, 320))
+        assertEquals(190, c.cx)
+        assertEquals(140, c.l)
+        assertTrue(c.holds(ink))
+        // Слева направо места столько, сколько есть.
+        val row = Fit.place(word(Box(20, 20, 132, 53), Box(0, 0, 800, 80)), emptyList(), emptyList(), screen)
+        assertEquals(300, Fit.cell(row, Box(20, 20, 132, 53), Box(4, 10, 300, 70)).r)
+    }
+
+    @Test fun sizeByInk() {
+        assertEquals(32f, Fit.size("座椅", Box(0, 0, 62, 30)), 1.5f)
+        assertEquals(28f, Fit.size("5G网络", Box(0, 0, 86, 27)), 2.5f)
+        // Две строки по четыре знака.
+        assertEquals(30f, Fit.size("智能座椅通风加热", Box(0, 0, 118, 68)), 4f)
+    }
+
+    /** Строки одна под другой делятся по высоте: длинному переводу остаётся вся ширина. */
+    @Test fun linesKeepWidth() {
+        val a = word(Box(36, 160, 164, 192))
+        val b = word(Box(36, 212, 108, 236))
+        assertEquals(1920, Fit.room(a, listOf(a, b), screen).r)
+        assertEquals(1920, Fit.room(b, listOf(a, b), screen).r)
+        assertEquals(202, Fit.room(a, listOf(a, b), screen).b)
     }
 
     @Test fun neighboursStop() {
