@@ -129,7 +129,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
     /** Отпечаток не сошёлся: перевод такого окна убран до второй сверки, по самим иероглифам. */
     private val doubted = HashSet<String>()
     /** Сколько снимков подряд прежний экран под диалогом не узнан. */
-    private val misses = HashMap<String, Int>()
+    private val strangers = HashMap<String, Int>()
     /** Во сколько раз темнеет экран под окном с таким именем: «приложение/класс». Хранится на диске. */
     private val veils = HashMap<String, Float>()
     private var veilsDirty = false
@@ -275,7 +275,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
                         solid += win
                         epoch++
                         layer.drop { it.app && it.win != win }
-                        work.post { rights.retainAll(setOf(win)); memory.keys.retainAll(rights); prints.keys.retainAll(rights); proved.clear(); doubted.clear(); misses.clear() }
+                        work.post { rights.retainAll(setOf(win)); memory.keys.retainAll(rights); prints.keys.retainAll(rights); proved.clear(); doubted.clear(); strangers.clear() }
                     }
                 }
                 plan(0, true)
@@ -845,11 +845,11 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
             val id = l.plane.id
             val k = trace(bmp, l.plane, l.covers, drawn, at)
             when {
-                k != null -> { shade(front, k); proved += pair(id); doubted -= pair(id); misses -= pair(id) }
+                k != null -> { shade(front, k); proved += pair(id); doubted -= pair(id); strangers -= pair(id) }
                 // Перевод на экране, и отпечаток не сошёлся. Он убирается, следующий снимок ищет под ним иероглифы.
                 doubted.add(pair(id)) && drawn.any { it.plane.id == id } -> proved -= pair(id)
                 // Диалог ещё выезжает или темнеет: один неудачный снимок ничего не значит, перевод пока не рисуется.
-                misses.merge(pair(id), 1, Int::plus)!! < MISSES -> {}
+                strangers.merge(pair(id), 1, Int::plus)!! < STRANGE -> {}
                 // Под окном уже другой экран: прежние надписи к нему не относятся.
                 else -> {
                     Journal.w("screen", "под окном ${front.name.ifEmpty { front.pkg }} другой экран, прежний перевод забыт: надписей ${l.plane.words.size}, отпечаток ${if (prints[id] == null) "не снят" else if (fresh(l.plane)) "не сошёлся" else "устарел"}")
@@ -1087,7 +1087,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         private const val VEILS = "screen_veils.tsv"
         private const val TRIES = 4
         private const val WEAK = 3
-        private const val MISSES = 4
+        private const val STRANGE = 4
         /** Снимок ради одного отпечатка делается не чаще. */
         private const val PRINT_GAP = 3000L
         /** После того как кадр без перевода нарисован, экрану нужно ещё несколько кадров, чтобы его показать. */
