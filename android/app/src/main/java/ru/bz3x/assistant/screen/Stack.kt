@@ -113,11 +113,29 @@ object Stack {
     }
 
     /**
-     * Какие из пропавших окон закрыты насовсем. Окно прячет только то, что лежит над ним. Если нынешнее переднее [front]
-     * лежало под пропавшим ([below]: что было под каждым окном), прятать его нечему: его закрыли.
+     * Какие из пропавших окон закрыты насовсем. Окно прячет только то, что лежит над ним, и сразу все окна своей программы.
+     * Если нынешнее переднее [front] лежало под пропавшим ([below]: что было под каждым окном), прятать его нечему. Так же,
+     * если система отдаёт хоть одно окно той же программы, которое лежало под ним. [app]: чьё окно.
      */
-    fun closed(front: Plane?, ids: Set<Int>, rights: Set<Int>, below: Map<Int, Set<Int>>): Set<Int> =
-        if (front == null) emptySet() else rights.filterTo(HashSet()) { it !in ids && front.id in below[it].orEmpty() }
+    fun closed(front: Plane?, ids: Set<Int>, rights: Set<Int>, below: Map<Int, Set<Int>>, app: Map<Int, String> = emptyMap()): Set<Int> =
+        rights.filterTo(HashSet()) { lost ->
+            val under = below[lost].orEmpty()
+            lost !in ids && (front != null && front.id in under || app[lost]?.let { a -> a.isNotEmpty() && under.any { it in ids && app[it] == a } } == true)
+        }
+
+    /**
+     * Новое чтение экрана вместе с тем, что сейчас закрыто панелью. Android 11 помечает закрытые надписи невидимыми и в
+     * чтение они не попадают, а когда панель закроют, под диалогом понадобятся. Берутся из прежнего чтения того же экрана.
+     */
+    fun whole(p: Plane, old: Plane?): Plane {
+        if (old == null || p.box == p.body || old.body != p.body || p.words.isEmpty()) return p
+        val before = old.words.mapTo(HashSet()) { it.text to it.box }
+        if (p.words.count { (it.text to it.box) in before } < p.words.size * 0.6f) return p
+        fun List<Box>.under() = filter { !it.hits(p.box) }
+        val words = old.words.filter { !it.box.hits(p.box) }
+        if (words.isEmpty()) return p
+        return Plane(p.id, p.layer, p.kind, p.pkg, p.box, p.focused, p.touch, p.cards, p.veil, p.words + words, p.solid + old.solid.under(), p.scrolls, p.seen, p.name, p.body)
+    }
 
     /** Всё, кроме [part]: чтобы смотреть на снимке только на это место. */
     fun around(part: Box, screen: Box): List<Box> = screen.minus(listOf(part))

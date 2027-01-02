@@ -72,6 +72,24 @@ class StackTest {
         assertEquals(emptySet<Int>(), Stack.closed(app(3, 1, Box(560, 320, 1360, 760)), setOf(3), setOf(1), mapOf(1 to emptySet(), 3 to setOf(1))))
         assertEquals(emptySet<Int>(), Stack.closed(null, setOf(1), both, mapOf(2 to setOf(1))))
         assertEquals(panel.id, 2)
+        // Фокус уже уходит к диалогу, но система отдаёт экран, который был под панелью: панели больше нет.
+        val apps = mapOf(1 to "app", 2 to "app", 9 to "map")
+        assertEquals(setOf(2), Stack.closed(null, setOf(1), both, mapOf(1 to emptySet(), 2 to setOf(1)), apps))
+        // Внизу видно окно чужой программы: диалог прячет только свои, экран под ним не закрыт.
+        assertEquals(emptySet<Int>(), Stack.closed(app(3, 5, Box(560, 320, 1360, 760)), setOf(3, 9), setOf(1), mapOf(1 to setOf(9)), apps))
+    }
+
+    /** Чтение с открытой панелью: надписи под ней берутся из прежнего, но только если экран тот же. */
+    @Test fun wordsUnderPanelAreKept() {
+        val left = word("座椅", Box(100, 200, 200, 240))
+        val right = word("运动", Box(1700, 240, 1760, 280))
+        val full = app(1, 1, words = listOf(left, right))
+        fun read(vararg w: Word) = Plane(1, 1, Kind.APP, "app", Box(0, 0, 1280, 1080), words = w.toList(), body = screen)
+        assertEquals(listOf("座椅", "运动"), Stack.whole(read(left), full).words.map { it.text })
+        assertEquals(listOf("座椅", "运动"), Stack.whole(read(left), Stack.whole(read(left), full)).words.map { it.text })
+        val other = word("灯光", Box(100, 200, 200, 240))
+        assertEquals(listOf("灯光"), Stack.whole(read(other), full).words.map { it.text })
+        assertEquals(1, Stack.whole(app(1, 1, words = listOf(left)), full).words.size)
     }
 
     /** Панель закрыла правую часть экрана: Android 11 укоротил его границы, но целое окно и надписи под панелью не забыты. */

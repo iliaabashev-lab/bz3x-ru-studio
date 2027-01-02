@@ -425,7 +425,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
             if (synchronized(this) { plannedAt == 0L }) plan(60)
             return
         }
-        rights -= Stack.closed(now.filter { it.focused && it.kind != Kind.KEYBOARD }.maxByOrNull { it.layer }, ids, rights, below)
+        rights -= Stack.closed(now.filter { it.focused && it.kind != Kind.KEYBOARD }.maxByOrNull { it.layer }, ids, rights, below, (memory.values + now).associate { it.id to it.pkg })
         for (p in now) if (p.kind == Kind.APP) { rights += p.id; memory[p.id] = p; below[p.id] = now.filter { it.layer < p.layer }.mapTo(HashSet()) { it.id } }
         memory.keys.retainAll(rights)
         for (m in listOf(prints, printed, below)) m.keys.retainAll(rights)
@@ -483,7 +483,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
             val body = Rect().also { root.getBoundsInScreen(it) }.box().let { b -> display()?.let(b::cut) ?: b }.join(f.box)
             val r = Reading(body, old, (weak[f.id] ?: 0) >= WEAK)
             if (kind != Kind.OWN && kind != Kind.KEYBOARD) visit(root, null, false, r, 0)
-            return Plane(f.id, f.layer, kind, pkg, f.box, f.focused, f.touch, r.cards, f.veil, r.words, r.solid, r.scrolls, f.seen, f.name, body)
+            return Stack.whole(Plane(f.id, f.layer, kind, pkg, f.box, f.focused, f.touch, r.cards, f.veil, r.words, r.solid, r.scrolls, f.seen, f.name, body), old)
         } finally {
             root.recycle()
         }
