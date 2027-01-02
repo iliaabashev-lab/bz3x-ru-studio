@@ -117,6 +117,24 @@ test('цена биткоина: живая цифра без модели, ис
  const b=await say('сколько сейчас стоит биткоин',{gen:()=>({text:NO+'.'})});assert.equal(b.b.reply,NO);
  const c=await say('сколько стоил биткоин год назад',{coin:'46965.51',gen:()=>({text:NO+'.'})});assert.notEqual(c.b.src,'coinbase');});
 
+// 2 января 2027 года суббота. Неделя вперёд: снег во вторник и в четверг.
+const week={current:{temperature_2m:-18,weather_code:0,wind_speed_10m:2},daily:{weather_code:[0,3,0,73,1,75,2],temperature_2m_max:[-18,-15,-10,-4,-6,-3,-8],temperature_2m_min:[-23,-21,-17,-9,-12,-7,-14],precipitation_probability_max:[0,5,0,80,10,70,5],wind_speed_10m_max:[2,2,3,3,2,2,2]}};
+test('погода по дням: выходные, день недели, число, неделя; дальше недели честный отказ',async()=>{
+ const ask=async(q,o={})=>{const a=await say(q,{meteo:week,...o});return [a.b.reply,asked(a.calls).length];};
+ assert.deepEqual(await ask('какая погода на выходных'),['Сегодня ясно, от минус 23 до минус 18 градусов. Завтра пасмурно, от минус 21 до минус 15 градусов',0]);
+ assert.deepEqual(await ask('Какая погода во вторник?'),['Во вторник снег, от минус 9 до минус 4 градусов. Вероятность осадков 80 процентов',0]);
+ assert.deepEqual(await ask('погода на неделю'),['На неделе от минус 23 до минус 3 градусов. Осадки вероятны во вторник и в четверг',0]);
+ const gen=()=>({text:'{"reply":"","actions":[{"name":"get_weather","city":"","day":"today"}]}'}),none=(m,b)=>/населённый пункт, о погоде/.test(b.systemInstruction?.parts[0].text)?{text:'нет'}:gen();
+ for(const [q,r] of [['какая погода 7 января',/^В четверг снег/],['какая погода пятого января',/^Во вторник снег/],['какая погода будет через три дня',/^Во вторник снег/],['какая погода 20 января',/только на неделю вперёд/],['какая погода в феврале',/только на неделю вперёд/],['какая погода на следующей неделе',/только на неделю вперёд/],['какая погода была вчера',/не нашёл/]])assert.match((await ask(q,{gen:none}))[0],r,q);});
+
+test('погода: город, потерянный моделью, узнаётся отдельно, местная погода вместо чужой не звучит',async()=>{
+ for(const first of ['{"reply":"","actions":[{"name":"get_weather","city":"","day":"tomorrow"}]}','{"reply":"Завтра в Перми ясно","actions":[]}']){
+  const gen=t=>(m,b)=>/населённый пункт, о погоде/.test(b.systemInstruction?.parts[0].text)?t:{text:first},o=t=>({gen:gen(t),meteo:week,geo:{results:[{latitude:58,longitude:56.2,name:'Пермь',population:982419}]}});
+  const a=await say('погода в Перми завтра',o({text:'Пермь'}));assert.equal(a.b.reply,'В городе Пермь завтра пасмурно, от минус 21 до минус 15 градусов');
+  assert.match(a.calls.find(c=>c.u.includes('geocoding')).u,/name=%D0%9F%D0%B5%D1%80%D0%BC%D1%8C$/);
+  assert.equal((await say('погода в Перми завтра',o({status:500}))).b.reply,NO,'города узнать не удалось');
+  assert.match((await say('расскажи пожалуйста какая завтра погода',o({text:'нет'}))).b.reply,/^Завтра пасмурно/,'города в вопросе нет: погода за окном');}});
+
 test('погода в своём городе, названном вслух: модель не нужна; чужой город уходит модели',async()=>{
  for(const q of ['какая сейчас погода в Глазове','Какая завтра погода в городе Глазов?']){const a=await say(q);assert.equal(asked(a.calls).length,0,q);assert.equal(a.b.src,'open-meteo');}
  const b=await say('какая погода в Москве',{gen:()=>({text:'{"reply":"","actions":[{"name":"get_weather","city":"Москва","day":"today"}]}'})});assert.equal(asked(b.calls).length,1);assert.match(b.b.reply,/Москв/);});
