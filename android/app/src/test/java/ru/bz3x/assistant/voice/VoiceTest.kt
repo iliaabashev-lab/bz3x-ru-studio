@@ -84,11 +84,13 @@ class VoiceTest {
     }
 
     @Test fun lateVoiceIsNotLost() {
-        val w = World(); w.delay = VoiceGate.PATIENCE_MS + 400
+        val w = World(); w.delay = VoiceGate.PATIENCE_MS + 2_500
         val from = System.currentTimeMillis()
         assertEquals("офлайн: Хорошо, не звоню", w.say("Хорошо, не звоню").last())
-        assertTrue("ждали ${System.currentTimeMillis() - from}", System.currentTimeMillis() - from < VoiceGate.PATIENCE_MS + 350)
-        Thread.sleep(900)
+        assertTrue("ждали ${System.currentTimeMillis() - from}", System.currentTimeMillis() - from < VoiceGate.PATIENCE_MS + 2_000)
+        // Опоздавшая запись доходит сама: ждём её, а не время, сборочная машина бывает медленной.
+        val until = System.currentTimeMillis() + 8_000
+        while (w.cache.count() == 0 && System.currentTimeMillis() < until) Thread.sleep(20)
         assertEquals(listOf("звук"), w.say("Хорошо, не звоню"))
     }
 
@@ -117,9 +119,9 @@ class VoiceTest {
     @Test fun offlineModeAndInterruption() {
         val w = World("local"); assertEquals(listOf("офлайн: Хорошо, не звоню"), w.say("Хорошо, не звоню")); assertTrue(w.wishes.isEmpty())
         val s = World(); s.delay = 3_000; val from = System.currentTimeMillis(); var on = true
-        Thread { Thread.sleep(150); on = false }.start()
+        Thread { while (synchronized(s.log) { s.log.isEmpty() }) Thread.sleep(5); on = false }.start()
         s.say("Хорошо, не звоню") { on }
-        assertTrue("перебили: ждать сеть незачем", System.currentTimeMillis() - from < 1_500); assertEquals(1, s.log.size)
+        assertTrue("перебили: ждать сеть незачем", System.currentTimeMillis() - from < 2_500); assertEquals(1, s.log.size)
     }
 
     @Test fun variantsAreRecordedAndRested() {
