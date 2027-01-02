@@ -38,12 +38,14 @@ object Tune {
     }
 
     fun front(kind: String, x: FloatArray): FloatArray {
-        val hp = HighPass(); val soft = SoftAgc(); val hold = HoldAgc()
+        // flat:громкость:срез: постоянное усиление и свой фильтр гула.
+        val flat = kind.split(':'); val k = flat.getOrNull(1)?.toFloat() ?: 4f
+        val hp = HighPass(flat.getOrNull(2)?.toDouble() ?: 120.0); val soft = SoftAgc(); val hold = HoldAgc()
         val y = FloatArray(x.size / 480 * 480)
         for (i in 0 until x.size / 480) {
             val v = x.copyOfRange(i * 480, i * 480 + 480)
             hp.process(v)
-            when (kind) { "soft" -> soft.process(v); "hold" -> hold.process(v); else -> for (j in v.indices) v[j] *= 4f }
+            when (kind) { "soft" -> soft.process(v); "hold" -> hold.process(v); else -> for (j in v.indices) v[j] = (v[j] * k).coerceIn(-1f, 1f) }
             v.copyInto(y, i * 480)
         }
         return y
@@ -85,7 +87,7 @@ object Tune {
 
 fun main(a: Array<String>) {
     val d = a[0]; val table = File(a[3]).printWriter()
-    val pool = Executors.newFixedThreadPool(4)
+    val pool = Executors.newFixedThreadPool(4) { Thread(it).apply { isDaemon = true } }
     val voices = File(a[1]).listFiles()!!.filter { it.isDirectory }.sortedBy { it.name }
     val vocab = File("$d/kws/tokens.txt").readLines().map { it.substringBeforeLast(' ') }.toSet()
     println("кусочков ${vocab.size}: " + vocab.filter { "то" in it || "ой" in it || "т" == it.trimStart('▁') }.take(60))
@@ -113,28 +115,16 @@ fun main(a: Array<String>) {
         }
         table.flush(); println("$front $setting: ${(System.nanoTime() - t) / 1_000_000_000} с")
     }
-    for (front in listOf("soft", "hold", "flat")) {
-        // Точная модель на начале фразы: сколько звука ей нужно, чтобы узнать имя.
-        for (len in listOf(0.7f, 1.0f, 1.5f)) each(front, "точная $len") { x ->
-            val e = exacts.get()
-            if (x.size < Dsp.RATE * 60) { val from = (Dsp.RATE * (Tune.LEAD - 0.25f)).toInt(); e.text(x.copyOfRange(from, minOf(x.size, from + (Dsp.RATE * (len + 0.25f)).toInt()))) }
-            else if (len != 1.0f) "" else {
-                // Живая речь: каждое начало после паузы.
-                val out = ArrayList<String>(); var quiet = 0; var floor = 0.01f
-                for (i in 0 until x.size / 480) {
-                    val r = Dsp.rms(x.copyOfRange(i * 480, i * 480 + 480)); floor += (r - floor) * if (r < floor) 0.2f else 0.004f
-                    if (r < floor * 2.2f) quiet++ else { if (quiet >= 13) { val from = maxOf(0, i * 480 - 4000); out += "%.1f=".format(i * 0.03f) + e.text(x.copyOfRange(from, minOf(x.size, from + 20000))) }; quiet = 0 }
-                }
-                out.joinToString(" ; ")
-            }
-        }
+    // Что мерить: TUNE="1" короткий набор, сами настройки меняются здесь от подбора к подбору.
+    for ((front, pre) in listOf("flat:2" to 0.25f, "flat:8" to 0.25f, "flat:4:250" to 0.25f, "flat:4" to 0.1f, "flat:4" to 0.5f)) each(front, "точная 1.0/$pre") { x ->
+        if (x.size > Dsp.RATE * 60) "" else { val from = (Dsp.RATE * (Tune.LEAD - pre)).toInt(); exacts.get().text(x.copyOfRange(from, minOf(x.size, from + (Dsp.RATE * (1f + pre)).toInt()))) }
     }
-    for ((front, penalty, beam) in listOf(Triple("soft", 0f, false), Triple("hold", 0f, false), Triple("flat", 0f, false), Triple("hold", 1.5f, false), Triple("hold", 3f, false), Triple("soft", 2f, false), Triple("hold", 1f, true))) {
+    for ((front, penalty, beam) in listOf(Triple("flat:4", 1.5f, false), Triple("flat:4", 3f, false), Triple("flat:4:250", 1.5f, false), Triple("flat:8", 1.5f, false), Triple("flat:4", 1.5f, true))) {
         val own = ThreadLocal.withInitial { Tune.flow(d, penalty, beam) }
         each(front, "поток ${if (beam) "луч" else "жадный"} $penalty") { Tune.hear(own.get(), it) }
     }
-    if (ways.isNotEmpty()) for ((front, score, threshold) in listOf(Triple("hold", 1.5f, 0.2f), Triple("hold", 3f, 0.1f), Triple("hold", 3f, 0.03f), Triple("soft", 3f, 0.1f))) {
-        val f = File.createTempFile("kw", ".txt").apply { writeText(ways.joinToString("\n") { it.joinToString(" ") + " @той" } + "\n") }
+    for ((front, score, threshold) in listOf(Triple("flat:4", 1.5f, 0.2f), Triple("flat:4", 3f, 0.1f), Triple("flat:4", 3f, 0.03f), Triple("flat:4", 5f, 0.02f), Triple("hold", 3f, 0.05f))) {
+        val f = File.createTempFile("words", ".txt").apply { writeText(ways.joinToString("\n") { it.joinToString(" ") + " @той" } + "\n") }
         val own = ThreadLocal.withInitial { KeywordSpotter(null, KeywordSpotterConfig(FeatureConfig(Dsp.RATE, 80), Tune.model(d), 4, f.path, score, threshold, 1)) }
         each(front, "слово $score/$threshold") { Tune.spot(own.get(), it) }
     }

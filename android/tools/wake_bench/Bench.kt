@@ -93,7 +93,7 @@ fun speakAll(pool: ExecutorService, voices: List<File>, texts: List<String>, spe
 fun main(a: Array<String>) {
     val models = a[0]; val report = File(a[3])
     val voices = File(a[1]).listFiles()!!.filter { it.isDirectory }.sortedBy { it.name }
-    val pool = Executors.newFixedThreadPool(4)
+    val pool = Executors.newFixedThreadPool(4) { Thread(it).apply { isDaemon = true } }
     val ears = ThreadLocal.withInitial { WakeEar(null, models) }
     val exacts = ThreadLocal.withInitial { ExactEar(null, models) }
 
