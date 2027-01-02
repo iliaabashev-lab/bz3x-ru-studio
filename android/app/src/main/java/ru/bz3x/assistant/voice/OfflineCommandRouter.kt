@@ -172,13 +172,13 @@ object OfflineCommandRouter {
         if (REPEAT.matches(s)) return Route.Repeat
         if (Regex("^(не|ничего не) (трогай|включай|выключай|открывай|закрывай|делай|звони|меняй)").containsMatchIn(s)) return Route.Cancel
         if (Regex("^(который( сейчас)? час|сколько( сейчас)? врем[а-я]+|(скажи |подскажи )?врем[а-я]+( сейчас)?|какое( сейчас)? время)$").matches(s))
-            return Route.Say("%d:%02d".format(now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE)))
+            return Route.Say("Сейчас %d:%02d".format(now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE)))
         if (Regex("^(какой|какое|что)( сейчас| сегодня)* (день|число|дата|день недели)( недели)?( сегодня| сейчас)*$").matches(s) || s == "какая сегодня дата")
-            return Route.Say("${DAYS[now.get(Calendar.DAY_OF_WEEK) - 1]}, ${now.get(Calendar.DAY_OF_MONTH)} ${MONTHS[now.get(Calendar.MONTH)]}")
-        if (Regex("^(спасибо|благодарю|спасибо большое|молодец|красавчик|хорош|умница)$").matches(s)) return Route.Say("Пожалуйста")
-        if (Regex("^(привет|здравствуй|здравствуйте|доброе утро|добрый день|добрый вечер|здорово)$").matches(s)) return Route.Say("Привет")
+            return Route.Say("Сегодня ${DAYS[now.get(Calendar.DAY_OF_WEEK) - 1].lowercase()}, ${now.get(Calendar.DAY_OF_MONTH)} ${MONTHS[now.get(Calendar.MONTH)]}")
+        if (Regex("^(спасибо|благодарю|спасибо большое|молодец|красавчик|хорош|умница)$").matches(s)) return Route.Say(Phrases.THANKS)
+        if (Regex("^(привет|здравствуй|здравствуйте|доброе утро|добрый день|добрый вечер|здорово)$").matches(s)) return Route.Say(Phrases.HELLO)
         if (Regex("^(что ты умеешь|что умеешь|что ты можешь|помощь|справка|кто ты|как тебя зовут)$").matches(s))
-            return Route.Say("Я Той. Управляю климатом, окнами, светом, сиденьями и музыкой, а с интернетом отвечаю на вопросы")
+            return Route.Say(Phrases.WHO)
         return profile(t, raw)
     }
 
@@ -249,7 +249,7 @@ object OfflineCommandRouter {
             Regex("^работу$", RegexOption.IGNORE_CASE).matches(where) -> one("navigate", text = "работа")
             where.length >= 2 -> one("navigate", text = where)
             p.w("навигатор") -> one("open_app", text = "навигатор")
-            p.w("маршрут") -> throw Say("Куда едем?")
+            p.w("маршрут") -> throw Say(Phrases.WHERE)
             else -> null
         }
     }
@@ -280,7 +280,7 @@ object OfflineCommandRouter {
         val n = p.num
         return when {
             n != null && n in 0.0..100.0 -> one("screen_brightness", n)
-            n != null -> throw Say("Яркость от нуля до ста процентов")
+            n != null -> throw Say(Phrases.PERCENTS)
             p.most -> one("screen_brightness", 100.0)
             p.least && !p.more && !p.less -> one("screen_brightness", 5.0)
             p.w("половин") -> one("screen_brightness", 50.0)
@@ -320,19 +320,19 @@ object OfflineCommandRouter {
     private fun seats(p: Part): List<CarAction>? {
         val seat = p.w("сиден", "кресл", "попу", "попа", "спину", "пятую")
         if (p.w("памят", "позици", "положени", "посадк") || (p.w("сиден", "кресл") && p.w("номер"))) {
-            if (p.w("запомн", "сохран", "запиш")) throw Say("Запоминаю сиденье только кнопкой на двери")
-            val n = p.num?.toInt() ?: RuText.ordinal(p.text) ?: return if (p.w("посадк", "памят") || seat) throw Say("Какое положение: один, два или три?") else null
-            return if (n in 1..3) one("seat_memory", n.toDouble()) else throw Say("Положений три: один, два и три")
+            if (p.w("запомн", "сохран", "запиш")) throw Say(Phrases.SEAT_BY_BUTTON)
+            val n = p.num?.toInt() ?: RuText.ordinal(p.text) ?: return if (p.w("посадк", "памят") || seat) throw Say(Phrases.WHICH_SEAT) else null
+            return if (n in 1..3) one("seat_memory", n.toDouble()) else throw Say(Phrases.SEATS_THREE)
         }
         val vent = seat && p.w("вентил", "обду", "продув", "охлад", "провет", "дуй", "остуд")
         val heat = !vent && (p.w("подогр") || seat && p.w(*HEAT))
         if (!vent && !heat) return null
-        if (p.w("задн", "сзади")) throw Say("Задними сиденьями управлять не могу")
+        if (p.w("задн", "сзади")) throw Say(Phrases.SEAT_REAR)
         // Число после «на» или «уровень»; двойка при простом «включи».
         val n = p.num
         val level = when {
             p.off -> 0.0
-            n != null -> if (n in 0.0..3.0) n else throw Say("Уровни от одного до трёх")
+            n != null -> if (n in 0.0..3.0) n else throw Say(Phrases.SEAT_LEVELS)
             p.most || p.w("сильн", "посильн") -> 3.0
             p.least || p.w("слаб", "послаб") -> 1.0
             p.w("средн") -> 2.0
@@ -349,7 +349,7 @@ object OfflineCommandRouter {
         return when {
             n != null && p.close && !p.w("подним") && n in 1.0..99.0 -> 100 - n
             n != null && n in 0.0..100.0 -> n
-            n != null -> throw Say("Могу от нуля до ста процентов")
+            n != null -> throw Say(Phrases.PERCENTS)
             half -> 50.0
             p.w("треть") -> 33.0
             p.w("четверть") -> 25.0
@@ -372,7 +372,7 @@ object OfflineCommandRouter {
         if (!(p.w("лючок", "лючк") || p.w("порт", "разъем", "гнезд") && p.w("заряд"))) return null
         return when {
             p.open -> one("charge_port_open")
-            p.close -> throw Say("Лючок закрывается рукой")
+            p.close -> throw Say(Phrases.LID_BY_HAND)
             else -> null
         }
     }
@@ -473,7 +473,7 @@ object OfflineCommandRouter {
     private fun lights(p: Part): List<CarAction>? {
         if (p.w("фар", "ближн", "габарит", "дальн")) {
             return when {
-                p.w("дальн") -> throw Say("Дальний свет включается рычагом")
+                p.w("дальн") -> throw Say(Phrases.HIGH_BEAM)
                 p.off -> one("headlights", text = "off")
                 p.w("авто") -> one("headlights", text = "auto")
                 p.w("габарит") -> one("headlights", text = "position")
@@ -522,7 +522,7 @@ object OfflineCommandRouter {
         if (p.w("вентилят", "обдув", "оборот") || p.w(*FLOW_WORD) && (p.more || p.less || p.most)) {
             val n = p.num
             return when {
-                n != null -> if (n in 1.0..7.0) one("climate_fan", n) else if (n == 0.0) one("climate_power", on = false) else throw Say("Вентилятор от одного до семи")
+                n != null -> if (n in 1.0..7.0) one("climate_fan", n) else if (n == 0.0) one("climate_power", on = false) else throw Say(Phrases.FAN_LEVELS)
                 p.off -> one("climate_power", on = false)
                 p.most -> one("climate_fan", 7.0)
                 p.less -> one("climate_fan_step", -1.0)
@@ -553,7 +553,7 @@ object OfflineCommandRouter {
         if (!topic && !loose) return null
         if (!p.on && !topic) return null
         if (p.re(QUESTION)) return null
-        return if (n in 16.0..32.0) one("climate_temp", n, zone = zone) else throw Say("Могу от 18 до 32 градусов")
+        return if (n in 16.0..32.0) one("climate_temp", n, zone = zone) else throw Say(Phrases.DEGREES)
     }
 
     private fun climate(p: Part): List<CarAction>? {
@@ -576,7 +576,7 @@ object OfflineCommandRouter {
             p.re(QUESTION) -> null
             n != null && (p.w("громч", "погромч", "прибав", "добав", "увелич") && p.w("=на")) && n <= 50 -> one("volume_step", n)
             n != null && (p.w("тиш", "потиш", "убав", "уменьш") && p.w("=на")) && n <= 50 -> one("volume_step", -n)
-            n != null -> if (n in 0.0..100.0) one("volume", n) else throw Say("Громкость от нуля до ста")
+            n != null -> if (n in 0.0..100.0) one("volume", n) else throw Say(Phrases.PERCENTS)
             p.most -> one("volume", 100.0)
             p.w("половин") -> one("volume", 50.0)
             p.w("громч", "погромч") || p.more -> one("volume_step", if (much) 25.0 else 10.0)

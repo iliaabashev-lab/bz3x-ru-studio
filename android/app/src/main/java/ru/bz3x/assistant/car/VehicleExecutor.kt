@@ -4,7 +4,8 @@ import android.content.Context
 import android.media.AudioManager
 import ru.bz3x.assistant.Journal
 import ru.bz3x.assistant.voice.CarPort
-import ru.bz3x.assistant.voice.RuText
+import ru.bz3x.assistant.voice.Lines
+import ru.bz3x.assistant.voice.Reply
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -16,11 +17,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Единственное место, где Той управляет машиной. Сюда приходят действия и офлайн-роутера, и облака.
  * Порядок: проверка имени и границ → запрет на ходу → вызов сервиса → проверка ответа → короткая честная фраза.
- * «Готово» звучит только когда сервис принял команду; где ответа у сервиса нет, состояние перечитывается.
+ * Согласие звучит только когда сервис принял команду; где ответа у сервиса нет, состояние перечитывается. Слова: [Lines].
  */
 class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPort {
     /** [call] заполнен, когда нужно подтверждение звонка. */
-    class Result(val say: String, val ok: Boolean = true, val call: AppActions.Contact? = null)
+    class Result(val reply: Reply, val ok: Boolean = true, val call: AppActions.Contact? = null) {
+        constructor(say: String, ok: Boolean = true, call: AppActions.Contact? = null) : this(Reply(say), ok, call)
+        val say get() = reply.say
+    }
 
     /** [speed] уже проверена SpeedGate; [gear]: P, R, N, D или пусто; [speedValid]: сервис подтвердил скорость приборки. */
     class Telemetry(
@@ -53,9 +57,9 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
     override fun run(a: CarAction): Result {
         CarActions.check(a)?.let {
             Journal.w("car", "отклонено: $it")
-            return Result("Такого я не умею", false)
+            return Result(Lines.CANT, false)
         }
-        val r = timed { act(a) } ?: Result("Машина не ответила вовремя", false)
+        val r = timed { act(a) } ?: Result(Lines.LATE, false)
         Journal.w("car", "$a → ${if (r.ok) "принято" else "отказ"}: ${r.say}")
         return r
     }
@@ -128,36 +132,30 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
             ?: Telemetry(null, null, null, null, null)
 
     private fun status(what: String): Result = when (what) {
-        "range" -> range()?.let { Result("Запас хода ${RuText.km(it)}") } ?: no("запас хода")
-        "battery" -> soc()?.let { Result("Заряд ${RuText.percent(it)}") } ?: no("заряд")
-        "speed" -> speed()?.let { Result("Скорость $it") } ?: no("скорость")
+        "range" -> range()?.let { Result(Lines.range(it)) } ?: no("запас хода")
+        "battery" -> soc()?.let { Result(Lines.battery(it)) } ?: no("заряд")
+        "speed" -> speed()?.let { Result(Lines.speed(it)) } ?: no("скорость")
         "odometer" -> adapter.getInt(Aidl.ClusterAdapter.SUB, Aidl.ClusterAdapter.getTotalMileage)?.takeIf { it in 1..2_000_000 }
-            ?.let { Result("Пробег ${RuText.km(it)}") } ?: no("пробег")
-        "outside" -> androidCar.outside()?.let { Result("За бортом ${RuText.deg(Math.round(it))}") } ?: no("температуру за бортом")
+            ?.let { Result(Lines.odometer(it)) } ?: no("пробег")
+        "outside" -> androidCar.outside()?.let { Result(Lines.outside(Math.round(it))) } ?: no("температуру на улице")
         "tires" -> tires()
-        else -> {
-            val parts = listOfNotNull(soc()?.let { "Заряд ${RuText.percent(it)}" }, range()?.let { "запас хода ${RuText.km(it)}" })
-            if (parts.isEmpty()) no("заряд и запас хода") else Result(parts.joinToString(", "))
-        }
+        else -> Lines.batteryAndRange(soc(), range())?.let { Result(it) } ?: no("заряд")
     }
 
     private fun tires(): Result {
         val wheels = listOf(
-            "переднее левое" to Aidl.Area.FRONT_LEFT, "переднее правое" to Aidl.Area.FRONT_RIGHT,
-            "заднее левое" to Aidl.Area.REAR_LEFT, "заднее правое" to Aidl.Area.REAR_RIGHT,
+            "спереди слева" to Aidl.Area.FRONT_LEFT, "спереди справа" to Aidl.Area.FRONT_RIGHT,
+            "сзади слева" to Aidl.Area.REAR_LEFT, "сзади справа" to Aidl.Area.REAR_RIGHT,
         ).mapNotNull { (name, area) ->
             adapter.getFloat(Aidl.ChassisAdapter.SUB, Aidl.ChassisAdapter.getTirePressure) { writeInt(area) }
                 ?.let { Units.tireBar(it) }?.let { name to it }
         }
         if (wheels.isEmpty()) return no("давление в шинах")
         val same = wheels.size == 4 && wheels.maxOf { it.second } - wheels.minOf { it.second } < 0.15
-        return Result(
-            if (same) "Во всех шинах около ${RuText.tenth(wheels.sumOf { it.second } / 4)}"
-            else "Давление: " + wheels.joinToString(", ") { "${it.first} ${RuText.tenth(it.second)}" },
-        )
+        return Result(if (same) Lines.tires(wheels.sumOf { it.second } / 4) else Lines.tires(wheels))
     }
 
-    private fun no(what: String) = Result("Машина не отдаёт $what", false)
+    private fun no(what: String) = Result(Lines.unseen(what), false)
 
     // ---------- действия ----------
 
@@ -166,60 +164,60 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
         val on = a.on == true
         val v = a.value ?: 0.0
         return when (a.name) {
-            "climate_power" -> hvac(Aidl.HvacAdapter.setVrHvacSwitch, on, "Климат включил", "Климат выключил")
-            "climate_ac" -> hvac(Aidl.HvacAdapter.setVrHvacACSwitch, on, "Кондиционер включил", "Кондиционер выключил")
-            "climate_auto" -> hvac(Aidl.HvacAdapter.setVrHvacAutoSwitch, on, "Климат на автомате", "Автомат выключил")
+            "climate_power" -> hvac(Aidl.HvacAdapter.setVrHvacSwitch, on, "климат")
+            "climate_ac" -> hvac(Aidl.HvacAdapter.setVrHvacACSwitch, on, "кондиционер")
+            "climate_auto" -> hvac(Aidl.HvacAdapter.setVrHvacAutoSwitch, on, "автоматический климат")
             "climate_sync" -> sync(on)
             "climate_temp" -> temp(a.zone, v)
             "climate_temp_step" -> tempStep(a.zone, v)
             "climate_recirc" -> hv(
-                Aidl.HvacAdapter.setVrHvacAirCirculationMode, if (on) "Рециркуляцию включил" else "Воздух с улицы",
+                Aidl.HvacAdapter.setVrHvacAirCirculationMode, Lines.recirc(on),
                 if (on) Aidl.Circulation.HVAC_AIR_INNER_CIRCULATION else Aidl.Circulation.HVAC_AIR_OUTSIDE_CIRCULATION,
             )
             "climate_defrost_front" -> hv(
-                Aidl.HvacAdapter.setVrDefrostSwitch, if (on) "Обдув лобового включил" else "Обдув лобового выключил", Aidl.Area.FRONT, state(on),
+                Aidl.HvacAdapter.setVrDefrostSwitch, Lines.power(on, "обдув лобового стекла"), Aidl.Area.FRONT, state(on),
             )
             "climate_defrost_rear" -> hv(
-                Aidl.HvacAdapter.setVrDefrostSwitch, if (on) "Обогрев заднего стекла включил" else "Обогрев заднего стекла выключил",
+                Aidl.HvacAdapter.setVrDefrostSwitch, Lines.power(on, "обогрев заднего стекла"),
                 Aidl.Area.REAR, state(on),
             )
             "climate_fan" -> fan(v.toInt())
             "climate_fan_step" -> adapter.getInt(Aidl.HvacAdapter.SUB, Aidl.HvacAdapter.getHvacWindSpeed) { writeInt(Aidl.Area.FRONT) }
                 ?.takeIf { it in 0..7 }?.let { fan((it + v.toInt()).coerceIn(1, 7)) }
-                ?: Result("Не вижу скорость вентилятора, назовите число от одного до семи", false)
+                ?: Result(Lines.NO_FAN, false)
             "climate_flow" -> flow(a.text)
             "climate_purify" -> hv(
-                Aidl.HvacAdapter.setPm25CleanReq, if (on) "Очистку воздуха включил" else "Очистку воздуха выключил",
+                Aidl.HvacAdapter.setPm25CleanReq, Lines.power(on, "очистку воздуха"),
                 if (on) Aidl.IonPopup.HVAC_ION_POPUP_REQ else Aidl.IonPopup.HVAC_ION_POPUP_NO_REQ,
             )
-            "climate_ion" -> hv(Aidl.HvacAdapter.setVrHvacIonSwitch, if (on) "Ионизатор включил" else "Ионизатор выключил", state(on))
-            "seat_heat" -> seat(Aidl.SeatAdapter.setHvacSeatHeatingLevel, a.zone, v.toInt(), "Подогрев включён", "Подогрев выключен", "Подогрев")
-            "seat_vent" -> seat(Aidl.SeatAdapter.setHvacSeatVentilatingLevel, a.zone, v.toInt(), "Вентиляция включена", "Вентиляция выключена", "Вентиляция")
-            "wheel_heat" -> body(Aidl.BodyAdapter.setSteerHeatState, state(on), if (on) "Руль грею" else "Обогрев руля выключил")
+            "climate_ion" -> hv(Aidl.HvacAdapter.setVrHvacIonSwitch, Lines.power(on, "ионизатор"), state(on))
+            "seat_heat" -> seat(Aidl.SeatAdapter.setHvacSeatHeatingLevel, a.zone, v.toInt(), "подогрев")
+            "seat_vent" -> seat(Aidl.SeatAdapter.setHvacSeatVentilatingLevel, a.zone, v.toInt(), "вентиляцию")
+            "wheel_heat" -> body(Aidl.BodyAdapter.setSteerHeatState, state(on), Lines.power(on, "подогрев руля"))
             "window" -> window(a.zone.ifEmpty { "driver" }, v)
             "sunshade" -> shade(v)
-            "sunshade_stop" -> { shadeRun++; shadeOrder(Aidl.SunShade.STOP, "Остановил") }
+            "sunshade_stop" -> { shadeRun++; shadeOrder(Aidl.SunShade.STOP, Lines.shadeStop()) }
             "trunk" -> trunk(a.text)
             "doors_lock" -> locks(on)
             "charge_port_open" -> chargePort()
             "seat_memory" -> said(
                 adapter.order(Aidl.IntelligentAdapter.SUB, Aidl.IntelligentAdapter.recallFLSeatMemory) { writeByte(v.toInt().toByte()) },
-                "Ставлю сиденье номер ${v.toInt()}",
+                Lines.seatMemory(v.toInt()),
             )
             "mirrors_fold" -> body(
                 Aidl.BodyAdapter.setRearviewMirrorDeployment, if (on) Aidl.Mirror.FOLD else Aidl.Mirror.UNFOLD,
-                if (on) "Складываю зеркала" else "Раскладываю зеркала",
+                Lines.mirrors(on),
             )
             "mirrors_antiglare" -> body(
                 Aidl.BodyAdapter.setRearviewMirrorAntiGlare, if (on) Aidl.Common.ACTIVE else Aidl.Common.NOT_ACTIVE,
-                if (on) "Антиблик включил" else "Антиблик выключил",
+                Lines.power(on, "затемнение зеркал"),
             )
-            "ambient" -> body(Aidl.BodyAdapter.setEnIALUserCfg, state(on), if (on) "Подсветку включил" else "Подсветку выключил")
+            "ambient" -> body(Aidl.BodyAdapter.setEnIALUserCfg, state(on), Lines.power(on, "подсветку салона"))
             "ambient_level" -> ambientLevel(v)
             "ambient_color" -> ambientColor(a.text)
             "cabin_light" -> said(
                 adapter.order(Aidl.Cabin.SUB, Aidl.Cabin.setVrRoomLampReq) { writeInt(if (on) LAMP_ON else LAMP_OFF) },
-                if (on) "Свет включил" else "Свет выключил",
+                Lines.power(on, "свет в салоне"),
             )
             "headlights" -> headlights(a.text)
             "drive_mode" -> driveMode(a.text)
@@ -227,17 +225,17 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
             "auto_hold" -> autoHold(on)
             "cameras_360" -> cameras(on)
             "wireless_charge" -> body(
-                Aidl.BodyAdapter.setPhoneChargeOnAir, state(on), if (on) "Беспроводную зарядку включил" else "Беспроводную зарядку выключил",
+                Aidl.BodyAdapter.setPhoneChargeOnAir, state(on), Lines.power(on, "беспроводную зарядку"),
             )
-            "screen_brightness" -> said(power.setBrightness(Units.brightness(v)), "Яркость ${v.toInt()}")
+            "screen_brightness" -> said(power.setBrightness(Units.brightness(v)), Lines.brightness(v.toInt()))
             "screen_brightness_step" -> power.brightness()?.let { now ->
                 val next = (Units.brightnessPercent(now) + v).coerceIn(0.0, 100.0)
-                said(power.setBrightness(Units.brightness(next)), if (v > 0) "Сделал ярче" else "Сделал темнее")
-            } ?: Result("Не вижу текущую яркость, назовите процент", false)
-            "screen_power" -> said(power.screen(on), if (on) "Экран включил" else "Гашу экран")
+                said(power.setBrightness(Units.brightness(next)), Lines.brightnessStep(v > 0))
+            } ?: Result(Lines.NO_BRIGHTNESS, false)
+            "screen_power" -> said(power.screen(on), Lines.screen(on))
             "media" -> media(a.text)
-            "now_playing" -> media.now()?.let { Result(listOf(it.author, it.title).filter { s -> s.isNotEmpty() }.joinToString(", ")) }
-                ?: Result("Плеер не говорит, что играет", false)
+            "now_playing" -> media.now()?.let { Result(Lines.playing(listOf(it.author, it.title).filter { s -> s.isNotEmpty() }.joinToString(", "))) }
+                ?: Result(Lines.PLAYER_SILENT, false)
             "volume" -> volume(v)
             "volume_step" -> volumeStep(v)
             "volume_mute" -> mute(on)
@@ -247,32 +245,32 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
             "open_app" -> apps.open(a.text)
             "call" -> apps.find(a.text)
             "car_status" -> status(a.text)
-            else -> Result("Такого я не умею", false)
+            else -> Result(Lines.CANT, false)
         }
     }
 
     /** Фраза по причине отказа: null значит «сервис принял». */
-    private fun said(error: String?, yes: String) = if (error == null) Result(yes) else Result(refusal(error), false)
+    private fun said(error: String?, yes: Reply) = if (error == null) Result(yes) else Result(refusal(error), false)
 
     private fun refusal(error: String) = when {
-        error.contains("нет связи") || error.contains("умер") -> "Нет связи с машиной"
-        error.contains("-9001") || error.contains("такого") -> "В этой машине такого нет"
-        error.contains("прав") -> "Машина не дала доступ"
-        else -> "Машина не приняла команду"
+        error.contains("нет связи") || error.contains("умер") -> Lines.NO_LINK
+        error.contains("-9001") || error.contains("такого") -> Lines.NO_SUCH
+        error.contains("прав") -> Lines.DENIED
+        else -> Lines.REFUSED
     }
 
     private fun state(on: Boolean) = if (on) Aidl.Common.COMMON_STATE_ON else Aidl.Common.COMMON_STATE_OFF
 
-    private fun hv(rpc: Rpc, yes: String, vararg args: Int) =
+    private fun hv(rpc: Rpc, yes: Reply, vararg args: Int) =
         said(adapter.command(Aidl.HvacAdapter.SUB, rpc) { args.forEach { writeInt(it) } }, yes)
 
-    private fun hvac(rpc: Rpc, on: Boolean, yes: String, off: String) = hv(rpc, if (on) yes else off, Aidl.Area.FRONT, state(on))
+    private fun hvac(rpc: Rpc, on: Boolean, what: String) = hv(rpc, Lines.power(on, what), Aidl.Area.FRONT, state(on))
 
-    private fun body(rpc: Rpc, value: Int, yes: String) =
+    private fun body(rpc: Rpc, value: Int, yes: Reply) =
         said(adapter.command(Aidl.BodyAdapter.SUB, rpc) { writeInt(value) }, yes)
 
     private fun sync(on: Boolean): Result {
-        val yes = if (on) "Одна температура для всех" else "Температура раздельно"
+        val yes = Lines.sync(on)
         val first = hv(Aidl.HvacAdapter.setVrHvacSyncSwitch, yes, state(on))
         if (first.ok) return first
         return said(adapter.order(Aidl.Hvac.SUB, Aidl.Hvac.setHvacSyncState) { writeInt(if (on) 1 else 0) }, yes)
@@ -290,8 +288,7 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
     private fun temp(zone: String, celsius: Double): Result {
         val t = celsius.coerceIn(Units.TEMP_MIN, Units.TEMP_MAX)
         val error = zones(zone).firstNotNullOfOrNull { putTemp(it, t) }
-        val who = if (zone == "passenger") " пассажиру" else ""
-        return said(error, (if (t > celsius) "Минимум в этой машине 18, ставлю его" else "Ставлю ${RuText.tenth(t)}") + who)
+        return said(error, if (t > celsius) Lines.tempFloor(t) else Lines.temp(t, zone == "passenger"))
     }
 
     private fun tempStep(zone: String, step: Double): Result {
@@ -299,42 +296,42 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
         var edge = false
         var moved = false
         for (area in zones(zone)) {
-            val now = setTemp(area) ?: return Result("Не вижу текущую температуру, назовите число", false)
+            val now = setTemp(area) ?: return Result(Lines.NO_TEMP, false)
             last = (now + step).coerceIn(Units.TEMP_MIN, Units.TEMP_MAX)
             if (last == now.toDouble()) { edge = true; continue }
             moved = true
             putTemp(area, last)?.let { return Result(refusal(it), false) }
         }
-        if (edge && !moved) return Result((if (step > 0) "Теплее некуда, уже " else "Прохладнее некуда, уже ") + RuText.tenth(last))
-        return Result((if (step > 0) "Теплее, " else "Прохладнее, ") + RuText.tenth(last))
+        if (edge && !moved) return Result(Lines.tempEdge(step > 0, last))
+        return Result(Lines.tempStep(step > 0, last))
     }
 
     private fun fan(level: Int): Result = said(
         adapter.order(Aidl.HvacAdapter.SUB, Aidl.HvacAdapter.setVrHvacWindSpeed) { writeInt(Aidl.Area.FRONT); writeInt(level) },
-        "Вентилятор $level",
+        Lines.fan(level),
     )
 
     private fun flow(to: String): Result {
-        val (mode, yes) = when (to) {
-            "face" -> Aidl.WindMode.HVAC_FACE_MODE to "Дую в лицо"
-            "face_feet" -> Aidl.WindMode.HVAC_FACE_FOOT_MODE to "Дую в лицо и ноги"
-            "feet" -> Aidl.WindMode.HVAC_FOOT_MODE to "Дую в ноги"
-            "feet_windshield" -> Aidl.WindMode.HVAC_FOOT_DEFROST_MODE to "Дую в ноги и на стекло"
-            else -> Aidl.WindMode.HVAC_DEFROST_MODE to "Дую на стекло"
+        val mode = when (to) {
+            "face" -> Aidl.WindMode.HVAC_FACE_MODE
+            "face_feet" -> Aidl.WindMode.HVAC_FACE_FOOT_MODE
+            "feet" -> Aidl.WindMode.HVAC_FOOT_MODE
+            "feet_windshield" -> Aidl.WindMode.HVAC_FOOT_DEFROST_MODE
+            else -> Aidl.WindMode.HVAC_DEFROST_MODE
         }
-        return hv(Aidl.HvacAdapter.setVrHvacWindMode, yes, Aidl.Area.FRONT, mode)
+        return hv(Aidl.HvacAdapter.setVrHvacWindMode, Lines.flow(to), Aidl.Area.FRONT, mode)
     }
 
-    private fun seat(rpc: Rpc, zone: String, level: Int, yes: String, off: String, what: String): Result {
+    private fun seat(rpc: Rpc, zone: String, level: Int, what: String): Result {
         val error = zones(zone.ifEmpty { "driver" }).firstNotNullOfOrNull { area ->
             adapter.command(Aidl.SeatAdapter.SUB, rpc) { writeInt(area); writeInt(level) }
         }
-        return said(error, if (level == 0) off else if (level == SEAT_USUAL) yes else "$what $level")
+        return said(error, Lines.seat(what, zone.ifEmpty { "driver" }, level))
     }
 
     private fun window(zone: String, percent: Double): Result {
         val pos = Units.windowPos(percent)
-        val yes = when { percent <= 0 -> "Закрываю"; percent >= 100 -> "Открываю"; else -> "Ставлю на ${RuText.percent(percent.toInt())}" }
+        val yes = Lines.window(zone, percent.toInt())
         val one = when (zone) {
             "driver" -> Aidl.Area.FRONT_LEFT
             "passenger" -> Aidl.Area.FRONT_RIGHT
@@ -355,7 +352,7 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
 
     // ---------- шторка ----------
 
-    private fun shadeOrder(action: Int, yes: String) = said(
+    private fun shadeOrder(action: Int, yes: Reply) = said(
         adapter.order(Aidl.DoorAdapter.SUB, Aidl.DoorAdapter.setSunShadeOperation) {
             writeInt(Aidl.Area.FRONT); writeInt(action); writeInt(SHADE_NO_POS)
         }, yes,
@@ -366,14 +363,14 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
 
     private fun shade(percent: Double): Result {
         val run = ++shadeRun
-        if (percent <= 0) return shadeOrder(Aidl.SunShade.FULLY_CLOSE, "Закрываю шторку")
-        if (percent >= 100) return shadeOrder(Aidl.SunShade.FULLY_OPEN, "Открываю шторку")
+        if (percent <= 0) return shadeOrder(Aidl.SunShade.FULLY_CLOSE, Lines.shade(0))
+        if (percent >= 100) return shadeOrder(Aidl.SunShade.FULLY_OPEN, Lines.shade(100))
         // На процент сервис этой машины не умеет: Той пускает шторку и останавливает её по датчику положения.
-        val from = shadePos() ?: return Result("Датчик шторки молчит, могу только открыть, закрыть или остановить", false)
+        val from = shadePos() ?: return Result(Lines.SHADE_BLIND, false)
         val target = (percent * 2).toInt()
-        if (Math.abs(target - from) < SHADE_NEAR) return Result("Шторка уже там")
+        if (Math.abs(target - from) < SHADE_NEAR) return Result(Lines.SHADE_THERE)
         val open = target > from
-        val r = shadeOrder(if (open) Aidl.SunShade.FULLY_OPEN else Aidl.SunShade.FULLY_CLOSE, "Ставлю шторку на ${RuText.percent(percent.toInt())}")
+        val r = shadeOrder(if (open) Aidl.SunShade.FULLY_OPEN else Aidl.SunShade.FULLY_CLOSE, Lines.shade(percent.toInt()))
         if (r.ok) shade.execute { watchShade(run, target, open) }
         return r
     }
@@ -390,7 +387,7 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
             // Служба закрывается, а шторка едет: флаг прерывания уже снят, остановка уйдёт машине.
         }
         Thread.interrupted() // прерванный поток иначе не сможет отдать остановку
-        if (shadeRun == run) shadeOrder(Aidl.SunShade.STOP, "Остановил")
+        if (shadeRun == run) shadeOrder(Aidl.SunShade.STOP, Lines.shadeStop())
     }
 
     // ---------- проверка чтением ----------
@@ -406,74 +403,74 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
         return if (seen) false else null
     }
 
-    private fun confirmed(error: String?, ok: Boolean?, yes: String): Result = when {
+    private fun confirmed(error: String?, ok: Boolean?, yes: Reply): Result = when {
         error != null -> Result(refusal(error), false)
-        ok == false -> Result("Команду отправил, но машина её не подтвердила", false)
+        ok == false -> Result(Lines.UNPROVED, false)
         else -> Result(yes)
     }
 
     private fun trunk(what: String): Result {
-        val (code, yes) = when (what) {
-            "open" -> Aidl.Tailgate.PLG_OPEN to "Открываю багажник"
-            "close" -> Aidl.Tailgate.PLG_CLOSE to "Закрываю багажник"
-            else -> Aidl.Tailgate.PLG_STOP to "Остановил"
+        val code = when (what) {
+            "open" -> Aidl.Tailgate.PLG_OPEN
+            "close" -> Aidl.Tailgate.PLG_CLOSE
+            else -> Aidl.Tailgate.PLG_STOP
         }
-        return said(adapter.order(Aidl.DoorAdapter.SUB, Aidl.DoorAdapter.setTailgateSwitchSt) { writeInt(code) }, yes)
+        return said(adapter.order(Aidl.DoorAdapter.SUB, Aidl.DoorAdapter.setTailgateSwitchSt) { writeInt(code) }, Lines.trunk(what))
     }
 
     private fun locks(lock: Boolean): Result {
         val want = if (lock) Aidl.DoorLock.LOCK_DOOR else Aidl.DoorLock.UN_LOCK_DOOR
         val error = adapter.command(Aidl.DoorAdapter.SUB, Aidl.DoorAdapter.setAllDoorLockState) { writeInt(want) }
         val ok = if (error == null) settled({ it == want }) { adapter.getInt(Aidl.DoorAdapter.SUB, Aidl.DoorAdapter.getAllDoorLockState) } else null
-        return confirmed(error, ok, if (lock) "Двери закрыл" else "Двери открыл")
+        return confirmed(error, ok, Lines.doors(lock))
     }
 
     private fun chargePort(): Result = said(
-        adapter.byteOrder(Aidl.CarbinAdapter.SUB, Aidl.CarbinAdapter.unLockPowerFillerCap), "Открываю лючок",
+        adapter.byteOrder(Aidl.CarbinAdapter.SUB, Aidl.CarbinAdapter.unLockPowerFillerCap), Lines.chargePort(),
     )
 
     private fun headlights(mode: String): Result {
-        val (code, yes) = when (mode) {
-            "auto" -> Aidl.HeadLight.AUTO_LIGHT to "Фары на автомате"
-            "low" -> Aidl.HeadLight.LOW_BEAM to "Ближний включил"
-            "position" -> Aidl.HeadLight.POSITION_LIGHT to "Габариты включил"
-            else -> Aidl.HeadLight.NOT_ACTIVE to "Фары выключил"
+        val code = when (mode) {
+            "auto" -> Aidl.HeadLight.AUTO_LIGHT
+            "low" -> Aidl.HeadLight.LOW_BEAM
+            "position" -> Aidl.HeadLight.POSITION_LIGHT
+            else -> Aidl.HeadLight.NOT_ACTIVE
         }
-        return body(Aidl.BodyAdapter.setHeadLightMode, code, yes)
+        return body(Aidl.BodyAdapter.setHeadLightMode, code, Lines.headlights(mode))
     }
 
     private fun ambientLevel(percent: Double): Result {
-        if (percent <= 0) return body(Aidl.BodyAdapter.setEnIALUserCfg, state(false), "Подсветку выключил")
+        if (percent <= 0) return body(Aidl.BodyAdapter.setEnIALUserCfg, state(false), Lines.power(false, "подсветку салона"))
         val level = Units.ambientLevel(percent)
-        return said(adapter.order(Aidl.BodyAdapter.SUB, Aidl.BodyAdapter.setEnIALBrightnessLevel) { writeInt(level) }, "Яркость подсветки $level из восьми")
+        return said(adapter.order(Aidl.BodyAdapter.SUB, Aidl.BodyAdapter.setEnIALBrightnessLevel) { writeInt(level) }, Lines.ambientLevel(level))
     }
 
     private fun ambientColor(color: String): Result {
-        val code = Aidl.COLORS[color] ?: return Result("Такого цвета нет", false)
-        return said(adapter.order(Aidl.BodyAdapter.SUB, Aidl.BodyAdapter.setEnIALUserDefColor) { writeInt(code) }, "Подсветка: $color")
+        val code = Aidl.COLORS[color] ?: return Result(Lines.NO_COLOR, false)
+        return said(adapter.order(Aidl.BodyAdapter.SUB, Aidl.BodyAdapter.setEnIALUserDefColor) { writeInt(code) }, Lines.ambientColor(color))
     }
 
     private fun driveMode(mode: String): Result {
-        val (code, yes) = when (mode) {
-            "eco" -> Aidl.DriveMode.ECO_MODE to "Режим Эко"
-            "sport" -> Aidl.DriveMode.SPORT_MODE to "Режим Спорт"
-            else -> Aidl.DriveMode.NORMAL_MODE to "Режим Комфорт"
+        val code = when (mode) {
+            "eco" -> Aidl.DriveMode.ECO_MODE
+            "sport" -> Aidl.DriveMode.SPORT_MODE
+            else -> Aidl.DriveMode.NORMAL_MODE
         }
         val error = adapter.order(Aidl.ChassisAdapter.SUB, Aidl.ChassisAdapter.setDriveModeCurrent) { writeInt(code) }
         val ok = if (error == null) settled({ it == code }) { adapter.getInt(Aidl.ChassisAdapter.SUB, Aidl.ChassisAdapter.getDriveModeCurrent) } else null
-        return confirmed(error, ok, yes)
+        return confirmed(error, ok, Lines.driveMode(mode))
     }
 
     private fun regen(level: String): Result {
-        val (code, yes) = when (level) {
-            "off" -> REGEN_OFF to "Рекуперацию выключил"
-            "low" -> REGEN_LOW to "Рекуперация слабая"
-            "medium" -> REGEN_MEDIUM to "Рекуперация средняя"
-            else -> REGEN_HIGH to "Рекуперация сильная"
+        val code = when (level) {
+            "off" -> REGEN_OFF
+            "low" -> REGEN_LOW
+            "medium" -> REGEN_MEDIUM
+            else -> REGEN_HIGH
         }
         val error = adapter.order(Aidl.ChassisAdapter.SUB, Aidl.ChassisAdapter.setEnergyRecoverLevel) { writeInt(code) }
         val ok = if (error == null) settled({ it == code }) { adapter.getInt(Aidl.ChassisAdapter.SUB, Aidl.ChassisAdapter.getEnergyRecoverLevel) } else null
-        return confirmed(error, ok, yes)
+        return confirmed(error, ok, Lines.regen(level))
     }
 
     private fun holdOn(): Boolean? = when (adapter.getInt(Aidl.ChassisAdapter.SUB, Aidl.ChassisAdapter.getAvhSoftSwitch)) {
@@ -484,12 +481,11 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
 
     /** Auto Hold у сервиса только кнопкой-переключателем: без чтения состояния нажимать нельзя. */
     private fun autoHold(on: Boolean): Result {
-        val yes = if (on) "Автоудержание включил" else "Автоудержание выключил"
-        val now = holdOn() ?: return Result("Не вижу состояние автоудержания, нажмите кнопку сами", false)
-        if (now == on) return Result(if (on) "Автоудержание уже включено" else "Автоудержание уже выключено")
+        val now = holdOn() ?: return Result(Lines.NO_HOLD, false)
+        if (now == on) return Result(Lines.holdSame(on))
         val error = adapter.order(Aidl.ChassisAdapter.SUB, Aidl.ChassisAdapter.setAvhSoftSwitch) { writeInt(Aidl.Button.PRESS) }
         val ok = if (error == null) settled({ it == (if (on) 1 else 0) }) { holdOn()?.let { if (it) 1 else 0 } } else null
-        return confirmed(error, ok, yes)
+        return confirmed(error, ok, Lines.power(on, "автоудержание"))
     }
 
     private fun cameras(on: Boolean): Result {
@@ -498,17 +494,17 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
         val error = adapter.order(Aidl.Avm.SUB, Aidl.Avm.setAvmVRSvmSwitch) { writeInt(if (on) AVM_ON else AVM_OFF) }
         if (error != null) return Result(refusal(error), false)
         // Значений состояния камер контракт не описывает. Картинка могла уже быть такой, как просят: это не отказ.
-        if (before != null && settled({ it != before }, read) == false) return Result(if (on) "Камеры уже на экране или машина их сейчас не даёт" else "Камеры уже убраны")
-        return Result(if (on) "Показываю камеры" else "Убираю камеры")
+        if (before != null && settled({ it != before }, read) == false) return Result(if (on) Lines.CAMERAS_SAME else Lines.CAMERAS_GONE)
+        return Result(Lines.cameras(on))
     }
 
     // ---------- плеер и громкость ----------
 
     private fun media(what: String): Result = when (what) {
-        "pause" -> said(media.pause(), "Пауза").orKey(apps, what)
-        "next" -> said(media.next(), "Дальше").orKey(apps, what)
-        "prev" -> said(media.prev(), "Назад").orKey(apps, what)
-        else -> said(media.play(), "Играю").orKey(apps, what)
+        "pause" -> said(media.pause(), Lines.media(what)).orKey(apps, what)
+        "next" -> said(media.next(), Lines.media(what)).orKey(apps, what)
+        "prev" -> said(media.prev(), Lines.media(what)).orKey(apps, what)
+        else -> said(media.play(), Lines.media(what)).orKey(apps, what)
     }
 
     /** Плеер не из магнитолы (Яндекс Музыка, радио) штатной службе не виден: ему уходит обычная медиакнопка. */
@@ -517,7 +513,7 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
     private fun volume(percent: Double): Result {
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val want = Math.round(percent / 100 * max).toInt().coerceIn(0, max)
-        return setVolume(want, "Громкость ${percent.toInt()}")
+        return setVolume(want, Lines.volume(percent.toInt()))
     }
 
     private fun volumeStep(step: Double): Result {
@@ -525,24 +521,24 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
         val now = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
         val d = Math.round(step / 100 * max).toInt().let { if (it == 0) (if (step > 0) 1 else -1) else it }
         val want = (now + d).coerceIn(0, max)
-        if (want == now) return Result(if (step > 0) "Громче некуда" else "Тише некуда")
-        return setVolume(want, if (step > 0) "Громче" else "Тише")
+        if (want == now) return Result(Lines.volumeEdge(step > 0))
+        return setVolume(want, Lines.volumeStep(step > 0))
     }
 
-    private fun setVolume(want: Int, yes: String): Result {
+    private fun setVolume(want: Int, yes: Reply): Result {
         try {
             audio.setStreamVolume(AudioManager.STREAM_MUSIC, want, AudioManager.FLAG_SHOW_UI)
         } catch (e: SecurityException) {
             Journal.w("car", "громкость: $e")
         }
         return if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) == want) Result(yes)
-        else Result("Громкость машина мне не отдаёт, крутите на руле", false)
+        else Result(Lines.NO_VOLUME, false)
     }
 
     private fun mute(on: Boolean): Result {
         audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, if (on) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE, 0)
-        return if (audio.isStreamMute(AudioManager.STREAM_MUSIC) == on) Result(if (on) "Звук выключил" else "Звук включил")
-        else Result("Громкость машина мне не отдаёт, крутите на руле", false)
+        return if (audio.isStreamMute(AudioManager.STREAM_MUSIC) == on) Result(Lines.mute(on))
+        else Result(Lines.NO_VOLUME, false)
     }
 
     override fun dial(c: AppActions.Contact): Result = apps.dial(c)
@@ -554,7 +550,6 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
         private const val STATUS_MS = 1_500L // показания для облака: вопрос не ждёт молчащую машину
         private const val CHECKS = 6
         private const val CHECK_MS = 200L
-        private const val SEAT_USUAL = 2 // «включи подогрев» без числа, см. OfflineCommandRouter
         private const val LAMP_ON = 2
         private const val LAMP_OFF = 1
         private const val AVM_ON = 2

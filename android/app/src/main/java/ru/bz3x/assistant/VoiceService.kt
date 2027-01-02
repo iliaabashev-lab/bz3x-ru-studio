@@ -33,10 +33,12 @@ import ru.bz3x.assistant.voice.Diag
 import ru.bz3x.assistant.voice.MemoryPort
 import ru.bz3x.assistant.voice.MicEngine
 import ru.bz3x.assistant.voice.MouthV2
+import ru.bz3x.assistant.voice.Phrases
 import ru.bz3x.assistant.voice.Stt
 import ru.bz3x.assistant.voice.VoiceChimes
 import ru.bz3x.assistant.voice.VoiceOrchestrator
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
  * Служба Тоя на переднем плане: держит микрофон, связь с машиной и кнопку на руле. Сам разговор ведёт
@@ -82,9 +84,9 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
         override val wake get() = Prefs.wake
 
         override fun keep(field: String, value: String): String = when (field) {
-            "home" -> { Prefs.home = value; "Запомнил адрес дома" }
-            "work" -> { Prefs.work = value; "Запомнил адрес работы" }
-            else -> { Prefs.navigator = value; if (value == "2gis") "Буду вести через 2ГИС" else "Буду вести через Яндекс Навигатор" }
+            "home" -> { Prefs.home = value; Phrases.HOME_KEPT }
+            "work" -> { Prefs.work = value; Phrases.WORK_KEPT }
+            else -> { Prefs.navigator = value; if (value == "2gis") Phrases.BY_2GIS else Phrases.BY_YANDEX }
         }
     }
 
@@ -123,6 +125,9 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
         registerReceiver(screen, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT)
         })
+        mouth.talking = { talker.active }
+        mouth.hearing = { stt.exactReady }
+        mouth.hear = { wave -> if (stt.exactReady) stt.decode(wave).get(20, TimeUnit.SECONDS) else null }
         car.start()
         hardkeys()
         talker.attach(mic, stt)
@@ -404,7 +409,7 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
         fun info(): String {
             val s = self ?: return "служба не запущена"
             return "слух: " + (if (s.stt.exactReady) "готов" else "загрузка") + "; голос: " + (if (s.mouth.localReady) "готов" else "загрузка") +
-                ", записей ${s.mouth.cache.count()}; машина: " + (if (s.car.adapter.connected) "на связи" else "нет связи") +
+                ", записей ${s.mouth.cache.count()} из ${Phrases.CATALOG.size}; машина: " + (if (s.car.adapter.connected) "на связи" else "нет связи") +
                 "; кнопка на руле: " + when (s.keys.scene509) { "ok" -> "моя"; "busy" -> "занята штатным помощником"; "free" -> "свободна"; else -> "нет службы" }
         }
     }

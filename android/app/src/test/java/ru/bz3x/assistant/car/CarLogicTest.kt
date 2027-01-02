@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.bz3x.assistant.voice.Lines
 
 class CarLogicTest {
     private fun a(name: String, v: Double? = null, on: Boolean? = null, zone: String = "", text: String = "") = CarAction(name, v, on, zone, text)
@@ -30,10 +31,10 @@ class CarLogicTest {
             a("doors_lock", on = false), a("charge_port_open"), a("headlights", text = "off"),
         )
         for (x in danger) {
-            assertEquals("$x", SafetyGate.REFUSAL, SafetyGate.refuse(x, 4))
+            assertEquals("$x", Lines.PARK, SafetyGate.refuse(x, 4))
             assertNull("$x", SafetyGate.refuse(x, 3))
             assertNull("$x", SafetyGate.refuse(x, 0))
-            assertEquals("$x", SafetyGate.NO_SPEED, SafetyGate.refuse(x, null))
+            assertEquals("$x", Lines.NO_SPEED, SafetyGate.refuse(x, null))
         }
         for (x in listOf(a("trunk", text = "stop"), a("mirrors_fold", on = false), a("doors_lock", on = true), a("climate_ac", on = true), a("window", 100.0)))
             assertNull("$x", SafetyGate.refuse(x, 90))
@@ -94,8 +95,8 @@ class CarLogicTest {
         assertEquals("любой источник с движением важнее", 60, SpeedGate.speed(0, true, true, 60))
         assertEquals(50, SpeedGate.speed(50, false, true, 0))
         val open = CarAction("trunk", text = "open")
-        assertEquals(SafetyGate.NO_SPEED, SafetyGate.refuse(open, SpeedGate.speed(0, false, null, null)))
-        assertEquals(SafetyGate.REFUSAL, SafetyGate.refuse(open, SpeedGate.speed(4, true, null, null)))
+        assertEquals(Lines.NO_SPEED, SafetyGate.refuse(open, SpeedGate.speed(0, false, null, null)))
+        assertEquals(Lines.PARK, SafetyGate.refuse(open, SpeedGate.speed(4, true, null, null)))
         assertNull("климат и музыка скорость не ждут", SafetyGate.refuse(CarAction("climate_temp", 22.0), null))
     }
 

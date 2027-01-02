@@ -37,8 +37,16 @@ interface ChimePort {
     fun error()
 }
 
+/**
+ * Что известно о фразе. [speech]: речь уже приехала с ответом. [tried]: облако её не озвучило, переспрашивать незачем;
+ * [waitS]: его норма кончилась на столько секунд. [own]: постоянная фраза Тоя, запись хранится вечно.
+ */
+class Take(val speech: Speech? = null, val tried: Boolean = false, val waitS: Int = 0, val own: Boolean = true)
+
 interface MouthPort {
-    fun say(text: String, speech: Speech?): Boolean
+    fun say(text: String, take: Take = Take()): Boolean
+    /** Какой из равных вариантов сказать: тот, что уже записан и давно не звучал. */
+    fun choose(options: List<String>): String = options[0]
     fun stop()
     fun warm()
     /** Чем прозвучала последняя фраза: cache, cloud, local, none. */

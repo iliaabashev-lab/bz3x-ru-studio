@@ -21,6 +21,7 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import ru.bz3x.assistant.voice.CloudClient
+import ru.bz3x.assistant.voice.Phrases
 import java.util.concurrent.Executors
 
 /**
@@ -110,7 +111,7 @@ class MainActivity : ToyScreen() {
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(16), 0, dp(8)) }
         row.addView(button("Говорить") { VoiceService.self?.talk() })
-        row.addView(button("Проверить голос") { say("Привет. Я Той. Слышу вас и говорю этим голосом.") })
+        row.addView(button("Проверить голос") { say(Phrases.CHECK) })
         row.addView(button("Проверить облако") { bg.execute { cloud = CloudClient(this).run { health().also { close() } }; ui.post { tick(false) } } })
         root.addView(row)
 
@@ -134,7 +135,7 @@ class MainActivity : ToyScreen() {
         navText()
         navBtn.setOnClickListener { Prefs.navigator = if (Prefs.navigator == "2gis") "yandex" else "2gis"; navText() }
         root.addView(navBtn)
-        root.addView(choice("Голос", listOf("auto" to "записи и офлайн", "cloud" to "сначала облачный", "local" to "только офлайн"), Prefs.ttsMode) {
+        root.addView(choice("Голос", listOf("auto" to "живой, без сети запасной", "cloud" to "живой, ждать дольше", "local" to "только запасной"), Prefs.ttsMode) {
             Prefs.ttsMode = it
             VoiceService.self?.refresh()
         })

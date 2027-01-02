@@ -66,6 +66,7 @@ class VoiceOrchestrator(
     private val room = Vad()                    // шум салона, копится всё время
     @Volatile private var loudAt = 0L           // место последнего громкого кадра
     @Volatile private var lastSaid = ""
+    @Volatile private var lastTake = Take()
 
     private fun worker(): ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "toy-turn").apply { isDaemon = true } }
 
@@ -376,10 +377,10 @@ class VoiceOrchestrator(
         when (route) {
             is Route.Cancel -> { l.log.close("отменён словом"); chimes.done() }
             is Route.TurnOff -> { say(l.id, Phrases.BYE); if (alive(l.id)) ui.turnOff("голосом") }
-            is Route.Repeat -> say(l.id, lastSaid.ifBlank { Phrases.NOTHING })
-            is Route.Say -> answer(l.id, text, route.text)
+            is Route.Repeat -> say(l.id, lastSaid.ifBlank { Phrases.NOTHING }, lastTake)
+            is Route.Say -> answer(l.id, text, mouth.choose(Phrases.options(route.text)), Take(own = route.text.none { it.isDigit() } || route.text == Phrases.DEGREES))
             is Route.Profile -> say(l.id, memory.keep(route.field, route.value))
-            is Route.Local -> perform(l.id, text, route.actions, "", null)
+            is Route.Local -> perform(l.id, text, route.actions, null)
             is Route.Junk -> ask(l, pcm, "", emptyList())
             is Route.Cloud -> ask(l, pcm, text, route.local)
         }
@@ -413,7 +414,7 @@ class VoiceOrchestrator(
             l.log.error = Diag.lastErr
             when {
                 // Команда внутри фразы понятна и без облака.
-                local.isNotEmpty() -> perform(l.id, text, local, "", null)
+                local.isNotEmpty() -> perform(l.id, text, local, null)
                 text.count { it.isLetter() } < 2 -> say(l.id, Phrases.REPEAT)
                 r.error == "код 401" || r.error == "код 403" -> say(l.id, Phrases.BAD_KEY)
                 r.error == "код 429" -> say(l.id, Phrases.WAIT)
@@ -424,42 +425,43 @@ class VoiceOrchestrator(
         }
         val asked = r.heard.ifBlank { text }
         if (r.actions.isEmpty()) {
-            val reply = r.say.ifBlank { Phrases.REPEAT }
-            if (r.say.isNotBlank()) talk.keep(asked, reply, cloud = true)
-            return answer(l.id, asked, reply, r.speech, kept = true)
+            if (r.say.isBlank()) return say(l.id, Phrases.REPEAT)
+            return reply(l.id, asked, r)
         }
-        perform(l.id, asked, r.actions, r.say, r.speech)
+        perform(l.id, asked, r.actions, r)
     }
 
-    /** Выполнить и сказать правду: отказ машины звучит вместо ответа облака. */
-    private fun perform(id: Int, text: String, actions: List<CarAction>, say: String, speech: Speech?) {
+    /** Ответ облака на вопрос. Его речь приехала вместе с ним, а постоянная фраза уже записана в машине. */
+    private fun reply(id: Int, asked: String, r: CloudClient.Turn) {
+        talk.keep(asked, r.say, cloud = true)
+        answer(id, asked, r.say, Take(r.speech, tried = !r.fixed, waitS = r.voiceWait, own = r.fixed), kept = true)
+    }
+
+    /**
+     * Выполнить и сказать правду. О командах говорит сама машина своими записанными фразами, даже если их понимало облако:
+     * так ответ звучит сразу, одним голосом и не тратит норму. Был и вопрос: следом ответ облака.
+     */
+    private fun perform(id: Int, text: String, actions: List<CarAction>, r: CloudClient.Turn?) {
         val log = flight
         val from = System.nanoTime()
         val out = ArrayList<Pair<CarAction, VehicleExecutor.Result>>()
         for (a in actions) {
             if (!alive(id)) return
-            val r = car.run(a)
-            log?.action(a.toString(), r.ok, r.say)
-            out += a to r
+            val done = car.run(a)
+            log?.action(a.toString(), done.ok, done.say)
+            out += a to done
         }
         log?.carMs = ms(from)
-        val failed = out.filter { !it.second.ok }
         val call = out.firstNotNullOfOrNull { it.second.call }
-        // Показания машины облако не знает точнее самой машины: они звучат всегда.
-        val facts = out.filter { it.first.name in FACTS }.map { it.second.say }
-        when {
-            failed.isNotEmpty() -> say(id, Replies.join(out.map { it.first to it.second }))
-            say.isBlank() || call != null -> answer(id, text, Replies.join(out.map { it.first to it.second }))
-            facts.isNotEmpty() -> say(id, facts.distinct().joinToString(". "))
-            else -> answer(id, text, say, speech)
-        }
+        answer(id, text, mouth.choose(Replies.join(out)), Take(own = !Replies.once(out)))
+        if (r != null && r.extra && r.say.isNotBlank() && call == null && alive(id)) reply(id, text, r)
         if (call != null && alive(id)) open("звонок", speaking = false, call = call, waitMs = CONFIRM_MS)
     }
 
     /** Ответ; если это вопрос водителю, сразу слушаем дальше. [kept]: обмен уже записан в память разговора. */
-    private fun answer(id: Int, asked: String, text: String, speech: Speech? = null, kept: Boolean = false) {
+    private fun answer(id: Int, asked: String, text: String, take: Take = Take(), kept: Boolean = false) {
         if (!kept) talk.keep(asked, text, cloud = false)
-        say(id, text, speech)
+        say(id, text, take)
         if (alive(id) && text.trimEnd().endsWith("?")) open("вопрос", speaking = false, prefix = asked)
     }
 
@@ -472,13 +474,13 @@ class VoiceOrchestrator(
         if (!alive(l.id)) return
         val said = text.lowercase().filter { it.isLetter() || it == ' ' }.trim()
         val agreed = said.length < 2 || YES.containsMatchIn(said) && !NO.containsMatchIn(said)
-        if (silent && micDown || !agreed) return say(l.id, Phrases.NO_CALL)
+        if (silent && micDown || !agreed) return say(l.id, mouth.choose(Phrases.options(Phrases.NO_CALL)))
         val r = car.dial(l.call!!)
         l.log.action("звонок", r.ok, r.say)
         if (!r.ok) say(l.id, r.say) else l.log.close("звоню")
     }
 
-    private fun say(id: Int, text: String, speech: Speech? = null) {
+    private fun say(id: Int, text: String, take: Take = Take()) {
         synchronized(lock) {
             if (!alive(id)) return
             phase = Phase.SPEAKING
@@ -489,9 +491,10 @@ class VoiceOrchestrator(
         ui.state(State.SPEAKING)
         ui.line("Той", text)
         lastSaid = text
+        lastTake = Take(own = take.own)
         log?.said = text
         log?.answering()
-        val ok = try { mouth.say(text, speech) } finally { if (alive(id)) mic.hearAfter(HEAR_MS) }
+        val ok = try { mouth.say(text, take) } finally { if (alive(id)) mic.hearAfter(HEAR_MS) }
         log?.voice = mouth.last
         if (!ok && alive(id)) { log?.error = "фраза не прозвучала"; chimes.error() }
     }
@@ -530,7 +533,6 @@ class VoiceOrchestrator(
         private const val CALL_CHECK_MS = 400L
         private const val PRE_ROLL = Dsp.RATE * 3L / 2
         private const val TAIL_CUT = Dsp.RATE / 2 // из 750 мс тишины в конце остаётся четверть секунды
-        private val FACTS = setOf("car_status", "now_playing")
         private val NO = Regex("отмен|не надо|не звони|стоп|(^| )нет( |$)|не нужно|не туда|потом")
         private val YES = Regex("(^| )(да|ага|угу|давай|звони|конечно|верно|точно|хорошо|ладно|ок|окей)( |$)")
     }

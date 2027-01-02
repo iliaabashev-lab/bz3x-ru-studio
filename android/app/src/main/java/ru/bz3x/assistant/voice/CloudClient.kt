@@ -36,11 +36,17 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Облако Тоя: `/v2/turn` (звук и показания машины → ответ, действия, речь) и `/v2/tts` (текст → запись речи). */
 class CloudClient(private val ctx: Context) : CloudPort {
-    /** [heard]: что услышало облако, если оно разбирало звук само. */
-    class Turn(val say: String, val actions: List<CarAction>, val speech: Speech?, val error: String = "", val heard: String = "")
-    /** Речь или код отказа; 0: нет связи. */
-    class Voice(val speech: Speech?, val code: Int)
-    private class Answer(val code: Int, val body: ByteArray, val voice: String, val keep: Boolean)
+    /**
+     * [heard]: что услышало облако, если оно разбирало звук само. [extra]: вместе с командами был вопрос, и [say] отвечает на
+     * него. [fixed]: [say] это постоянная фраза Тоя, её запись уже есть в машине. [voiceWait]: норма голоса кончилась на столько секунд.
+     */
+    class Turn(
+        val say: String, val actions: List<CarAction>, val speech: Speech?, val error: String = "", val heard: String = "",
+        val extra: Boolean = false, val fixed: Boolean = false, val voiceWait: Int = 0,
+    )
+    /** Речь или код отказа; 0: нет связи. [retryS]: через сколько секунд облако разрешает спросить снова. */
+    class Voice(val speech: Speech?, val code: Int, val retryS: Int = 0)
+    private class Answer(val code: Int, val body: ByteArray, val voice: String, val keep: Boolean, val retryS: Int)
 
     private val net = Executors.newCachedThreadPool { Thread(it, "toy-net").apply { isDaemon = true } }
     @Volatile private var live: HttpURLConnection? = null
@@ -90,10 +96,10 @@ class CloudClient(private val ctx: Context) : CloudPort {
         prewarm()
     }
 
-    private fun open(path: String): HttpURLConnection {
+    private fun open(path: String, readMs: Int = READ_MS): HttpURLConnection {
         val c = URL(Prefs.base + path).openConnection() as HttpURLConnection
         c.connectTimeout = CONNECT_MS
-        c.readTimeout = READ_MS
+        c.readTimeout = readMs
         c.instanceFollowRedirects = false // ключ не уходит на другой адрес
         c.setRequestProperty("Authorization", "Bearer " + Prefs.token)
         c.setRequestProperty("X-Toy-Client", "toy-android/" + versionName(ctx))
@@ -107,25 +113,25 @@ class CloudClient(private val ctx: Context) : CloudPort {
         val s = if (code < 400) c.inputStream else c.errorStream
         val body = s?.use { it.readBytes() } ?: ByteArray(0)
         usedAt = SystemClock.elapsedRealtime()
-        return Answer(code, body, c.getHeaderField("X-Toy-Voice").orEmpty(), c.getHeaderField("X-Toy-Keep") != "0")
+        return Answer(code, body, c.getHeaderField("X-Toy-Voice").orEmpty(), c.getHeaderField("X-Toy-Keep") == "1", c.getHeaderField("Retry-After")?.trim()?.toIntOrNull() ?: 0)
     }
 
     /** [cut]: номер отмены на начало разговора; null: фоновый запрос, кнопкой не рвётся. */
-    private fun post(path: String, body: ByteArray, cut: Int?): Answer {
+    private fun post(path: String, body: ByteArray, cut: Int?, readMs: Int = READ_MS): Answer {
         val started = SystemClock.elapsedRealtime()
         try {
-            return once(path, body, cut)
+            return once(path, body, cut, readMs)
         } catch (e: IOException) {
             // Соединение из запаса умирает, пока машина спит: мгновенный обрыв повторяется один раз по новому.
             val quick = SystemClock.elapsedRealtime() - started < RETRY_IF_MS
             if (!quick || cut != null && cut != cuts.get() || e is SocketTimeoutException || e is UnknownHostException) throw e
             Journal.w("cloud", "обрыв сразу, повтор: ${e.javaClass.simpleName}")
-            return once(path, body, cut)
+            return once(path, body, cut, readMs)
         }
     }
 
-    private fun once(path: String, body: ByteArray, cut: Int?): Answer {
-        val c = open(path)
+    private fun once(path: String, body: ByteArray, cut: Int?, readMs: Int): Answer {
+        val c = open(path, readMs)
         if (cut != null) {
             live = c
             if (cut != cuts.get()) throw IOException("отменено")
@@ -148,9 +154,9 @@ class CloudClient(private val ctx: Context) : CloudPort {
      * Общий предел запроса: поиск адреса сервера тайм-аутом соединения не ограничен. Отмена кнопкой освобождает
      * разговор сразу, даже если сеть ещё висит.
      */
-    private fun <T> bounded(cut: Int? = null, body: () -> T): T {
+    private fun <T> bounded(cut: Int? = null, limitMs: Long = TOTAL_MS, body: () -> T): T {
         val f = try { net.submit(Callable { body() }) } catch (_: RejectedExecutionException) { throw IOException("служба закрыта") }
-        val until = SystemClock.elapsedRealtime() + TOTAL_MS
+        val until = SystemClock.elapsedRealtime() + limitMs
         try {
             while (true) {
                 try {
@@ -206,7 +212,7 @@ class CloudClient(private val ctx: Context) : CloudPort {
                 (0 until acts.length()).mapNotNull { acts.optJSONObject(it)?.let(::action) },
                 d.optString("audio_b64").takeIf { it.isNotBlank() && it != "null" }
                     ?.let { Speech(Base64.decode(it, Base64.DEFAULT), d.optString("voice"), d.optBoolean("cache")) },
-                heard = d.optString("transcript").trim(),
+                heard = d.optString("transcript").trim(), extra = d.optBoolean("extra"), fixed = d.optBoolean("fixed"), voiceWait = d.optInt("voice_wait"),
             )
         } catch (e: IOException) {
             Turn("", emptyList(), null, "$NET: ${e.message}")
@@ -233,10 +239,23 @@ class CloudClient(private val ctx: Context) : CloudPort {
         return try {
             val body = JSONObject().put("text", text).toString().toByteArray()
             val a = bounded { post("/v2/tts", body, null) }
-            if (a.code == 200) Voice(Speech(a.body, a.voice, a.keep), 200) else Voice(null, a.code).also { Journal.w("cloud", "голос: код ${a.code}") }
+            if (a.code == 200) Voice(Speech(a.body, a.voice, a.keep), 200) else Voice(null, a.code, a.retryS).also { Journal.w("cloud", "голос: код ${a.code}") }
         } catch (e: IOException) {
             Journal.w("cloud", "голос: ${e.message}")
             Voice(null, 0)
+        }
+    }
+
+    /** Пачка фраз одной записью, в запас. Ждать можно долго: водитель этого не слышит. */
+    fun batch(texts: List<String>): Warmer.Batch {
+        if (Prefs.token.isBlank() || !online()) return Warmer.Batch(null, code = 0)
+        return try {
+            val body = JSONObject().put("texts", JSONArray(texts)).toString().toByteArray()
+            val a = bounded(limitMs = BATCH_MS + 5_000L) { post("/v2/tts", body, null, BATCH_MS) }
+            if (a.code == 200) Warmer.Batch(Wav.fromGoogle(a.body), a.voice) else Warmer.Batch(null, code = a.code, retryS = a.retryS).also { Journal.w("cloud", "записи: код ${a.code}") }
+        } catch (e: IOException) {
+            Journal.w("cloud", "записи: ${e.message}")
+            Warmer.Batch(null, code = 0)
         }
     }
 
@@ -303,6 +322,7 @@ class CloudClient(private val ctx: Context) : CloudPort {
         private const val READ_MS = 8_000
         private const val MARGIN_MS = 1_000
         private const val TOTAL_MS = 11_500L
+        private const val BATCH_MS = 60_000
         private const val POLL_MS = 60L
         private const val WARM_MS = 50_000L
         private const val NEVER = -WARM_MS

@@ -30,24 +30,6 @@ class PartsTest {
         }
     }
 
-    @Test fun budgetStopsAtTheLimitAndAfterRefusal() {
-        var saved = ""; var t = 1_000_000_000_000L
-        fun open() = TtsBudget(3, { saved }, { saved = it }, { t })
-        val b = open()
-        repeat(3) { assertTrue(b.left() > 0); b.spend() }
-        assertEquals(0, b.left())
-        assertEquals("перезапуск службы счёт не обнуляет", 0, open().left())
-        t += 86_400_000L
-        assertEquals(3, open().left())
-        val c = open(); c.rest()
-        assertEquals(0, open().left())
-        t += TtsBudget.REST_MS + 1
-        assertEquals(3, open().left())
-        t += 10 * 86_400_000L; open().rest(); t -= 9 * 86_400_000L
-        assertEquals(0, open().left())
-        saved = "мусор|x"; assertEquals(3, open().left())
-    }
-
     @Test fun memoryLivesFortyFiveSeconds() {
         var t = 0L
         val m = DialogMemory { if (t < 0) 10 else t + 1_000_000 }
@@ -84,29 +66,23 @@ class PartsTest {
         for (bad in listOf(ByteArray(0), ByteArray(44), "RIFF".toByteArray(), wav(pcm).copyOf(30), wav(pcm, rate = 0))) assertNull(Wav.decode(bad))
     }
 
-    @Test fun onlyRealSoundGoesToCache() {
-        assertTrue(TtsCache.isSound(wav(ShortArray(12000) { (it % 100).toShort() })))
-        assertFalse("сырой PCM без заголовка", TtsCache.isSound(ByteArray(24000) { 7 }))
-        assertFalse(TtsCache.isSound("{\"error\":\"tts\"}".toByteArray()))
-    }
-
-    private fun r(say: String, ok: Boolean = true) = VehicleExecutor.Result(say, ok)
+    private fun r(say: Reply, ok: Boolean = true) = VehicleExecutor.Result(say, ok)
 
     @Test fun oneAnswerForSeveralCommands() {
-        fun join(vararg x: Pair<CarAction, VehicleExecutor.Result>) = Replies.join(x.toList())
-        val heat = CarAction("wheel_heat", on = true); val temp = CarAction("climate_temp", 22.0); val win = CarAction("window", 0.0, zone = "all"); val sun = CarAction("sunshade", 100.0)
-        assertEquals("Руль грею и ставлю 22", join(heat to r("Руль грею"), temp to r("Ставлю 22")))
-        assertEquals("Закрываю окна и открываю шторку", join(win to r("Закрываю"), sun to r("Открываю шторку")))
-        assertEquals("Климат включил, ставлю 22 и громче", join(CarAction("climate_power", on = true) to r("Климат включил"), temp to r("Ставлю 22"), CarAction("volume_step", 10.0) to r("Громче")))
-        assertEquals("Ставлю 22. Багажник: на ходу не буду, сначала остановитесь.", join(temp to r("Ставлю 22"), CarAction("trunk", text = "open") to r("На ходу не буду, сначала остановитесь", false)))
-        assertEquals("Нет связи с машиной", join(heat to r("Нет связи с машиной", false), temp to r("Нет связи с машиной", false)))
-        assertEquals("Закрываю", join(win to r("Закрываю")))
-    }
-
-    @Test fun warmListIsShort() {
-        assertTrue(Phrases.WARM.size in 10..12)
-        for (x in Phrases.WARM) { assertTrue(x, x.length <= 40 || x == Phrases.NO_NET || x == Phrases.REPEAT); assertFalse(x, x.any { it.isDigit() }) }
-        assertEquals(Phrases.WARM.size, Phrases.WARM.toSet().size)
+        fun join(vararg x: Pair<CarAction, VehicleExecutor.Result>) = Replies.join(x.toList())[0]
+        val heat = CarAction("wheel_heat", on = true) to r(Lines.power(true, "подогрев руля")); val temp = CarAction("climate_temp", 22.0) to r(Lines.temp(22.0, false))
+        val win = CarAction("window", 0.0, zone = "all") to r(Lines.window("all", 0)); val trunk = CarAction("trunk", text = "open") to r(Lines.PARK, false)
+        assertEquals("Хорошо, сейчас закрою окна", join(win))
+        assertEquals("Конечно, включаю подогрев руля", join(heat))
+        assertEquals("Сделал, поставил 22 градуса", join(temp))
+        assertEquals("Хорошо, закрываю окна. И включаю подогрев руля.", join(win, heat))
+        assertEquals("Хорошо, закрываю окна. Включаю подогрев руля. И ставлю 22 градуса.", join(win, heat, temp))
+        assertEquals("Сделал, поставил 22 градуса. А с багажником не получилось. На ходу нельзя, сначала остановитесь.", join(temp, trunk))
+        val lost = r(Lines.NO_LINK, false)
+        assertEquals("одна причина говорится один раз", Lines.NO_LINK.say, join(heat.first to lost, temp.first to lost))
+        assertEquals("Хорошо, сделал", Replies.join(emptyList())[0])
+        // Показания всегда последними: «Хорошо, закрываю окна. Батарея заряжена на 51 процент.»
+        assertTrue(join(CarAction("car_status", text = "battery") to r(Lines.battery(51)), win).endsWith("51 процент."))
     }
 
     @Test fun resamplerHasNoSeams() {

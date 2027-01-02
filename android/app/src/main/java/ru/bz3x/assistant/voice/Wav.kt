@@ -7,8 +7,9 @@ import java.nio.ByteOrder
 object Wav {
     class Sound(val pcm: ShortArray, val rate: Int)
 
-    fun encode(x: FloatArray, rate: Int = Dsp.RATE): ByteArray {
-        val pcm = Dsp.toPcm16(x)
+    fun encode(x: FloatArray, rate: Int = Dsp.RATE) = encode(Dsp.toPcm16(x), rate)
+
+    fun encode(pcm: ShortArray, rate: Int): ByteArray {
         val b = ByteBuffer.allocate(44 + pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         b.put("RIFF".toByteArray()).putInt(36 + pcm.size * 2).put("WAVE".toByteArray())
         b.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
@@ -45,5 +46,34 @@ object Wav {
             at = next.toInt()
         }
         return null
+    }
+
+    /**
+     * Ответ Google как есть, без разбора в воркере: у бесплатного воркера 10 мс процессора, а пачка фраз весит полтора
+     * мегабайта. Звук лежит в самом длинном поле "data": готовый WAV или отсчёты 16 бит с частотой в типе.
+     */
+    fun fromGoogle(body: ByteArray): Sound? {
+        val key = "\"data\"".toByteArray()
+        var best = 0 to 0
+        var i = 0
+        while (i <= body.size - key.size) {
+            if (body[i] != key[0] || !key.indices.all { body[i + it] == key[it] }) { i++; continue }
+            var a = i + key.size
+            while (a < body.size && body[a].toInt().toChar() in " :\r\n\t") a++
+            i = a
+            if (a >= body.size || body[a] != '"'.code.toByte()) continue
+            var z = ++a
+            while (z < body.size && body[z] != '"'.code.toByte()) z++
+            if (z < body.size && z - a > best.second - best.first) best = a to z
+            i = z
+        }
+        if (best.second - best.first < 600) return null
+        val raw = try { java.util.Base64.getDecoder().decode(body.copyOfRange(best.first, best.second)) } catch (_: IllegalArgumentException) { return null }
+        if (isWav(raw)) return decode(raw)
+        val head = String(body, maxOf(0, best.first - 300), minOf(300, best.first)) + String(body, best.second, minOf(300, body.size - best.second))
+        if (!Regex("audio/(?:l16|pcm|raw)", RegexOption.IGNORE_CASE).containsMatchIn(head)) return null
+        val rate = Regex("rate=(\\d+)").find(head)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 8_000..48_000 } ?: 24_000
+        val b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        return Sound(ShortArray(raw.size / 2) { b.getShort(it * 2) }, rate)
     }
 }

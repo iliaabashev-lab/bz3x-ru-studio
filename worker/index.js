@@ -495,28 +495,36 @@ const spoken=(()=>{
 const L='А-Яа-яЁёA-Za-z',END='(?!['+L+'])',DOT='(?:\\.(?=\\s+[а-яё]))?',R=(s,f='')=>new RegExp(s,f),sp=s=>s.split(' ');
 const M=(sign,one,few,many,fem=false)=>({re:sign?R('^\\s*(?:'+sign+')'):null,one,few,many,fem});
 const RUB=M('₽|руб'+END+DOT+'|р\\.','рубль','рубля','рублей'),KOP=M('','копейка','копейки','копеек',true);
+const HOUR=M('ч'+END+DOT,'час','часа','часов'),KM=M('км'+END,'километр','километра','километров'),MET=M('м(?!['+L+'²³])','метр','метра','метров');
+// Дательный и предложный, единственное и множественное: «к восемнадцати часам», «в пяти километрах».
+const OBLIQUE={'часов':sp('часу часам часе часах'),'минут':sp('минуте минутам минуте минутах'),'градусов':sp('градусу градусам градусе градусах'),'процентов':sp('проценту процентам проценте процентах'),
+ 'километров':sp('километру километрам километре километрах'),'метров':sp('метру метрам метре метрах'),'рублей':sp('рублю рублям рубле рублях')};
 const MEASURES=[M('[°º]\\s*[CСcс]?'+END,'градус','градуса','градусов'),M('%','процент','процента','процентов'),
+ M('кВт\\s?[·⋅]?\\s?ч\\s?/\\s?100\\s?км'+END,'киловатт-час на сто километров','киловатт-часа на сто километров','киловатт-часов на сто километров'),M('л\\s?/\\s?100\\s?км'+END,'литр на сто километров','литра на сто километров','литров на сто километров'),
  M('км/ч'+END,'километр в час','километра в час','километров в час'),M('м/с'+END,'метр в секунду','метра в секунду','метров в секунду'),
  M('кВт\\s?[·⋅]?\\s?ч'+END,'киловатт-час','киловатт-часа','киловатт-часов'),M('кВт'+END,'киловатт','киловатта','киловатт'),
- M('км'+END,'километр','километра','километров'),M('см'+END,'сантиметр','сантиметра','сантиметров'),
+ M('Вт'+END,'ватт','ватта','ватт'),M('В(?=\\s*(?:[.,;!?)]|$))','вольт','вольта','вольт'),KM,M('см'+END,'сантиметр','сантиметра','сантиметров'),
  M('мм рт\\.? ?ст'+END+DOT,'миллиметр ртутного столба','миллиметра ртутного столба','миллиметров ртутного столба'),M('мм'+END,'миллиметр','миллиметра','миллиметров'),
- M('м(?!['+L+'²³])','метр','метра','метров'),M('кг'+END,'килограмм','килограмма','килограммов'),M('л'+END,'литр','литра','литров'),M('бар'+END,'бар','бара','бар'),
- M('кПа'+END,'килопаскаль','килопаскаля','килопаскалей'),M('мин'+END+DOT,'минута','минуты','минут',true),M('сек'+END+DOT,'секунда','секунды','секунд',true),M('ч'+END+DOT,'час','часа','часов'),
+ M('(?:м²|кв\\.\\s?м'+END+')'+DOT,'квадратный метр','квадратных метра','квадратных метров'),MET,M('кг'+END,'килограмм','килограмма','килограммов'),M('г(?!['+L+'.])','грамм','грамма','граммов'),M('т(?!['+L+'.])','тонна','тонны','тонн',true),
+ M('л\\.\\s?с\\.','лошадиная сила','лошадиные силы','лошадиных сил',true),M('л'+END,'литр','литра','литров'),M('об/мин'+END,'оборот в минуту','оборота в минуту','оборотов в минуту'),M('атм'+END+DOT,'атмосфера','атмосферы','атмосфер',true),M('бар'+END,'бар','бара','бар'),
+ M('кПа'+END,'килопаскаль','килопаскаля','килопаскалей'),M('мин'+END+DOT,'минута','минуты','минут',true),M('сек'+END+DOT,'секунда','секунды','секунд',true),HOUR,
+ M('шт'+END+DOT,'штука','штуки','штук',true),M('чел'+END+DOT,'человек','человека','человек'),M('[ГG][бБbB]'+END,'гигабайт','гигабайта','гигабайт'),M('[МM][бБbB]'+END,'мегабайт','мегабайта','мегабайт'),
  RUB,M('\\$','доллар','доллара','долларов'),M('€','евро','евро','евро'),M('¥','юань','юаня','юаней')];
 const SCALE=R('^\\s*(тыс|млн|млрд|трлн)'+END+DOT+'(?:\\s*(₽|руб'+END+DOT+'|\\$|€))?');
 const SCALES={'тыс':M('','тысяча','тысячи','тысяч',true),'млн':M('','миллион','миллиона','миллионов'),'млрд':M('','миллиард','миллиарда','миллиардов'),'трлн':M('','триллион','триллиона','триллионов')};
-// Падежи: N именительный, G родительный, D дательный, I творительный.
+// Падежи: N именительный, G родительный, D дательный, I творительный, P предложный.
 const UNITS={N:sp('ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать'),
  G:sp('ноля одного двух трёх четырёх пяти шести семи восьми девяти десяти одиннадцати двенадцати тринадцати четырнадцати пятнадцати шестнадцати семнадцати восемнадцати девятнадцати'),
  D:sp('нолю одному двум трём четырём пяти шести семи восьми девяти десяти одиннадцати двенадцати тринадцати четырнадцати пятнадцати шестнадцати семнадцати восемнадцати девятнадцати'),
- I:sp('нолём одним двумя тремя четырьмя пятью шестью семью восемью девятью десятью одиннадцатью двенадцатью тринадцатью четырнадцатью пятнадцатью шестнадцатью семнадцатью восемнадцатью девятнадцатью')};
+ I:sp('нолём одним двумя тремя четырьмя пятью шестью семью восемью девятью десятью одиннадцатью двенадцатью тринадцатью четырнадцатью пятнадцатью шестнадцатью семнадцатью восемнадцатью девятнадцатью'),
+ P:sp('ноле одном двух трёх четырёх пяти шести семи восьми девяти десяти одиннадцати двенадцати тринадцати четырнадцати пятнадцати шестнадцати семнадцати восемнадцати девятнадцати')};
 const TENS={N:sp('двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто'),G:sp('двадцати тридцати сорока пятидесяти шестидесяти семидесяти восьмидесяти девяноста'),
- D:sp('двадцати тридцати сорока пятидесяти шестидесяти семидесяти восьмидесяти девяноста'),I:sp('двадцатью тридцатью сорока пятьюдесятью шестьюдесятью семьюдесятью восемьюдесятью девяноста')};
+ D:sp('двадцати тридцати сорока пятидесяти шестидесяти семидесяти восьмидесяти девяноста'),I:sp('двадцатью тридцатью сорока пятьюдесятью шестьюдесятью семьюдесятью восемьюдесятью девяноста'),P:sp('двадцати тридцати сорока пятидесяти шестидесяти семидесяти восьмидесяти девяноста')};
 const HUNDREDS={N:sp('сто двести триста четыреста пятьсот шестьсот семьсот восемьсот девятьсот'),G:sp('ста двухсот трёхсот четырёхсот пятисот шестисот семисот восьмисот девятисот'),
- D:sp('ста двумстам трёмстам четырёмстам пятистам шестистам семистам восьмистам девятистам'),I:sp('ста двумястами тремястами четырьмястами пятьюстами шестьюстами семьюстами восемьюстами девятьюстами')};
-const POWERS=[[1e9,0,{N:sp('миллиард миллиарда миллиардов'),G:sp('миллиарда миллиардов миллиардов'),D:sp('миллиарду миллиардам миллиардам'),I:sp('миллиардом миллиардами миллиардами')}],
- [1e6,0,{N:sp('миллион миллиона миллионов'),G:sp('миллиона миллионов миллионов'),D:sp('миллиону миллионам миллионам'),I:sp('миллионом миллионами миллионами')}],
- [1e3,1,{N:sp('тысяча тысячи тысяч'),G:sp('тысячи тысяч тысяч'),D:sp('тысяче тысячам тысячам'),I:sp('тысячей тысячами тысячами')}]];
+ D:sp('ста двумстам трёмстам четырёмстам пятистам шестистам семистам восьмистам девятистам'),I:sp('ста двумястами тремястами четырьмястами пятьюстами шестьюстами семьюстами восемьюстами девятьюстами'),P:sp('ста двухстах трёхстах четырёхстах пятистах шестистах семистах восьмистах девятистах')};
+const POWERS=[[1e9,0,{N:sp('миллиард миллиарда миллиардов'),G:sp('миллиарда миллиардов миллиардов'),D:sp('миллиарду миллиардам миллиардам'),I:sp('миллиардом миллиардами миллиардами'),P:sp('миллиарде миллиардах миллиардах')}],
+ [1e6,0,{N:sp('миллион миллиона миллионов'),G:sp('миллиона миллионов миллионов'),D:sp('миллиону миллионам миллионам'),I:sp('миллионом миллионами миллионами'),P:sp('миллионе миллионах миллионах')}],
+ [1e3,1,{N:sp('тысяча тысячи тысяч'),G:sp('тысячи тысяч тысяч'),D:sp('тысяче тысячам тысячам'),I:sp('тысячей тысячами тысячами'),P:sp('тысяче тысячах тысячах')}]];
 const ends1=n=>n%10===1&&n%100!==11,ends234=n=>n%10>=2&&n%10<=4&&!(n%100>=12&&n%100<=14),femOne=c=>c==='N'?'одна':'одной';
 function below1000(n,c,one,two){const out=[],r=n%100,small=k=>k===1?one:k===2&&c==='N'?two:UNITS[c][k];
  if(n>=100)out.push(HUNDREDS[c][Math.floor(n/100)-1]);
@@ -542,43 +550,66 @@ const PHONE=/^(?:\+7|8)[\s-]*\(?(\d{3})\)?[\s-]*(\d{3})[\s-]*(\d{2})[\s-]*(\d{2}
  FORM={'ый':'ый','ий':'ый','ой':'ый','й':'ый','ая':'ая','я':'ая','ое':'ое','ее':'ое','е':'ое','ого':'ого','его':'ого','го':'ого','ому':'ому','ему':'ому','му':'ому','ом':'ом','ем':'ом','м':'ом','ую':'ую','ю':'ую','ым':'ым','ых':'ых','х':'ых'};
 const strip=src=>src.replace(/[\uD800-\uDFFF\uFE00-\uFE0F\u200B-\u200F\u20E3]/g,'').replace(/[\u2190-\u21FF\u2300-\u23FF\u2500-\u27BF\u2B00-\u2BFF\u00A0\u202F\u2009]/g,' ')
  .replace(/!?\[([^\]]*)\]\((?:https?:\/\/|www\.)[^)\s]*\)/g,'$1').replace(/(?:https?:\/\/|www\.)[^\s)]+/g,'').replace(/\s*(?:\[\d+(?:\s*,\s*\d+)*\]|【[^】]*】|\(\d{1,2}\))/g,'').replace(/\(\s*\)/g,'')
- .replace(/^\s*(?:[-•*–—]|#{1,6}|>)\s+/gm,'').replace(/([^\s.!?:;,])\s*\n+\s*/g,'$1. ').replace(/\s*\n+\s*/g,' ').replace(/[*_\x60#|~]+/g,' ');
-const TERMS=[[/(?:PM|РМ|pm)\s?2[.,]5/g,'очистка воздуха'],[/[Aa]uto\s?[Hh]old/g,'автохолд'],[/[Ww]i-?[Ff]i/g,'вай-фай'],[/[Bb]luetooth/g,'блютуз'],[R('(?<!['+L+'])GPS'+END,'g'),'джи-пи-эс'],[R('(?<!['+L+'])USB'+END,'g'),'ю-эс-би'],
- [/b[Zz]3[Xx]/g,'би зет три икс'],[/[Tt]oyota/g,'тойота'],[R('(?<!['+L+'])[тТ]\\.\\s?е\\.','g'),'то есть'],[R('(?<!['+L+'])[тТ]\\.\\s?к\\.','g'),'так как'],[R('(?<!['+L+'])и т\\.\\s?[дп]\\.','g'),'и так далее'],
- [R('(?<!['+L+'])ул\\.\\s*(?=['+L+'])','g'),'улица '],[R('(?<!['+L+'])г\\.\\s*(?=[А-ЯЁ])','g'),'город '],[/№\s*/g,'номер '],[/[≈~]\s*(?=\d)/g,'примерно '],[/\s*&\s*/g,' и ']];
-const NUM='\\d+(?:[.,]\\d+)?',RANGE=R('(?<![\\d.,/:'+L+'-])((?:[Оо]т|[Сс]) )?([-−+]?'+NUM+')\\s*(?:\\.{2,3}|…|[–—-])\\s*([-−+]?'+NUM+')(?=\\s*(?:[°%₽$€]|градус|процент|километр|рубл|минут|час|метр|км'+END+'|м/с|мин'+END+'|руб'+END+'|бар))','g');
-const signs=src=>TERMS.reduce((t,[re,to])=>t.replace(re,to),src).replace(/(?<!\d)(\d{1,3})((?: \d{3})+)(?!\d)/g,(m,a,b)=>a+b.replace(/ /g,''))
+ .replace(/^\s*(?:[-•*–—]|#{1,6}|>)\s+(?!\d+\s*$)/gm,'')
+ // Угловые скобки Gemini TTS понимает как команду диктору: в тексте их не остаётся.
+ .replace(/<\/?[A-Za-z][^<>]{0,40}>/g,' ').replace(/>=?\s*(?=\d)/g,' больше ').replace(/<=?\s*(?=\d)/g,' меньше ').replace(/[<>]+/g,' ').replace(/([^\s.!?:;,])\s*\n+\s*/g,'$1. ').replace(/\s*\n+\s*/g,' ').replace(/[*_\x60#|~]+/g,' ');
+const TERMS=[[/(?:PM|РМ|pm)\s?2[.,]5/g,'очистка воздуха'],[/auto\s?hold/gi,'автоудержание'],[R('2\\s?[ГгG][ИиI][СсS]'+END,'g'),'дубль гис'],[R('(?<!['+L+'])[тТ]\\.\\s?е\\.','g'),'то есть'],[R('(?<!['+L+'])[тТ]\\.\\s?к\\.','g'),'так как'],
+ [R('(?<!['+L+'])и т\\.\\s?[дп]\\.','g'),'и так далее'],[R('(?<!['+L+'])и др\\.','g'),'и другие'],[R('(?<!['+L+'])[Нн]апр\\.','g'),'например'],[R('(?<!['+L+'])ул\\.\\s*(?=['+L+'])','g'),'улица '],[R('(?<!['+L+'])г\\.\\s*(?=[А-ЯЁ])','g'),'город '],
+ [R('(?<!['+L+'])д\\.\\s*(?=\\d)','g'),'дом '],[R('(?<!['+L+'])пр(?:-т|осп\\.)\\s*(?=['+L+'])','g'),'проспект '],[R('(?<!['+L+'])пл\\.\\s*(?=[А-ЯЁ])','g'),'площадь '],[R('(?<!['+L+'])р-н'+END,'g'),'район'],[R('(?<!['+L+'])обл\\.','g'),'область'],
+ [R('(?:₽|руб\\.?)\\s*/\\s*л'+END,'g'),'₽ за литр'],[/½|(?<![\d/])1\/2(?![\d/])/g,'одна вторая'],[/¼|(?<![\d/])1\/4(?![\d/])/g,'одна четвёртая'],[/¾|(?<![\d/])3\/4(?![\d/])/g,'три четверти'],[/№\s*/g,'номер '],[/[≈~]\s*(?=\d)/g,'примерно '],[/\s*&\s*/g,' и ']];
+// Слова, на которых дикторы спотыкаются. NAMES: латиница, которую водитель слышит каждый день. CAPS, ABBR: сокращения заглавными,
+// остальные короткие читаются по буквам. YO: слова, где «е» вместо «ё» всегда ошибка («все» и «всё» различает только смысл, их тут нет).
+// Списки совпадают с TtsTextNormalizer.kt буква в букву: это сверяет android/tools/validate.py.
+const NAMES='wi-?fi=вай-фай;bluetooth=блютуз;bz3x=би зет три икс;toyota=тойота;youtube=ютуб;telegram=телеграм;whatsapp=ватсап;google=гугл;yandex=яндекс;android=андроид;iphone=айфон;apple=эпл;carplay=карплей;tesla=тесла;mercedes(?:-benz)?=мерседес;audi=ауди;lexus=лексус;rutube=рутуб;rustore=рустор;spotify=спотифай;instagram=инстаграм;microsoft=майкрософт;windows=виндоус;chatgpt=чат джи-пи-ти;gemini=джемини;eco=эко;sport=спорт;comfort=комфорт;online=онлайн;offline=офлайн;e-?mail=имейл;km/h=км/ч;km=км;kwh=кВт·ч;kw=кВт';
+const CAPS='BMW=бэ-эм-вэ;ABS=а-бэ-эс;ESP=е-эс-пэ;SRS=эс-эр-эс;LED=лэд;SOC=уровень заряда;SUV=внедорожник;SMS=эсэмэс;OK=окей;LTE=эл-тэ-е;VK=вэ-ка;HDMI=эйч-ди-эм-ай;KIA=киа;AUX=аукс;PIN=пин;AUTO=авто;HOLD=холд;START=старт;STOP=стоп;ON=включено;OFF=выключено';
+const ABBR='США=сэ-шэ-а;ЕС=е-эс;ООН=о-о-эн;ТО=тэ-о;СТО=эс-тэ-о;АЗС=а-зэ-эс;АКБ=а-ка-бэ;ЭБУ=э-бэ-у;ИИ=и-и;ОАЭ=о-а-э;МГУ=эм-гэ-у;НЛО=эн-эл-о;ГИБДД=ги-бэ-дэ-дэ;МКАД=мкад;ЧП=че-пэ;ЖКХ=жэ-ка-ха;АКПП=а-ка-пэ-пэ;ЦСКА=цэ-эс-ка';
+const YO='ещё её моё твоё своё нём причём вперёд днём путём рулём дождём огнём ремнём январём февралём сентябрём октябрём ноябрём декабрём трёх четырёх трём четырём трёхсот четырёхсот идёт пойдёт придёт найдёт войдёт пройдёт уйдёт зайдёт дойдёт подойдёт перейдёт обойдёт произойдёт идём пойдём придём найдём ведёт везёт несёт принесёт живёт живём даёт даём ждёт ждём берёт берём поёт пьёт льёт бьёт растёт зовёт пришлёт начнёт начнём возьмёт возьмём поймёт поймём займёт вернёт вернётся начнётся найдётся придётся обойдётся остаётся остаёмся даётся удаётся создаёт отдаёт передаёт продаёт продаётся сдаёт подаёт встаёт упадёт попадёт шёл пошёл пришёл нашёл ушёл вошёл прошёл дошёл зашёл подошёл перешёл произошёл привёл провёл вёл ввёл привёз довёз принёс включён отключён подключён включённый закреплён сохранён завершён решён разрешён запрещён запрещённый утверждён приведён проведён введён определён счёт счёта счёту счётом счёте счётчик расчёт расчёта учёт учёта отчёт отчёта зачёт полёт полёта полёты самолёт самолёта самолёты самолётов вертолёт перелёт взлёт взлёта лёд гололёд гололёда гололёдом мёд мёда ребёнок ребёнка ребёнку ребёнком жёлтый жёлтая жёлтое жёлтые жёлтого жёлтой жёлтым зелёный зелёная зелёное зелёные зелёного зелёной зелёным чёрный чёрная чёрное чёрные чёрного чёрной чёрным тёплый тёплая тёплое тёплые тёплого тёплой лёгкий лёгкая лёгкое лёгкие лёгкого лёгкой твёрдый твёрдая тёмный тёмная тёмное тёмные тёмного тёмной дешёвый дешёвая дешёвое дешёвые далёкий далёкая далёкое далёкие серьёзный серьёзная серьёзное серьёзные серьёзно учёный учёные учёных учёного надёжный надёжная надёжно чёткий чётко объём объёма приём приёма подъём подъёма съёмка партнёр партнёры партнёра режиссёр режиссёра актёр актёра актёры шофёр орёл ёлка ёлки ёмкость ёмкости ёмкостью щётка щётки щёток щётками манёвр манёвра берёза костёр учёба приёмник Пётр Семён Артём Алёна Фёдор Хрущёв Горбачёв Королёв';
+const pairs=s=>s.split(';').map(x=>x.split('=')),NAME_RE=pairs(NAMES).map(([k,v])=>[R('(?<!['+L+'])(?:'+k+')'+END,'gi'),v]),CAPS_MAP=new Map(pairs(CAPS)),ABBR_MAP=new Map(pairs(ABBR)),YO_MAP=new Map(sp(YO).map(w=>[w.toLowerCase().replace(/ё/g,'е'),w]));
+const couples=s=>new Map(sp(s).reduce((o,x,i)=>{i%2?o[o.length-1].push(x):o.push([x]);return o;},[])),LATIN=couples('A эй B би C си D ди E и F эф G джи H эйч I ай J джей K кей L эл M эм N эн O оу P пи Q кью R ар S эс T ти U ю V ви W дабл-ю X икс Y вай Z зет'),
+ LETTERS=couples('А а Б бэ В вэ Г гэ Д дэ Е е Ё ё Ж жэ З зэ И и Й й К ка Л эл М эм Н эн О о П пэ Р эр С эс Т тэ У у Ф эф Х ха Ц цэ Ч че Ш ша Щ ща Ъ ъ Ы ы Ь ь Э э Ю ю Я я'),letters=(w,m)=>[...w].map(c=>m.get(c)||'').join('-');
+const LATIN_CAPS=R('(?<!['+L+'])[A-Z]{2,}'+END,'g'),RUSSIAN_CAPS=R('(?<!['+L+'])[А-ЯЁ]{2,}'+END,'g'),CENTURY=R('(?<!['+L+'])([IVX]{1,5})[\\s-]+(век(?:ом|а|е|у)?)'+END,'g');
+// Заглавные TTS выкрикивает или читает по слогам: сокращения идут по буквам, остальное обычным словом.
+const caps=t=>t.replace(LATIN_CAPS,w=>CAPS_MAP.get(w)||(w.length<=3||w.length<=5&&!/[AEIOUY]/.test(w)?letters(w,LATIN):w))
+ .replace(RUSSIAN_CAPS,w=>ABBR_MAP.get(w)||(w.length<=5&&!/[АЕЁИОУЫЭЮЯ]/.test(w)?letters(w,LETTERS):w.length<=3?w.toLowerCase():w[0]+w.slice(1).toLowerCase()));
+const roman=s=>[...s].reduce((n,c,i)=>{const v=c==='I'?1:c==='V'?5:10;return n+(c==='I'&&/[VX]/.test(s[i+1]||'')?-v:v);},0);
+const latin=t=>!/[A-Za-z]/.test(t)?t:NAME_RE.reduce((x,[re,to])=>x.replace(re,to),t.replace(CENTURY,(m,n,w)=>ordinal(roman(n),{'век':'ый','века':'ого','веке':'ом','веку':'ому'}[w]||'ым')+' '+w));
+const yo=t=>t.replace(/[А-Яа-яЁё]+/g,w=>{const hit=YO_MAP.get(w.toLowerCase());return !hit||/ё/i.test(w)?w:/^[А-ЯЁ]/.test(w)?hit[0].toUpperCase()+hit.slice(1):hit;});
+const NUM='\\d+(?:[.,]\\d+)?',RANGE=R('(?<![\\d.,/:'+L+'-])((?:[Оо]т|[Сс]) )?([-−+]?'+NUM+')\\s*(?:\\.{2,3}|…|[–—-])\\s*([-−+]?'+NUM+')(?=\\s*(?:[°%₽$€]|градус|процент|километр|рубл|минут|час|метр|литр|дн[яе]|недел|месяц|лет'+END+'|год|раз|человек|балл|км'+END+'|м/с|мин'+END+'|руб'+END+'|бар))','g');
+const HOURS=/(?:[Сс] )?((?:[01]?\d|2[0-3]):[0-5]\d)\s*[–—-]\s*((?:[01]?\d|2[0-3]):[0-5]\d)(?!\d)/g;
+const signs=src=>caps(latin(TERMS.reduce((t,[re,to])=>t.replace(re,to),src))).replace(HOURS,'с $1 до $2').replace(/(?<!\d)(\d{1,3})((?: \d{3})+)(?!\d)/g,(m,a,b)=>a+b.replace(/ /g,''))
  .replace(R('([$€])\\s*(\\d+(?:[.,]\\d+)*)(\\s*(?:тыс|млн|млрд|трлн)'+END+')?','g'),(m,a,b,c)=>b+(c||'')+' '+a).replace(RANGE,(m,a,b,c)=>'от '+b+' до '+c)
- .replace(R('(['+L+'])-?(?=\\d)','g'),'$1 ').replace(/(^|[\s(,:;])[-−–](?=\d)/g,'$1минус ').replace(/(^|[\s(,:;])\+(?=\d)(?!7[\s(-]*\d{3})/g,'$1плюс ').replace(/(?<=\d)\s*\/\s*(?=\d)/g,' на ');
+ .replace(R('(['+L+'])-?(?=\\d)','g'),'$1 ').replace(/(^|[\s(,:;])[-−–]0(?![\d.,])/g,'$10').replace(/(^|[\s(,:;])[-−–](?=\d)/g,'$1минус ').replace(/(^|[\s(,:;])\+(?=\d)(?!7[\s(-]*\d{3})/g,'$1плюс ').replace(/(?<=\d)\s*\/\s*(?=\d)/g,' на ');
 // Группы цифр телефона и кодов: «067» → «ноль шестьдесят семь».
 function digits(s){if(s.length>3)return [...s].map(x=>words(+x,'N')).join(' ');const z=/^0*/.exec(s)[0].length,rest=s.slice(z);return [...Array(z).fill('ноль'),...(rest?[words(+rest,'N')]:[])].join(' ');}
 function value(raw){let [a,f='']=raw.replace(',','.').split('.'),w=+a;
  if(f.length>3){const r=Math.round(+('0.'+f)*100);if(r===100){w++;f='';}else f=String(r).padStart(2,'0');}
  if(f.length===2&&+f>0)return {whole:w,frac:+f,digits:2};
  f=f.replace(/0+$/,'');return f?{whole:w,frac:+f,digits:f.length}:{whole:w,frac:0,digits:0};}
-const half=v=>v.digits===1&&v.frac===5||v.digits===2&&v.frac===50,noun=(n,c,u)=>c==='N'?(ends1(n)?u.one:ends234(n)?u.few:u.many):ends1(n)?u.few:u.many;
+const half=v=>v.digits===1&&v.frac===5||v.digits===2&&v.frac===50,noun=(n,c,u)=>c==='N'?(ends1(n)?u.one:ends234(n)?u.few:u.many):c!=='G'&&OBLIQUE[u.many]?OBLIQUE[u.many][(c==='P'?2:0)+(ends1(n)?0:1)]:ends1(n)?u.few:u.many;
 function fraction(v,c){let f=v.frac,d=v.digits;if(d===2&&f%10===0){f/=10;d=1;}const name=d===1?'десят':d===2?'сот':'тысячн',end=c==='N'?'ая':'ой',w=n=>words(n,c,femOne(c),'две');
  return w(v.whole)+' цел'+(ends1(v.whole)?end:'ых')+' '+w(f)+' '+name+(ends1(f)?end:'ых');}
 function say(v,c,u){const one=u.fem?femOne(c):UNITS[c][1],two=u.fem?'две':'два';
  if(!v.frac)return words(v.whole,c,one,two)+' '+noun(v.whole,c,u);
  if(half(v)&&v.whole===1&&c==='N')return (u.fem?'полторы ':'полтора ')+u.few;
  if(half(v)&&v.whole>1)return words(v.whole,c,one,two)+' с половиной '+noun(v.whole,c,u);
- return fraction(v,c)+' '+u.few;}
+ return fraction(v,c==='N'?c:'G')+' '+u.few;}
 // Число без знака единицы: род и падеж подсказывает следующее слово.
-function plain(v,nextWord,genitive){const next=nextWord.length<3||NOT_NOUN.has(nextWord)?'':nextWord,ends=(...e)=>!!next&&e.some(x=>next.endsWith(x));
- const c=ends('ами','ями')?'I':ends('ам','ям')?'D':genitive||ends('ах','ях')?'G':'N',fem=c==='N'&&ends('ы','и','ые','ие');
+function plain(v,nextWord,base){const next=nextWord.length<3||NOT_NOUN.has(nextWord)?'':nextWord,ends=(...e)=>!!next&&e.some(x=>next.endsWith(x));
+ const c=ends('ами','ями')?'I':ends('ам','ям')?'D':ends('ах','ях')?'P':base,fem=c==='N'&&ends('ы','и','ые','ие');
  if(half(v)&&v.whole===1&&c==='N')return fem?'полторы':'полтора';
  const one=c==='N'&&ends('а','я')?'одна':c==='N'&&ends('у','ю')?'одну':c==='N'&&ends('о','е')?'одно':c==='G'&&ends('ы','и','ой','ей')?'одной':UNITS[c][1];
  if(!v.frac)return words(v.whole,c,one,fem?'две':'два');
  if(half(v)&&v.whole>1)return words(v.whole,c,one,fem?'две':'два')+' с половиной';
  return fraction(v,c==='N'?c:'G');}
 const dayForm=b=>DAY_NOM.has(b)?'ое':'ого';
-function take(t,before){const genitive=GENITIVE.has(before),c=genitive?'G':'N';let m;
+function take(t,before){const genitive=GENITIVE.has(before),c=genitive?'G':before==='к'||before==='ко'?'D':'N';let m;
  if((m=PHONE.exec(t)))return [(t[0]==='+'?'плюс семь':'восемь')+', '+m.slice(1).map(digits).join(', '),m[0].length];
  if((m=DATE.exec(t))&&+m[1]>=1&&+m[1]<=31&&+m[2]>=1&&+m[2]<=12)return [ordinal(+m[1],dayForm(before))+' '+MONTHS[+m[2]-1]+' '+ordinal(+m[3],'ого')+' года',m[0].length];
  if((m=DAY.exec(t))&&+m[1]>=1&&+m[1]<=31)return [ordinal(+m[1],dayForm(before))+' '+m[2],m[0].length];
  if((m=YEAR.exec(t))&&+m[1]>=1000&&+m[1]<=2999)return [m[2]==='году'?ordinal(+m[1],'ом')+' году':m[2]==='год'?ordinal(+m[1],'ый')+' год':ordinal(+m[1],'ого')+' года',m[0].length];
- if((m=TIME.exec(t)))return [words(+m[1],c)+' '+(+m[2]===0?'ноль ноль':(+m[2]<10?'ноль ':'')+words(+m[2],c)),m[0].length];
+ // «В девять часов», «в час», «с девяти до восемнадцати часов»: «ноль ноль» говорят только дикторы на вокзале.
+ if((m=TIME.exec(t))){const h=+m[1],min=+m[2],goes=/^\s+до\s+\d{1,2}:00/.test(t.slice(m[0].length));
+  return [min?words(h,c)+(min<10?' ноль ':' ')+words(min,c):h===1?noun(h,c,HOUR):words(h,c)+(goes?'':' '+noun(h,c,HOUR)),m[0].length];}
  if((m=SCORE.exec(t)))return [words(+m[1],'N')+' '+words(+m[2],'N'),m[0].length];
  if((m=SUFFIX.exec(t)))return [ordinal(+m[1],FORM[m[2]]),m[0].length];
  const raw=NUMBER.exec(t)[0],whole=/^\d+/.exec(raw)[0];
@@ -588,8 +619,8 @@ function take(t,before){const genitive=GENITIVE.has(before),c=genitive?'G':'N';l
  if((m=SCALE.exec(after))){const x=m[2]||'';return [say(v,c,SCALES[m[1]])+(!x?'':x==='$'?' долларов':x==='€'?' евро':' рублей'),raw.length+m[0].length];}
  for(const u of MEASURES){if(!(m=u.re.exec(after)))continue;const used=raw.length+m[0].length,cents=u===RUB&&!genitive&&v.digits===2?v.frac:0;
   if(cents)return [say({whole:v.whole,frac:0,digits:0},c,u)+' '+say({whole:cents,frac:0,digits:0},c,KOP),used];
-  return [say(v,c,u),used];}
- return [plain(v,(/^\s+([а-яё]+)/.exec(after)||[])[1]||'',genitive),raw.length];}
+  return [say(v,c==='N'&&(before==='в'||before==='во')&&(u===KM||u===MET)?'P':c,u),used];}
+ return [plain(v,(/^\s+([а-яё]+)/.exec(after)||[])[1]||'',c),raw.length];}
 // Слово перед числом, без «минус» и «плюс», решает падеж.
 const context=out=>(R('(['+L+']+)[\\s,]*$').exec(out.replace(/(минус|плюс) $/,''))||[])[1]?.toLowerCase()||'';
 function numbers(t){let out='',i=0;while(i<t.length){const ch=t[i];
@@ -598,19 +629,24 @@ function numbers(t){let out='',i=0;while(i<t.length){const ch=t[i];
  return out;}
 const tidyUp=t=>t.replace(/["«»“”„]/g,'').replace(/\s*\(\s*/g,', ').replace(/\s*\)/g,',').replace(/\s+[—–-]+\s+/g,', ').replace(/\s*—\s*/g,', ').replace(/\s*=\s*/g,' равно ').replace(R('(?<=['+L+'])/(?=['+L+'])','g'),' ')
  .replace(/\s+([,.!?:;…])/g,'$1').replace(/,(?:\s*,)+/g,',').replace(/,\s*([.!?:;])/g,'$1').replace(/(?<=[.!?])\s*\.(?!\.)/g,'').replace(/^[\s,.;:]+|[\s,;:]+$/g,'').replace(/\s+/g,' ').trim();
-return src=>tidyUp(numbers(signs(strip(String(src||'')))));
+return src=>tidyUp(yo(numbers(signs(strip(String(src||''))))));
 })();
 
 // ═════════════════════════════════ Той v2 ═════════════════════════════════
-// POST /v2/turn  один запрос на реплику: звук и показания машины → {v, transcript, reply, actions, audio_b64, voice, src, m}
-// POST /v2/tts   {text} → звук речи (MP3 или WAV), голос в заголовке X-Toy-Voice
+// POST /v2/turn  один запрос на реплику: звук и показания машины → {v, transcript, reply, actions, extra, fixed, audio_b64, voice, voice_wait, src, m}
+// POST /v2/tts   {text} → звук речи (WAV), голос в заголовке X-Toy-Voice, X-Toy-Keep: 1 разрешает хранить запись вечно
+//                {texts:[…]} → ответ Google как есть, все фразы одной записью с длинными паузами: одна единица нормы на пачку
 // GET  /v2/health что настроено; с ?probe=1 и ключом приложения: живая проверка нейросети, погоды и голоса
-// Ключи: GEMINI_API_KEY (или прежний GEMINI_KEY), TOY_TOKEN. Голос: AZURE_SPEECH_KEY и AZURE_SPEECH_REGION (бесплатный тариф F0),
-// без них речь даёт Gemini TTS тем же ключом. Необязательные: GEMINI_MODEL, TTS_VOICE, GEMINI_TTS_MODEL, GEMINI_TTS_VOICE.
+// Ключи: GEMINI_API_KEY (или прежний GEMINI_KEY), TOY_TOKEN. Необязательные: GEMINI_MODEL, GEMINI_TTS_MODEL, GEMINI_TTS_VOICE.
 const v2=(()=>{
 // TOTAL: весь ответ, вместе с речью. Приложение ждёт 8 с (READ_MS в CloudClient.kt) и присылает свой предел в budget_ms; пару
 // чисел сверяет android/tools/validate.py. Срок общий: каждый следующий запрос получает только то, что осталось.
-const NO_DATA='Точных актуальных данных сейчас не нашёл',TOTAL=7000,SPEAK=1300;
+const TOTAL=7000,SPEAK=2000;
+// Постоянные фразы. Приложение узнаёт их по признаку fixed и говорит своей записью, поэтому облако их не озвучивает. Те же слова
+// стоят в Phrases.kt, совпадение сверяет validate.py.
+const NO_DATA='Извините, точных данных сейчас не нашёл',CANT='Извините, такого я не умею',NO_CITY='Извините, не знаю такого города';
+const LIMITS={'16-32':'Могу поставить от 18 до 32 градусов','0-100':'Могу поставить от нуля до ста процентов','0-3':'Могу поставить от одного до трёх','1-7':'Обдув могу поставить от одного до семи','1-3':'Положений всего три: первое, второе и третье'};
+const FIXED=new Set([NO_DATA,CANT,NO_CITY,...Object.values(LIMITS)]);
 const FRONT=['driver','passenger','both'];
 // Тот же список, что CarActions.ALL в приложении: совпадение проверяет android/tools/validate.py.
 const ACTIONS={
@@ -666,8 +702,11 @@ const ACTIONS={
  car_status:{words:['range','battery','speed','odometer','tires','outside','all'],d:'показания машины: запас хода, заряд, скорость, пробег, шины, температура за бортом'},
 };
 const spec=([n,s])=>'- '+n+': '+s.d+'.'+(s.on?' on: true или false.':'')+(s.min!==undefined?' value: от '+s.min+' до '+s.max+'.':'')+(s.words?' text: '+s.words.join(', ')+'.':'')+(s.zones?' zone: '+s.zones.join(', ')+'.':'');
-const SYS=['Ты Той, голосовой помощник в автомобиле Toyota bZ3X. Водитель за рулём, ответ читается вслух.',
-'Отвечай по-русски, одним или двумя короткими предложениями, без ссылок, Markdown, списков и эмодзи. На «вы», спокойно и по делу.',
+// Один характер у обоих путей ответа: и у разговора, и у пересказа найденного. Так же говорят фразы самой машины (Lines.kt).
+const MANNER=['Ты Той, помощник в автомобиле Toyota bZ3X, вежливый и тёплый собеседник. Говоришь по-русски, с водителем на «вы», о себе в мужском роде: «нашёл», «посмотрел».',
+'Говори просто и по-человечески, как внимательный попутчик: одно или два коротких предложения, всего не больше 25 слов. Сразу к сути. «Конечно», «Хорошо» или «Извините» в начале уместны, когда их сказал бы живой человек, но не в каждом ответе. Без канцелярита, восторгов, нравоучений и предложений помочь ещё чем-нибудь.',
+'Ответ звучит вслух. Пиши так, как произносят: без сокращений, скобок, списков, ссылок, Markdown и эмодзи; «километров в час», а не «км/ч». Букву «ё» ставь всегда. Иностранные названия пиши русскими буквами. Числа цифрами, десятичные через запятую. Слово, в котором легко ошибиться с ударением, замени другим.'].join('\n');
+const SYS=[MANNER,
 '',
 'Правда важнее ответа:',
 '- опирайся только на данные из этого запроса (время, показания машины, найденное в интернете) и на общеизвестные неизменные факты;',
@@ -677,7 +716,7 @@ const SYS=['Ты Той, голосовой помощник в автомоби
 '- о состоянии машины отвечай действием car_status; если в показаниях стоит «нет данных», так и скажи;',
 '- не знаешь точно, ответь: «'+NO_DATA+'».',
 '',
-'Команды машины: верни действия в порядке просьбы, не больше четырёх. Делай ровно то, что просят, чужих чисел не придумывай. Просьба с условием («если», «когда», «через час») невыполнима: действий не давай и скажи, что умеешь только сразу. В reply коротко скажи, что сделано («Закрываю окна»). Просьбу можно понять двумя способами: задай один короткий вопрос без действий.',
+'Команды машины: верни действия в порядке просьбы, не больше четырёх. Делай ровно то, что просят, чужих чисел не придумывай. Просьба с условием («если», «когда», «через час») невыполнима: действий не давай и мягко скажи, что умеешь только сразу. О выполнении машина скажет сама, поэтому при командах reply пустой. Исключение: вместе с командой задан ещё и вопрос, тогда в reply только ответ на вопрос, без слов о команде. Просьбу можно понять двумя способами: задай один короткий вопрос без действий.',
 'Действия:',...Object.entries(ACTIONS).map(spec),
 '',
 'Прошлые реплики даны только для понимания. Короткое уточнение («а завтра?», «а в Казани?», «а с каким счётом?») относится к последнему вопросу: недостающие город, день и предмет бери оттуда, а в web_search пиши полный самостоятельный запрос. Числа и факты из прошлых ответов повторять можно, дополнять нельзя.',
@@ -713,7 +752,7 @@ function pick(raw){const t=String(raw||'').replace(/<think>[\s\S]*?<\/think>/g,'
 // Действие либо верно целиком, либо отбрасывается: числа молча не подправляются.
 function valid(a){const o=obj(a),s=Object.hasOwn(ACTIONS,o.name)?ACTIONS[o.name]:null;if(!s)return {err:'name'};
  const r={name:o.name};
- if(s.min!==undefined){const v=typeof o.value==='string'&&o.value.trim()!==''?Number(o.value):o.value;if(num(v)===null)return {err:'value'};if(v<s.min||v>s.max)return {err:'range',say:'Могу от '+s.min+' до '+s.max};r.value=v;}
+ if(s.min!==undefined){const v=typeof o.value==='string'&&o.value.trim()!==''?Number(o.value):o.value;if(num(v)===null)return {err:'value'};if(v<s.min||v>s.max)return {err:'range',say:LIMITS[s.min+'-'+s.max]||CANT};r.value=v;}
  if(s.on){if(typeof o.on!=='boolean')return {err:'on'};r.on=o.on;}
  if(s.zones&&o.zone){if(!s.zones.includes(o.zone))return {err:'zone'};r.zone=o.zone;}
  if(s.words){const w=LOW(str(o.text,40));if(!s.words.includes(w))return {err:'text'};r.text=w;}
@@ -721,28 +760,29 @@ function valid(a){const o=obj(a),s=Object.hasOwn(ACTIONS,o.name)?ACTIONS[o.name]
  return {a:r};}
 
 // ── Погода: Open-Meteo, без ключа. Модель к цифрам не прикасается.
-const WEATHER=/погод|прогноз|дожд|снег|снеж|ливен|ливн|гроз|мороз|гололед|зонт|ветрен|осадк/;
+const WEATHER=/погод|прогноз|дожд|снег|снеж|ливен|ливн|гроз|мороз|гололед|зонт|ветрен|ветер|ветра|осадк/;
 const PLAIN=new Set('какая какой какое погода погоды погоду погодой сейчас сегодня завтра послезавтра на улице улицу будет ли дождь дождя снег снега гроза скажи подскажи покажи прогноз а что там с за окном холодно тепло жарко нужен зонт брать ветер мороз днем утром вечером и ночью мне той ну осадки есть идет пойдет ожидается температура температуру градусов градуса градус сколько в городе снаружи ветра сильный максимальная минимальная теплее холоднее холодно потеплеет похолодает сейчас'.split(' '));
 const SKY=c=>c===0?'ясно':c<3?'переменная облачность':c===3?'пасмурно':c===45||c===48?'туман':c<58?'морось':c<68?'дождь':c<78?'снег':c<83?'ливень':c<87?'снегопад':c>=95?'гроза':'облачно';
 const deg=n=>(n<0?'минус ':'')+Math.abs(n)+' '+plural(n,'градус','градуса','градусов');
 const sgn=n=>(n<0?'минус ':'')+Math.abs(n);
 const WHERE=/улиц|снаруж|в городе|за окном|завтра|ночью|вечером|утром|днем/,AIR=/температур|градус|холод|тепл|жарк/;
 const sky=t=>WEATHER.test(t)||AIR.test(t)&&WHERE.test(t)&&!/салон|климат|сиден|руль|печк|кондиц/.test(t);
-async function weather(b,city,day,ms){if(ms<300)return null;const until=Date.now()+ms,left=()=>Math.max(1,until-Date.now());let lat=num(b.lat),lon=num(b.lon),name='';
+async function weather(b,city,day,ms,asked=''){if(ms<300)return null;const until=Date.now()+ms,left=()=>Math.max(1,until-Date.now());let lat=num(b.lat),lon=num(b.lon),name='',big=false;
  const ask=str(city,60)||(lat===null||lon===null?str(b.city,60)||str(b.default_city,60):'');
  if(ask){const g=await getJ('https://geocoding-api.open-meteo.com/v1/search?count=1&language=ru&format=json&name='+encodeURIComponent(ask),left()),p=g?.results?.[0];
-  if(!g)return null;if(!p)return {say:'Не знаю такого города'};lat=p.latitude;lon=p.longitude;name=p.name||ask;}
+  if(!g)return null;if(!p)return {say:NO_CITY};lat=p.latitude;lon=p.longitude;name=p.name||ask;big=num(p.population)>=12000;}
  if(lat===null||lon===null)return null;
  const d=await getJ('https://api.open-meteo.com/v1/forecast?latitude='+lat.toFixed(2)+'&longitude='+lon.toFixed(2)+'&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max&wind_speed_unit=ms&timezone=auto&forecast_days=3',left());
  const i={tomorrow:1,after_tomorrow:2}[day]||0,D=d?.daily,C=d?.current,R=Math.round,wind=w=>'ветер '+R(w)+' '+plural(w,'метр','метра','метров')+' в секунду';
  const lo=num(D?.temperature_2m_min?.[i]),hi=num(D?.temperature_2m_max?.[i]),p=num(D?.precipitation_probability_max?.[i]);
  const range=lo===null||hi===null?'':R(lo)===R(hi)?deg(R(hi)):'от '+sgn(R(lo))+' до '+deg(R(hi)).replace(/градусов|градуса|градус/,plural(hi,'градуса','градусов','градусов'));
- const where=name?name+': ':'';
+ // Слабый ветер и малая вероятность дождя только удлиняют ответ: о них говорится, если спросили.
+ const breeze=w=>num(w)!==null&&(R(w)>=5||/ветр|ветер/.test(asked))?', '+wind(w):'',rain=p!==null&&(p>=30||/дожд|осадк|зонт|снег/.test(asked))?'Вероятность осадков '+p+' '+plural(p,'процент','процента','процентов'):'';
+ const take=/зонт/.test(asked)&&p!==null?(p>=40?'Зонт лучше взять. ':'Зонт вряд ли понадобится. '):'',where=name?(big?'В городе '+name+' ':name+': '):'',cap=x=>name?x:x[0].toUpperCase()+x.slice(1);
  if(i){const c=num(D?.weather_code?.[i]);if(!range||c===null)return null;
-  const when2=i===1?'завтра ':'послезавтра ';
-  return {say:where+(name?when2:when2[0].toUpperCase()+when2.slice(1))+SKY(c)+', '+range+(p!==null&&p>=20?', вероятность осадков '+p+' '+plural(p,'процент','процента','процентов'):'')+(num(D.wind_speed_10m_max?.[i])!==null?', '+wind(D.wind_speed_10m_max[i]):'')};}
+  return {say:take+where+cap(i===1?'завтра ':'послезавтра ')+SKY(c)+', '+range+breeze(D.wind_speed_10m_max?.[i])+(rain?'. '+rain:'')};}
  const t=num(C?.temperature_2m),c=num(C?.weather_code);if(t===null||c===null)return null;
- return {say:where+(name?'с':'С')+'ейчас '+deg(R(t))+', '+SKY(c)+(num(C.wind_speed_10m)!==null?', '+wind(C.wind_speed_10m):'')+(range?'. За день '+range+(p!==null&&p>=20?', вероятность осадков '+p+' '+plural(p,'процент','процента','процентов'):''):'')};}
+ return {say:take+where+cap('сейчас ')+deg(R(t))+', '+SKY(c)+breeze(C.wind_speed_10m)+(take?'':range?'. За день '+range+(rain?', '+rain[0].toLowerCase()+rain.slice(1):''):rain?'. '+rain:'')};}
 const dayOf=t=>/послезавтра/.test(t)?'after_tomorrow':/завтра/.test(t)?'tomorrow':'today';
 
 // ── Живые данные из интернета: курс ЦБ напрямую, остальное из выдачи поиска.
@@ -753,7 +793,8 @@ async function rate(t,ms){if(ms<300)return null;const want=[['USD',/доллар
  if(!want.length&&!/курс валют|курс рубл/.test(t)||/биткоин|крипт|лет назад|прогноз|год[ауе]?\b/.test(t))return null;
  const c=await getJ('https://www.cbr-xml-daily.ru/daily_json.js',ms),v=c?.Valute,d=/^(\d{4})-(\d\d)-(\d\d)/.exec(c?.Date||'');if(!v?.USD||!d)return null;
  const list=(want.length?want:[['USD',0,'доллар'],['EUR',0,'евро']]).filter(x=>v[x[0]]);
- return list.length?{say:'Курс ЦБ на '+(+d[3])+' '+MONTHS[+d[2]-1]+': '+list.map(x=>x[2]+' '+(v[x[0]].Value/v[x[0]].Nominal).toFixed(2).replace('.',',')+' рубля').join(', '),src:'cbr'}:null;}
+ const money=x=>{const k=Math.round(x*100),r=Math.floor(k/100),c=k%100;return r+' '+plural(r,'рубль','рубля','рублей')+(c?' '+c+' '+plural(c,'копейка','копейки','копеек'):'');};
+ return list.length?{say:'Курс Центробанка на '+(+d[3])+' '+MONTHS[+d[2]-1]+': '+list.map(x=>x[2]+' '+money(v[x[0]].Value/v[x[0]].Nominal)).join(', '),src:'cbr'}:null;}
 async function dig(q,ms){if(ms<300)return '';const e=encodeURIComponent,until=Date.now()+ms,k=keys(q,STOP),isNews=NEWSQ.test(LOW(q)),fit=(x,n)=>!k.length||score(k,x.t+' '+x.s)>=n;
  const first=Math.min(ms,2300),[bn,bw,dl,wk,feed]=await Promise.all([getT(BN+e(q),first,60000),getT(BW+e(q),first,50000),getT(DL+e(q),first,60000),getJ('https://ru.wikipedia.org/w/api.php?format=json&action=query&generator=search&gsrlimit=1&prop=extracts&exintro=1&explaintext=1&exchars=600&gsrsearch='+e(q),first),isNews?getT(FEEDS[0],first,50000):'']);
  const news=[...items(bn,20),...items(feed,20)].filter(x=>x.t&&fit(x,1)).sort((a,b)=>b.d-a.d).slice(0,6),seen=new Set();
@@ -796,7 +837,7 @@ async function llama(env,sys,user,ms){if(!env.AI||ms<800)return null;try{const d
  const t=typeof r==='object'&&r?JSON.stringify(r):String(r||'').trim();return t?{text:t,m:LLAMA}:null;}catch{return null;}}
 
 // Ответ только по найденному. Ничего не нашли: честный отказ, а не память модели.
-const DIG=q=>WEB_SYS+' Вопрос: «'+q+'». Ниже результаты поиска, собранные только что. Бери факты только из них, свежее важнее старого, дату события называй. Нужного ответа в результатах нет: ответь ровно «'+NO_DATA+'».\n\n';
+const DIG=q=>MANNER+'\nНазывай конкретные факты, цифры и даты.\n\nВопрос: «'+q+'». Ниже результаты поиска, собранные только что. Бери факты только из них, свежее важнее старого, дату события называй. Нужного ответа в результатах нет: ответь ровно «'+NO_DATA+'».\n\n';
 async function lookup(env,b,q,until,ready){const now=clock(b.local_iso_time),t=LOW(q);
  const r=await rate(t,Math.min(2500,until-Date.now()));if(r)return r;
  const src=await (ready||dig(q,Math.min(3300,until-Date.now()-1500)));if(!src)return {say:NO_DATA,src:'none'};
@@ -805,45 +846,49 @@ async function lookup(env,b,q,until,ready){const now=clock(b.local_iso_time),t=L
  const x=await chain(env,list,body,until-(env.AI?1200:0),1300)||await llama(env,'Отвечай по-русски.',ask,until-Date.now());
  const say=x?voice(tidy(x.text)):'';return say&&!/не наш[её]л|нет (?:данных|информации|ответа)|не содерж/i.test(say)?{say,src:'web',m:x.m}:{say:NO_DATA,src:'none'};}
 
-// ── Речь. Azure: официальный бесплатный тариф F0 с голосом ru-RU-DmitryNeural. Без ключа Azure говорит Gemini TTS.
-const xml=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');
-const azureOn=env=>!!(env.AZURE_SPEECH_KEY&&/^[a-z0-9]{3,30}$/.test(env.AZURE_SPEECH_REGION||''));
-const dmitry=env=>/^[a-z]{2}-[A-Z]{2}-\w+$/.test(env.TTS_VOICE||'')?env.TTS_VOICE:'ru-RU-DmitryNeural';
-const gvoice=env=>env.GEMINI_TTS_VOICE||'Charon',gtts=env=>env.GEMINI_TTS_MODEL||'gemini-3.8-flash-lite-tts';
-async function azure(env,text,ms){if(!azureOn(env)||!idle('azure'))return null;const name=dmitry(env);
- const r=await fetch('https://'+env.AZURE_SPEECH_REGION+'.tts.speech.microsoft.com/cognitiveservices/v1',{method:'POST',signal:AbortSignal.timeout(ms),headers:{'Ocp-Apim-Subscription-Key':env.AZURE_SPEECH_KEY,'Content-Type':'application/ssml+xml','X-Microsoft-OutputFormat':'audio-24khz-48kbitrate-mono-mp3','User-Agent':'toy-assistant'},
-  body:"<speak version='1.0' xml:lang='ru-RU'><voice name='"+name+"'>"+xml(text)+'</voice></speak>'}).catch(()=>null);
- if(!r?.ok){if(r){WHY.azure=r.status;PAUSE.azure=Date.now()+(r.status===429?6e4:r.status===401||r.status===403?6e5:2e4);}return null;}
- const a=new Uint8Array(await r.arrayBuffer());return a.length>400?{bytes:a,type:'audio/mpeg',voice:'azure/'+name}:null;}
+// ── Речь: Gemini TTS, голос Algenib, бесплатный тариф. Норма у каждой модели своя и маленькая (по сообщениям на форуме Google от
+// 3 запросов в минуту и 10 в сутки), поэтому живой ответ идёт по моделям по очереди, а запас фраз пишется пачками одной моделью.
+const VOICE='Algenib',LIVE=['gemini-3.8-flash-lite-tts','gemini-3.8-flash-tts','gemini-3.1-flash-tts-preview','gemini-2.5-flash-preview-tts'],STOCK=['gemini-3.8-flash-tts'],BREAK=' <long pause> ';
+// Подача. У моделей 3.8 для неё отдельное поле speech_metadata, текст они читают дословно. Прежние модели понимают подачу только
+// внутри текста и могут зачитать её вслух, поэтому им уходит один текст.
+const STYLE='Warm, friendly and polite, natural conversational tone, calm even pace, clear articulation.';
+const modern=m=>m.includes('-3.8-'),gvoice=env=>/^[A-Z][a-z]{2,20}$/.test(env.GEMINI_TTS_VOICE||'')?env.GEMINI_TTS_VOICE:VOICE,ownVoice=env=>'gemini/'+gvoice(env);
+const lineup=(env,list)=>[...new Set([...(/^gemini-[\w.-]*tts[\w.-]*$/.test(env.GEMINI_TTS_MODEL||'')?[env.GEMINI_TTS_MODEL]:[]),...list])];
+const ended=t=>!t||/[.!?…]$/.test(t)?t:t+'.'; // без точки голос обрывает фразу на полуслове
 const b64=u=>{if(u.toBase64)return u.toBase64();let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s);};
 // Ответ Gemini весит до полумегабайта, а процессора у бесплатного воркера 10 мс на запрос: разбор простым циклом.
 const unb64=s=>{if(Uint8Array.fromBase64)return Uint8Array.fromBase64(s);const t=atob(s),o=new Uint8Array(t.length);for(let i=0;i<t.length;i++)o[i]=t.charCodeAt(i);return o;};
 const riff=b=>b.startsWith('UklGR');
-// Сырой PCM 24 кГц 16 бит моно получает заголовок WAV: без него MediaPlayer звук не откроет. Обрывок последнего отсчёта отрезается.
+// Сырой PCM 24 кГц 16 бит моно получает заголовок WAV: приложение открывает только его. Обрывок последнего отсчёта отрезается.
 function wav(raw,rate){const pcm=raw.length%2?raw.subarray(0,raw.length-1):raw,hz=rate>=8000&&rate<=48000?rate:24000,h=new DataView(new ArrayBuffer(44)),w=(o,s)=>{for(let i=0;i<s.length;i++)h.setUint8(o+i,s.charCodeAt(i));};
  w(0,'RIFF');h.setUint32(4,36+pcm.length,true);w(8,'WAVEfmt ');h.setUint32(16,16,true);h.setUint16(20,1,true);h.setUint16(22,1,true);h.setUint32(24,hz,true);h.setUint32(28,hz*2,true);h.setUint16(32,2,true);h.setUint16(34,16,true);w(36,'data');h.setUint32(40,pcm.length,true);
  const o=new Uint8Array(44+pcm.length);o.set(new Uint8Array(h.buffer));o.set(pcm,44);return o;}
 const GAPI='https://generativelanguage.googleapis.com/v1beta/',GH=env=>({'Content-Type':'application/json','x-goog-api-key':env.GEMINI_KEY});
-// Сначала маршрут interactions, при отказе по форме запроса (400, 404) тот же текст идёт обычным generateContent.
-async function gemini(env,text,ms){const m=gtts(env),until=Date.now()+ms;if(!env.GEMINI_KEY||!idle(m)||ms<300)return null;
- let r=await fetch(GAPI+'interactions',{method:'POST',signal:AbortSignal.timeout(ms),headers:GH(env),
-  body:JSON.stringify({model:m,store:false,input:[{type:'user_input',content:[{type:'text',text}]}],response_format:{type:'audio'},generation_config:{speech_config:[{voice:gvoice(env)}]}})}).catch(()=>null);
- if(r&&(r.status===400||r.status===404)&&until-Date.now()>400)r=await fetch(GAPI+'models/'+m+':generateContent',{method:'POST',signal:AbortSignal.timeout(until-Date.now()),headers:GH(env),
-  body:JSON.stringify({contents:[{parts:[{text}]}],generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:gvoice(env)}}}}})}).catch(()=>null);
- if(!r?.ok){if(r){WHY[m]=r.status;PAUSE[m]=Date.now()+(r.status===429?await quotaWait(r):r.status===400||r.status===403||r.status===404?36e5:2e4);}return null;}
- const d=await r.json().catch(()=>({})),old=(d.candidates?.[0]?.content?.parts||[]).map(x=>x.inlineData||x.inline_data).filter(x=>x?.data).map(x=>({data:x.data,mime_type:x.mimeType||x.mime_type}));
+// Способы попросить речь, от полного к простому. Отказ по форме запроса (400, 404) ведёт к следующему, рабочий запоминается.
+const WAYS={
+ style:(m,v,text)=>['interactions',{model:m,store:false,input:[{type:'user_input',content:[{type:'text',text,annotations:[{type:'speech_metadata',style:STYLE}]}]}],response_format:{type:'audio'},generation_config:{speech_config:[{voice:v,language:'ru-RU'}]}}],
+ plain:(m,v,text)=>['models/'+m+':generateContent',{contents:[{role:'user',parts:[{text}]}],generationConfig:{responseModalities:['AUDIO'],speechConfig:{languageCode:'ru-RU',voiceConfig:{prebuiltVoiceConfig:{voiceName:v}}}}}],
+ bare:(m,v,text)=>['models/'+m+':generateContent',{contents:[{role:'user',parts:[{text}]}],generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:v}}}}}]};
+const WHY={},WORKS={};
+// Суточная норма Google обнуляется в полночь по тихоокеанскому времени; quotaWait отвечает на неё ровно часом.
+const midnight=()=>{const [h,m,x]=new Date().toLocaleTimeString('en-GB',{timeZone:'America/Los_Angeles'}).split(':').map(Number);return (86400-h%24*3600-m*60-x)*1e3+12e4;};
+async function synth(env,text,until,list,read){if(!env.GEMINI_KEY||!text)return null;const v=gvoice(env);
+ for(const m of list){const ways=modern(m)?['style','plain','bare']:['plain','bare'];
+  for(let i=WORKS[m]||0;i<ways.length&&idle(m);i++){const left=until-Date.now();if(left<300)return null;
+   const [path,body]=WAYS[ways[i]](m,v,text),r=await fetch(GAPI+path,{method:'POST',signal:AbortSignal.timeout(left),headers:GH(env),body:JSON.stringify(body)}).catch(()=>null);
+   if(!r)break; // срок вышел или связь оборвалась
+   if(r.ok){WORKS[m]=i;const s=await Promise.resolve(read(r)).catch(()=>null);if(s)return {...s,voice:ownVoice(env),keep:modern(m)};break;}
+   if((r.status===400||r.status===404)&&i<ways.length-1)continue;
+   const w=r.status===429?await quotaWait(r):0;WHY[m]=r.status;
+   PAUSE[m]=Date.now()+(w===36e5?midnight():w||(r.status===401||r.status===403||r.status===404?36e5:r.status===400?6e4:2e4));}}
+ return null;}
+async function sound(r){const d=await r.json(),old=(d.candidates?.[0]?.content?.parts||[]).map(x=>x.inlineData||x.inline_data).filter(x=>x?.data).map(x=>({data:x.data,mime_type:x.mimeType||x.mime_type}));
  const p=[...old,...(d.steps||[]).filter(s=>s.type==='model_output').flatMap(s=>s.content||[]).filter(c=>c.type==='audio'&&c.data)].pop();if(!p)return null;
- const type=String(p.mime_type||''),name='gemini/'+gvoice(env);
- if(riff(p.data))return {b64:p.data,type:'audio/wav',voice:name};
- if(/mpeg|mp3/i.test(type))return {b64:p.data,type:'audio/mpeg',voice:name};
- const pcm=unb64(p.data);return pcm.length<400?null:{bytes:wav(pcm,+(/rate=(\d+)/.exec(type)||[])[1]),type:'audio/wav',voice:name};}
-// Основной голос один: им записан весь кэш приложения. Запасной звучит только в живом ответе, в кэш он не идёт.
-const main=env=>azureOn(env)?'azure/'+dmitry(env):env.GEMINI_KEY?'gemini/'+gvoice(env):'';
-// Срок один на оба голоса: если Azure отказал сразу, остаток достаётся Gemini.
-async function speak(env,text,ms,only){const until=Date.now()+ms,t=spoken(text);if(!t||ms<500)return null;
- return await azure(env,t,ms).catch(()=>null)||(only&&azureOn(env)?null:await gemini(env,t,until-Date.now()).catch(()=>null));}
-// Голос отказал надолго (норма или ключ), а не на секунды: приложение прекращает фоновую загрузку.
-const WHY={},spent=env=>{const m=azureOn(env)?'azure':gtts(env);return !idle(m)&&[401,403,429].includes(WHY[m]);};
+ if(riff(p.data))return {b64:p.data};const type=String(p.mime_type||'');if(/mpeg|mp3|ogg/i.test(type))return null;
+ const pcm=unb64(p.data);return pcm.length<400?null:{bytes:wav(pcm,+(/rate=(\d+)/.exec(type)||[])[1])};}
+const speak=(env,text,ms)=>ms<500?null:synth(env,ended(spoken(text)),Date.now()+ms,lineup(env,LIVE),sound);
+// Через сколько секунд голос снова можно просить; 0: можно сейчас или отказ был случайным.
+const rest=(env,list)=>{const l=lineup(env,list);return env.GEMINI_KEY&&l.every(m=>!idle(m)&&[401,403,429].includes(WHY[m]))?Math.ceil((Math.min(...l.map(m=>PAUSE[m]))-Date.now())/1e3):0;};
 
 // ── Реплика.
 function facts(b){const v=(x,u)=>num(x)===null?'нет данных':x+u,now=clock(b.local_iso_time);
@@ -855,15 +900,15 @@ function whole(said,hist){const last=hist.filter(h=>h.role==='user').pop()?.part
 async function turn(b,env,json){const start=Date.now(),end=start+Math.min(TOTAL,Math.max(3000,num(b.budget_ms)||TOTAL)),wantVoice=b.tts!==false,talk=end-(wantVoice?SPEAK:0);
  const heard=str(b.local_transcript,400),low=LOW(heard),audio=typeof b.audio_b64==='string'&&b.audio_b64.length>4e3&&b.audio_b64.length<6e5&&riff(b.audio_b64)?b.audio_b64:null;
  let said=heard,reply='',acts=[],src='',m='';
- const out=async()=>{reply=voice(reply);const s=wantVoice&&reply?await speak(env,reply,end-Date.now()):null;
-  return json({v:2,transcript:said,reply,actions:acts,audio_b64:s?(s.b64||b64(s.bytes)):null,audio_type:s?s.type:'',voice:s?s.voice:'',cache:!!s&&s.voice===main(env),src,m});};
+ const out=async()=>{reply=voice(reply);const fixed=FIXED.has(reply.replace(/\.$/,'')),s=wantVoice&&reply&&!fixed?await speak(env,reply,end-Date.now()):null;
+  return json({v:2,transcript:said,reply,actions:acts,extra:!!(acts.length&&reply),fixed,audio_b64:s?(s.b64||b64(s.bytes)):null,audio_type:s?'audio/wav':'',voice:s?s.voice:'',cache:!!s?.keep,voice_wait:wantVoice&&!s&&!fixed?rest(env,LIVE):0,src,m});};
  if(!audio&&!some(heard))return out();
  const hist=(Array.isArray(b.history)?b.history:[]).slice(-6).map(h=>obj(h)).filter(h=>str(h.text,300)).map(h=>({role:h.role==='model'?'model':'user',parts:[{text:str(h.text,300)}]}));
  while(hist.length&&hist[0].role==='model')hist.shift();
  // Простой вопрос о погоде без города: модель не нужна. «А завтра?» после такого же вопроса тоже.
  const split=t=>t.replace(/[^а-яa-z ]/g,' ').split(/\s+/).filter(Boolean),simple=t=>{const l=split(t);return l.length>0&&l.every(x=>PLAIN.has(x));};
  const w=split(low),before=LOW(hist.filter(h=>h.role==='user').pop()?.parts[0].text||''),more=/завтра|сегодня/.test(low)&&w.length<=4&&sky(before)&&simple(before);
- if((sky(low)||more)&&simple(low)){const r=await weather(b,'',dayOf(low),Math.min(4500,talk-Date.now()));reply=r?.say||NO_DATA;src=r?'open-meteo':'none';return out();}
+ if((sky(low)||more)&&simple(low)){const r=await weather(b,'',dayOf(low),Math.min(4500,talk-Date.now()),low);reply=r?.say||NO_DATA;src=r?'open-meteo':'none';return out();}
  const money=heard&&/курс|доллар|евро|юан/.test(low)?await rate(low,Math.min(2000,talk-Date.now())):null;
  if(money&&w.length<=9){reply=money.say;src=money.src;return out();}
  // Вопрос о том, что меняется: выдача поиска собирается заранее, пока думает модель.
@@ -891,26 +936,31 @@ async function turn(b,env,json){const start=Date.now(),end=start+Math.min(TOTAL,
  const full=whole(said,hist),wx=list.find(a=>a.name==='get_weather'),ws=list.find(a=>a.name==='web_search'),checked=list.filter(a=>a.name!=='get_weather'&&a.name!=='web_search').map(valid);
  acts=checked.filter(c=>c.a).map(c=>c.a).slice(0,4);
  const bad=checked.find(c=>c.err),words=LOW(said);
- if(wx){const d=['today','tomorrow','after_tomorrow'].includes(wx.day)?wx.day:dayOf(words),r=await weather(b,str(wx.city,60),d,Math.min(3500,talk-Date.now()));reply=r?.say||NO_DATA;src=r?'open-meteo':'none';}
+ if(wx){const d=['today','tomorrow','after_tomorrow'].includes(wx.day)?wx.day:dayOf(words),r=await weather(b,str(wx.city,60),d,Math.min(3500,talk-Date.now()),words);reply=r?.say||NO_DATA;src=r?'open-meteo':'none';}
  // Модель взялась за погоду сама, вопреки запрету: её слова не звучат. Назван другой город: подставлять местную погоду нельзя.
- else if(sky(words)&&/сегодня|завтра|сейчас|будет|улиц|город|погод|прогноз|зонт|температур|градус/.test(words)&&!acts.length&&!x.grounded){const city=/\s[А-ЯЁ][а-яё]{2,}/.test(said.replace(/^Той[,.\s]*/i,'')),r=city?null:await weather(b,'',dayOf(words),Math.min(3500,talk-Date.now()));reply=r?.say||NO_DATA;src=r?'open-meteo':'none';}
+ else if(sky(words)&&/сегодня|завтра|сейчас|будет|улиц|город|погод|прогноз|зонт|температур|градус/.test(words)&&!acts.length&&!x.grounded){const city=/\s[А-ЯЁ][а-яё]{2,}/.test(said.replace(/^Той[,.\s]*/i,'')),r=city?null:await weather(b,'',dayOf(words),Math.min(3500,talk-Date.now()),words);reply=r?.say||NO_DATA;src=r?'open-meteo':'none';}
  else if(ws||(!acts.length&&!x.grounded&&FRESH.test(LOW(full))&&needs(words)&&!COMMAND.test(words)&&!/\?$/.test(reply))){ // встречный вопрос модели не заменяется поиском
   const r=await lookup(env,b,ws?str(ws.text,200)||full:full,talk,fresh&&!ws?ready:null);reply=r.say;src=r.src;if(r.m)m=r.m;}
- else if(bad&&!acts.length)reply=bad.say||'Такого я не умею';
+ else if(acts.length){ // о командах говорит сама машина: от облака нужен только ответ на вопрос, если он был
+  reply=ASKED.test(words)?reply.split(/(?<=[.!?…])\s+/).filter(x=>!DONE.test(x)).join(' '):'';
+  if(bad&&!reply)reply=bad.say||CANT;}
+ else if(bad)reply=bad.say||CANT;
  return out();}
+const ASKED=/(?:^| )(?:кто|что|где|куда|когда|почему|зачем|как|какой|какая|какое|какие|какую|каков|сколько|чем|ли|расскажи|скажи|подскажи|узнай|найди|объясни|анекдот|новости)(?= |$)/;
+const DONE=/^(?:(?:да|хорошо|конечно|сделал|сделано|готово|понял|сейчас|уже)[,.!]?\s*)*(?:$|(?:включ|выключ|откр|закр|став|постав|дела|сдела|прибав|убав|устан|звон|проклад|стро|грею|направ|перекл|показыва|убира|запуска)[а-яё]*(?:ю|у|ил|ыл|ал)(?![а-яё]))/i;
 // Слово «сейчас» или «сегодня» само по себе ещё не вопрос о мире: нужен вопрос и нет счёта или местного времени.
 const QUEST=/^(?:той )?(?:(?:а|и|ну|с|на|в|во|о|об|по|за) ){0,2}(?:кто|что|где|когда|почему|какой|какая|какое|какие|каким|какой|какую|каков|сколько|чем|расскажи|скажи|подскажи|узнай|найди|новости|последние|есть ли|будет ли|правда)(?= |$)/,COMMAND=/включи|выключи|открой|закрой|сделай|поставь|позвони|поехали|громче|тише|маршрут/;
 const needs=t=>!/умнож|раздел|плюс|минус|сколько будет|который час|какой (?:сегодня |сейчас )?день|какое (?:сегодня )?число|анекдот|сказк|стих/.test(t);
 
 async function probe(env){const t=async f=>{const t0=Date.now();try{return {ok:!!await f(),ms:Date.now()-t0};}catch(e){return {ok:false,ms:Date.now()-t0,err:String(e?.message||e).slice(0,80)};}};
  const q=await queue(env).catch(()=>[]);
- const [brainOk,wx,az,gm,cf]=await Promise.all([t(()=>chain(env,q,{contents:[{role:'user',parts:[{text:'Ответь одним словом: да'}]}],generationConfig:{maxOutputTokens:20}},Date.now()+7000)),t(()=>weather({default_city:'Глазов'},'','today',5000)),t(()=>azure(env,'Готово',6000)),t(()=>gemini(env,'Готово',9000)),t(()=>llama(env,'Отвечай одним словом.','Ответь: да',7000))]);
- return {queue:q,search:await searcher(env).catch(()=>null),gemini:brainOk,weather:wx,tts_azure:az,tts_gemini:gm,workers_ai:cf};}
+ const [brainOk,wx,gm,cf]=await Promise.all([t(()=>chain(env,q,{contents:[{role:'user',parts:[{text:'Ответь одним словом: да'}]}],generationConfig:{maxOutputTokens:20}},Date.now()+7000)),t(()=>weather({default_city:'Глазов'},'','today',5000)),t(()=>speak(env,'Здравствуйте',9000)),t(()=>llama(env,'Отвечай одним словом.','Ответь: да',7000))]);
+ return {queue:q,search:await searcher(env).catch(()=>null),gemini:brainOk,weather:wx,tts:gm,tts_wait:rest(env,LIVE),workers_ai:cf};}
 const ttsHits=new Map();
 return {
  async fetch(req,env,path,json){const a=auth(req,env),ip=req.headers.get('CF-Connecting-IP')||'?';
   if(path==='/v2/health'){if(req.method!=='GET')return json({v:2,error:'method'},405);
-   const base={ok:true,v:2,key:!!env.GEMINI_KEY,toy:!!env.TOY_TOKEN,ai:!!env.AI,voice:main(env)||'none'};
+   const base={ok:true,v:2,key:!!env.GEMINI_KEY,toy:!!env.TOY_TOKEN,ai:!!env.AI,voice:env.GEMINI_KEY?ownVoice(env):'none'};
    return json(!a.err&&new URL(req.url).searchParams.has('probe')?{...base,...await probe(env)}:base);}
   if(a.err){if(a.status===401&&over(fails,ip,20))return json({v:2,error:'too-many'},429);return json({v:2,error:a.err},a.status);}
   if(req.method!=='POST')return json({v:2,error:'method'},405);
@@ -919,9 +969,11 @@ return {
   if(+(req.headers.get('Content-Length')||0)>9e5)return json({v:2,error:'size'},413);
   let b=null;try{b=await req.json();}catch{b=null;}
   if(!b||typeof b!=='object'||Array.isArray(b))return json({v:2,error:'bad-json'},400);
-  if(path==='/v2/tts'){const text=clean(str(b.text,400));if(!text)return json({v:2,error:'text'},400);
-   const s=await speak(env,text,TOTAL,true);if(!s)return spent(env)?json({v:2,error:'tts-quota'},429):json({v:2,error:'tts'},503);
-   return new Response(s.bytes||unb64(s.b64),{headers:{'Content-Type':s.type==='audio/mpeg'?'audio/mpeg':'audio/wav','X-Toy-Voice':s.voice,'X-Toy-Keep':s.voice===main(env)?'1':'0','Cache-Control':'no-store'}});}
+  if(path==='/v2/tts'){const many=Array.isArray(b.texts),raw=many?b.texts:[b.text],texts=raw.map(x=>ended(spoken(clean(str(x,400)))));
+   if(!texts.length||texts.length>16||!texts.every(Boolean)||texts.join('').length>1400)return json({v:2,error:'text'},400);
+   const list=many?STOCK:LIVE,s=many?await synth(env,texts.join(BREAK),Date.now()+55e3,lineup({},STOCK),async r=>({body:r.body})):await speak(env,texts[0],TOTAL);
+   if(!s){const w=rest(many?{GEMINI_KEY:env.GEMINI_KEY}:env,list);return w?json({v:2,error:'tts-quota'},429,{'Retry-After':String(w)}):json({v:2,error:'tts'},503);}
+   return new Response(s.body||s.bytes||unb64(s.b64),{headers:{'Content-Type':many?'application/json':'audio/wav','X-Toy-Voice':s.voice,'X-Toy-Keep':s.keep?'1':'0','Cache-Control':'no-store'}});}
   try{return await turn(b,env,json);}catch(e){return json({v:2,error:'internal',detail:String(e?.message||e).slice(0,120),reply:'',actions:[],audio_b64:null},500);}}};
 })();
 
@@ -929,6 +981,6 @@ export default {async fetch(req,env0){
  // Ключ Gemini принимается под обоими именами; старые маршруты работают с прежним.
  const env={...env0,GEMINI_KEY:env0.GEMINI_API_KEY||env0.GEMINI_KEY},path=new URL(req.url).pathname.replace(/\/+$/,'')||'/';
  if(path!=='/v2'&&!path.startsWith('/v2/'))return v1.fetch(req,env);
- const json=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
+ const json=(o,s=200,h={})=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...h}});
  return v2.fetch(req,env,path,json);
 }};

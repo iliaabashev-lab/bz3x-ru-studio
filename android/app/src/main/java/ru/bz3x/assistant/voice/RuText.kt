@@ -83,6 +83,16 @@ object RuText {
     fun km(n: Int) = "$n " + plural(n.toLong(), "километр", "километра", "километров")
     fun percent(n: Int) = "$n " + plural(n.toLong(), "процент", "процента", "процентов")
 
+    /** «22 градуса», «22,5 градуса». */
+    fun degrees(t: Double): String {
+        val n = tenth(t)
+        return if (',' in n) "$n градуса" else deg(n.toInt())
+    }
+    fun lower(s: String) = if (s.length > 1 && s[0] in 'А'..'Я' && s[1] in 'а'..'я') s[0].lowercase() + s.substring(1) else s
+    fun upper(s: String) = s.take(1).uppercase() + s.drop(1)
+    /** Со знаком в конце: без точки диктор обрывает последнее слово на полутоне. */
+    fun closed(s: String) = s.trim().let { if (it.isEmpty() || it.last() in ".!?…") it else "$it." }
+
     /** «22», «22,5», «2,4». Словами число станет перед озвучкой. */
     fun tenth(v: Double): String {
         val t = Math.round(v * 10)
@@ -96,9 +106,9 @@ object RuText {
     fun sentences(t: String): List<String> =
         Regex("[^.!?…]+(?:[.!?…](?=\\d)[^.!?…]*)*[.!?…]*").findAll(t).map { it.value.trim() }.filter { it.any { c -> c.isLetterOrDigit() } }.toList()
 
-    /** Ключ записи в кэше голоса: регистр, «ё» и знак в конце на звук не влияют. */
+    /** Ключ записи в кэше голоса: регистр и точка в конце на звук не влияют, «ё» влияет. */
     fun cacheKey(voice: String, text: String): String {
-        val n = forSpeech(text).lowercase().replace('ё', 'е').trim().trimEnd('.', '!').trim()
+        val n = forSpeech(text).lowercase().trim().trimEnd('.', '!').trim()
         val h = java.security.MessageDigest.getInstance("SHA-256").digest("$voice|$n".toByteArray(Charsets.UTF_8))
         return h.joinToString("") { "%02x".format(it) }
     }

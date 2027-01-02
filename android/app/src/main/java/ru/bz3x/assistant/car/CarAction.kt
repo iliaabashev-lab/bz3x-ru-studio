@@ -1,5 +1,8 @@
 package ru.bz3x.assistant.car
 
+import ru.bz3x.assistant.voice.Lines
+import ru.bz3x.assistant.voice.Reply
+
 /**
  * Одно действие. Имена и границы общие для офлайн-роутера и облака: список ниже повторяет ACTIONS в
  * worker/index.js, совпадение проверяет android/tools/validate.py.
@@ -104,8 +107,6 @@ object CarActions {
 /** Что нельзя на ходу. Порог 3 км/ч задан владельцем; неизвестная скорость считается движением. */
 object SafetyGate {
     const val LIMIT_KMH = 3
-    const val REFUSAL = "На ходу не буду, сначала остановитесь"
-    const val NO_SPEED = "Не вижу скорость машины, поэтому не буду"
 
     fun needsParking(a: CarAction): Boolean = when (a.name) {
         "trunk" -> a.text != "stop"
@@ -117,10 +118,10 @@ object SafetyGate {
     }
 
     /** null: можно. */
-    fun refuse(a: CarAction, speedKmh: Int?): String? = when {
+    fun refuse(a: CarAction, speedKmh: Int?): Reply? = when {
         !needsParking(a) -> null
-        speedKmh == null -> NO_SPEED
-        speedKmh > LIMIT_KMH -> REFUSAL
+        speedKmh == null -> Lines.NO_SPEED
+        speedKmh > LIMIT_KMH -> Lines.PARK
         else -> null
     }
 }

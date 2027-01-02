@@ -3,36 +3,41 @@ package ru.bz3x.assistant.voice
 import ru.bz3x.assistant.car.CarAction
 import ru.bz3x.assistant.car.VehicleExecutor
 
-/** Один короткий ответ на несколько команд: «Руль грею и ставлю 22». */
+/**
+ * Один ответ на несколько команд: «Хорошо, закрываю окна. И включаю подогрев руля.» Части остаются отдельными
+ * предложениями: каждое записано своим куском, поэтому любая связка команд звучит сразу и без нового запроса к облаку.
+ */
 object Replies {
-    // В одиночку «Закрываю» понятно, рядом с другой командой нужно назвать, что именно.
-    private fun named(a: CarAction, say: String): String {
-        if (a.name != "window") return say
-        val what = if (a.zone in setOf("all", "front", "rear")) "окна" else "окно"
-        return if (say == "Закрываю" || say == "Открываю") "$say $what" else say
-    }
-
-    private val SUBJECT = mapOf(
-        "trunk" to "Багажник", "mirrors_fold" to "Зеркала", "doors_lock" to "Двери", "seat_memory" to "Сиденье", "charge_port_open" to "Лючок", "headlights" to "Фары",
-        "window" to "Окна", "sunshade" to "Шторка", "wheel_heat" to "Руль", "seat_heat" to "Подогрев", "seat_vent" to "Вентиляция", "climate_temp" to "Температура",
-        "climate_ac" to "Кондиционер", "climate_power" to "Климат", "volume" to "Громкость", "media" to "Музыка", "drive_mode" to "Режим", "auto_hold" to "Автоудержание",
+    private val WITH = mapOf(
+        "trunk" to "с багажником", "mirrors_fold" to "с зеркалами", "doors_lock" to "с дверями", "seat_memory" to "с сиденьем", "charge_port_open" to "с лючком", "headlights" to "с фарами",
+        "window" to "с окнами", "sunshade" to "со шторкой", "wheel_heat" to "с подогревом руля", "seat_heat" to "с подогревом сиденья", "seat_vent" to "с вентиляцией сиденья",
+        "climate_temp" to "с температурой", "climate_ac" to "с кондиционером", "climate_power" to "с климатом", "volume" to "с громкостью", "media" to "с музыкой", "drive_mode" to "с режимом",
+        "auto_hold" to "с автоудержанием", "bluetooth" to "с Bluetooth", "open_app" to "с приложением", "navigate" to "с навигатором",
     )
+    private const val DONE = "Хорошо, сделал"
 
-    private fun lower(s: String) = if (s.length > 1 && s[0] in 'А'..'Я' && s[1] in 'а'..'я') s[0].lowercase() + s.substring(1) else s
+    fun failed(name: String) = WITH[name]?.let { "$it не получилось" } ?: "одно не получилось"
 
-    fun join(done: List<Pair<CarAction, VehicleExecutor.Result>>): String {
-        if (done.size < 2) return done.firstOrNull()?.second?.say?.ifBlank { null } ?: "Готово"
-        val good = done.filter { it.second.ok }.map { (a, r) -> named(a, r.say).trim().trimEnd('.') }.filter { it.isNotEmpty() }.distinct()
-        val bad = done.filter { !it.second.ok }.groupBy({ it.second.say.trim().trimEnd('.') }, { SUBJECT[it.first.name] })
-            .map { (why, who) -> who.filterNotNull().distinct().let { if (it.isEmpty() || good.isEmpty() && done.all { d -> d.second.say == done[0].second.say }) why else it.joinToString(" и ") { s -> if (s == it[0]) s else lower(s) } + ": " + lower(why) } }
-        // Части со своими запятыми и длинные читаются отдельными предложениями.
-        val simple = good.size < 2 || good.all { it.length <= 40 && it.none { c -> c in ",.!?:" } }
-        val yes = when {
-            good.isEmpty() -> emptyList()
-            simple -> listOf((listOf(good[0]) + good.drop(1).map(::lower)).let { if (it.size < 2) it[0] else it.dropLast(1).joinToString(", ") + " и " + it.last() })
-            else -> good
+    /** Варианты ответа, первый основной. Предложения внутри разделены точкой. */
+    fun join(done: List<Pair<CarAction, VehicleExecutor.Result>>): List<String> {
+        val all = done.filter { it.second.say.isNotBlank() }
+        if (all.isEmpty()) return listOf(DONE)
+        if (all.size == 1) return all[0].second.reply.alone
+        val good = all.filter { it.second.ok }.map { it.second.reply }.distinctBy { it.next }
+        val (facts, acts) = good.partition { it.fact }
+        val bad = all.filter { !it.second.ok }.groupBy { it.second.reply.next }
+        if (good.isEmpty() && bad.size == 1) return all[0].second.reply.alone
+        val first = when {
+            acts.isEmpty() -> emptyList()
+            acts.size == 1 -> acts[0].alone
+            else -> listOf("Хорошо, " + acts[0].next)
         }
-        val parts = yes + bad
-        return if (parts.size < 2) parts.firstOrNull() ?: "Готово" else parts.joinToString(" ") { "$it." }
+        val rest = acts.drop(1).mapIndexed { i, r -> if (i == acts.size - 2) "И ${r.next}" else RuText.upper(r.next) } + facts.map { it.say } +
+            bad.values.flatMap { same -> same.map { (if (good.isEmpty()) "" else "а ") + failed(it.first.name) }.distinct().map(RuText::upper) + RuText.upper(same[0].second.reply.next) }
+        fun text(parts: List<String>) = parts.joinToString(" ") { it.trim().trimEnd('.') + "." }
+        return if (first.isEmpty()) listOf(text(rest)) else first.map { text(listOf(it) + rest) }
     }
+
+    /** Есть ли внутри имя, адрес или другое неповторимое: такую речь незачем хранить вечно. */
+    fun once(done: List<Pair<CarAction, VehicleExecutor.Result>>) = done.any { it.second.reply.once }
 }

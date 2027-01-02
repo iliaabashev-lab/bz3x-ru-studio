@@ -23,7 +23,7 @@ WRAP = {'hvac': (['Int', 'Int'], 'readInt'), 'body': (['Int'], 'readInt'), 'seat
 # обёртка -> строки её тела, на которых держится таблица выше; изменится тело, таблицу надо пересмотреть
 BODY = {
     'chassis': 'private fun chassis(rpc: Rpc) = adapter.getInt(Aidl.ChassisAdapter.SUB, rpc)',
-    'hvac': 'hv(rpc, if (on) yes else off, Aidl.Area.FRONT, state(on))',
+    'hvac': 'hv(rpc, Lines.power(on, what), Aidl.Area.FRONT, state(on))',
     'hv': 'adapter.command(Aidl.HvacAdapter.SUB, rpc) { args.forEach { writeInt(it) } }',
     'body': 'adapter.command(Aidl.BodyAdapter.SUB, rpc) { writeInt(value) }',
     'seat': 'adapter.command(Aidl.SeatAdapter.SUB, rpc) { writeInt(area); writeInt(level) }',

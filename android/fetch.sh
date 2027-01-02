@@ -35,8 +35,9 @@ tar xjf "$TMP/asr.tar.bz2" -C "$TMP"
 D="$TMP/sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16"
 cp "$D/model.int8.onnx" "$D/tokens.txt" "$M/asr/"
 
-# Офлайн-голос: мужской Piper dmitri, по тембру ближе к облачному Dmitry. espeak-ng-data нужна ему для произношения.
-VOICE=vits-piper-ru_RU-dmitri-medium
+# Офлайн-голос на случай, когда нет сети или кончилась норма облака: мужской Piper ruslan. espeak-ng-data нужна ему для
+# произношения, а в её словарь вписываются ударения из tools/stress.txt: без них он говорит «у́же» и «зерка́ла».
+VOICE=vits-piper-ru_RU-ruslan-medium
 get "$REL/tts-models/$VOICE.tar.bz2" "$TMP/tts.tar.bz2"
 tar xjf "$TMP/tts.tar.bz2" -C "$TMP"
 D="$TMP/$VOICE"
@@ -45,6 +46,7 @@ ONNX=$(find "$D" -maxdepth 1 -name "*.onnx" | head -1)
 cp "$ONNX" "$M/tts/model.onnx"
 cp "$D/tokens.txt" "$M/tts/"
 rm -rf "$APP/assets/espeak-ng-data" && cp -r "$D/espeak-ng-data" "$APP/assets/espeak-ng-data"
+python3 tools/stress.py "$APP/assets/espeak-ng-data/ru_dict"
 
 # Имена ждёт код: Stt.kt и MouthV2.kt открывают ровно эти файлы (совпадение сверяет tools/validate.py). Настройки голоса
 # и частота (22050 Гц) вшиты в сам .onnx, поэтому соседний .onnx.json в APK не нужен.

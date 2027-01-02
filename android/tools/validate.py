@@ -409,19 +409,65 @@ def check_parcels():
     return 'Посылки Binder: вызовов %d, порядок и типы по карте, обратный вызов кнопки верен' % n
 
 
+def check_stress(fetch):
+    """Словарь ударений: вызван при сборке, читается, вписывается в словарь голоса и находится там."""
+    import struct
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    sys.dont_write_bytecode = True
+    import stress
+    if not re.search(r'^python3 tools/stress\.py "\$APP/assets/espeak-ng-data/ru_dict"$', fetch, re.M):
+        err('fetch.sh: ударения не вписываются в словарь голоса')
+    try:
+        words = stress.words(os.path.join(ROOT, 'android', 'tools', 'stress.txt'))
+        # Пустой словарь того же устройства с одной чужой записью: «уже» с ударением на первый слог.
+        code = stress.packed('уже', stress.PAIRS)
+        entry = bytes([len(code) + 3, len(code) | 0xC0]) + code + b'\x41'
+        at = stress.bucket('уже', code)
+        body = b''.join((entry if i == at else b'') + b'\0' for i in range(1024))
+        data, added = stress.patch(struct.pack('<ii', 1024, 8 + len(body)) + body + b'rules', words, stress.PAIRS)
+        buckets, rules = stress.parse(data)
+        if added != len(words) or rules != b'rules' or stress.find(buckets, 'уже', stress.PAIRS) != (0x80, b'\x42'):
+            err('stress.py: ударение не вписано')
+        return len(words)
+    except (ValueError, IndexError) as e:
+        err('Ударения: %s' % e)
+        return 0
+
+
 def check_voice():
     fetch = read(os.path.join(ROOT, 'android', 'fetch.sh'))
     voice = re.search(r'^VOICE=(\S+)', fetch, re.M)
-    if not voice or voice[1] != 'vits-piper-ru_RU-dmitri-medium':
+    if not voice or voice[1] != 'vits-piper-ru_RU-ruslan-medium':
         err('fetch.sh: офлайн-голос %s' % (voice and voice[1]))
     kt = {p: read(p) for p in glob.glob(os.path.join(MAIN, 'java', '**', '*.kt'), recursive=True)}
     want = {m for t in kt.values() for m in re.findall(r'"models/([\w./]+)"', t)}
     have = {'%s/%s' % (d, f) for d, names in re.findall(r'"\$M"/(\w+)/\{([^}]+)\}', fetch) for f in names.split(',')}
     if want != have:
         err('Модели: код открывает %s, fetch.sh проверяет %s' % (sorted(want - have), sorted(have - want)))
-    for p in [*kt, *glob.glob(os.path.join(ROOT, '.github', 'workflows', 'toy-*.yml')), os.path.join(ROOT, 'android', 'fetch.sh'), os.path.join(ROOT, 'worker', 'index.js')]:
-        if 'ruslan' in read(p).lower():
-            err('%s: след прежнего голоса ruslan' % rel(p))
+    js = read(os.path.join(ROOT, 'worker', 'index.js'))
+    for p in [*kt, *glob.glob(os.path.join(ROOT, '.github', 'workflows', 'toy-*.yml')), *(os.path.join(ROOT, *x) for x in (('android', 'fetch.sh'), ('worker', 'index.js'), ('worker', 'README.md'), ('worker', 'wrangler.toml')))]:
+        old = re.search(r'dmitri|dmitry|charon|azure', read(p), re.I)
+        if old:
+            err('%s: след прежнего голоса %s' % (rel(p), old[0]))
+    source = lambda name: next(t for p, t in kt.items() if os.path.basename(p) == name)
+    mine, cloudy = re.search(r'const val VOICE = "gemini/(\w+)"', source('TtsCache.kt')), re.search(r"\bVOICE='(\w+)'", js)
+    if not mine or not cloudy or mine[1] != 'Algenib' or cloudy[1] != 'Algenib':
+        err('Голос облака: в приложении %s, в облаке %s, нужен Algenib' % (mine and mine[1], cloudy and cloudy[1]))
+    # Подача голоса живёт только в отдельном поле запроса: попав в текст, она прозвучит вслух.
+    if js.count('style:STYLE') != 1 or js.count('STYLE') != 2 or not re.search(r"annotations:\[\{type:'speech_metadata',style:STYLE\}\]", js):
+        err('worker/index.js: подача голоса не только в speech_metadata')
+    norm = source('TtsTextNormalizer.kt')
+    block = js[js.index('Текст для диктора'):js.index('Той v2 ═')]
+    for name in ('NAMES', 'CAPS', 'ABBR', 'YO'):
+        a, b = re.search(r'const val %s = "([^"]*)"' % name, norm), re.search(r"\nconst %s='([^']*)'" % name, block)
+        if not a or not b or a[1].replace('\\\\', '\\') != b[1].replace('\\\\', '\\'):
+            err('Нормализатор: список %s в приложении и в облаке разный' % name)
+    phrases = set(re.findall(r'const val \w+ = "([^"]*)"', source('Phrases.kt')))
+    fixed = [re.search(r"\b%s='([^']*)'" % n, js)[1] for n in ('NO_DATA', 'CANT', 'NO_CITY')] + re.findall(r"'[\d-]+':'([^']*)'", re.search(r'const LIMITS=\{(.*?)\};', js)[1])
+    for x in fixed:
+        if x not in phrases:
+            err('Постоянная фраза облака не записана в приложении: «%s»' % x)
+    stressed = check_stress(fetch)
     cloud = next(t for p, t in kt.items() if p.endswith('CloudClient.kt'))
     num = lambda name: int(re.search(r'const val %s = ([\d_]+)' % name, cloud)[1].replace('_', ''))
     total, wait, margin = int(re.search(r'\bTOTAL=(\d+)', read(os.path.join(ROOT, 'worker', 'index.js')))[1]), num('READ_MS'), num('MARGIN_MS')
@@ -429,7 +475,7 @@ def check_voice():
         err('Сроки: облако отвечает за %d мс, приложение ждёт %d мс: нужна секунда запаса' % (total, wait))
     if num('TOTAL_MS') <= wait:
         err('CloudClient.kt: общий предел меньше ожидания ответа')
-    return 'Голос и сроки: dmitri-medium, файлов моделей %d, облако %d мс, приложение ждёт %d мс' % (len(want), total, wait)
+    return 'Голос и сроки: Algenib и ruslan-medium, ударений %d, файлов моделей %d, облако %d мс, приложение ждёт %d мс' % (stressed, len(want), total, wait)
 
 
 def main():

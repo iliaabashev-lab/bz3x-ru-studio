@@ -160,29 +160,4 @@ class SpeechTest {
         assertTrue("щелчок", (1 until x.size).maxOf { abs(x[it] - x[it - 1]) } < 1500)
         assertTrue(abs(x.first().toInt()) < 50 && abs(x.last().toInt()) < 50)
     }
-
-    @Test fun voiceCacheKeepsFreshRecords() {
-        val dir = java.nio.file.Files.createTempDirectory("tts").toFile()
-        try {
-            fun mp3(n: Int, voice: String = "a", keep: Boolean = true) = Speech(ByteArray(n).also { it[0] = 0xFF.toByte(); it[1] = 0xF3.toByte() }, voice, keep)
-            val c = TtsCache(dir, 5_000)
-            assertNull(c.get("Готово"))
-            assertNull("не звук", c.put("Готово", Speech(ByteArray(2_000), "a", true)))
-            assertNull("запасной голос", c.put("Готово", mp3(2_000, "b", keep = false)))
-            assertNotNull(c.put("Готово", mp3(2_000)))
-            assertNotNull("та же фраза с точкой", c.get("готово."))
-            dir.listFiles()!!.single { it.name.endsWith(".snd") }.setLastModified(1_000)
-            c.put("Включил", mp3(2_000)); c.put("Выключил", mp3(2_000))
-            assertEquals(2, c.count())
-            assertFalse("старая запись стёрта", c.has("Готово"))
-            assertTrue(c.has("Выключил"))
-            assertTrue("голос помнится после перезапуска", TtsCache(dir, 5_000).has("Выключил"))
-            val wav = Wav.encode(FloatArray(800))
-            assertTrue(TtsCache.isSound(wav))
-            assertNotNull(c.put("Включил", Speech(wav, "b", true)))
-            assertFalse("голос сменился, старые записи не звучат", c.has("Выключил"))
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
 }

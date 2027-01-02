@@ -54,8 +54,8 @@ class OrchestratorTest {
         override fun listen(after: () -> Unit) { log += "сигнал"; if (!chimeStuck) after() }
         override fun done() { log += "готово" }
         override fun error() { log += "ошибка" }
-        override fun say(text: String, speech: Speech?): Boolean {
-            log += "сказал: $text" + if (speech != null) " (запись)" else ""
+        override fun say(text: String, take: Take): Boolean {
+            log += "сказал: $text" + (if (take.speech != null) " (запись)" else "") + (if (take.own) "" else " (разовое)") + if (take.tried) " (без сети)" else ""
             speaking?.await(5, TimeUnit.SECONDS)
             return !silentMouth
         }
@@ -106,7 +106,7 @@ class OrchestratorTest {
         val w = World()
         w.turn = { CloudClient.Turn("Завтра минус пять", emptyList(), Speech(ByteArray(5))) }
         w.say("какая завтра погода")
-        assertEquals(listOf("сигнал", "облако: какая завтра погода", "сказал: Завтра минус пять (запись)"), w.log)
+        assertEquals(listOf("сигнал", "облако: какая завтра погода", "сказал: Завтра минус пять (запись) (разовое) (без сети)"), w.log)
     }
 
     @Test fun noNetworkIsSaidAloud() {
@@ -130,10 +130,23 @@ class OrchestratorTest {
     @Test fun refusalOfTheCarReplacesCloudReply() {
         val w = World()
         w.turn = { CloudClient.Turn("Открываю багажник", listOf(CarAction("trunk", text = "open")), Speech(ByteArray(5))) }
-        w.result = { VehicleExecutor.Result(SafetyGate.REFUSAL, false) }
+        w.result = { VehicleExecutor.Result(Lines.PARK.say, false) }
         w.say("слушай а давай-ка багажничек там приоткрой немного будь другом")
-        assertEquals("сказал: ${SafetyGate.REFUSAL}", w.log.last())
+        assertEquals("сказал: ${Lines.PARK.say}", w.log.last())
         assertFalse(w.log.any { it.contains("Открываю") })
+    }
+
+    /** О командах говорит машина, а ответ облака на вопрос звучит следом. */
+    @Test fun commandAndQuestionTogether() {
+        val w = World()
+        w.turn = { CloudClient.Turn("Столица Франции Париж", listOf(CarAction("trunk", text = "open")), Speech(ByteArray(5)), extra = true) }
+        w.say("слушай а давай-ка багажничек там приоткрой и скажи столицу франции")
+        assertEquals(listOf("сказал: ok trunk", "сказал: Столица Франции Париж (запись) (разовое) (без сети)"), w.log.takeLast(2))
+        w.turn = { CloudClient.Turn("Открываю багажник", listOf(CarAction("trunk", text = "open")), null) }
+        w.say("слушай а давай-ка багажничек там приоткрой немного будь другом")
+        assertEquals("сказал: ok trunk", w.log.last())
+        w.turn = { CloudClient.Turn(Phrases.NO_DATA, emptyList(), null, fixed = true) }
+        w.say("кто выиграл матч"); assertEquals("постоянная фраза: запись в машине, сеть разрешена", "сказал: ${Phrases.NO_DATA}", w.log.last())
     }
 
     @Test fun brokenVoiceStillGivesSignal() {
@@ -363,7 +376,7 @@ class OrchestratorTest {
         w.say("а завтра")
         assertEquals("облако: а завтра", w.log.last { it.startsWith("облако") })
         assertEquals(listOf("user: какая сегодня погода", "model: Сейчас ясно", "user: громче", "model: ok volume_step"), w.history)
-        assertEquals("сказал: Завтра снег", w.log.last())
+        assertEquals("сказал: Завтра снег (разовое) (без сети)", w.log.last())
     }
 
     @Test fun cloudHearsBetterThanPhone() {
@@ -373,9 +386,9 @@ class OrchestratorTest {
     }
 
     @Test fun twoCommandsOneAnswer() {
-        val w = World(); w.result = { VehicleExecutor.Result(if (it.name == "wheel_heat") "Руль грею" else "Ставлю 22") }
+        val w = World(); w.result = { VehicleExecutor.Result(if (it.name == "wheel_heat") Lines.power(true, "подогрев руля") else Lines.temp(22.0, false)) }
         w.say("включи подогрев руля и поставь 22 градуса")
-        assertEquals(listOf("сигнал", "машина: wheel_heat on", "машина: climate_temp 22", "сказал: Руль грею и ставлю 22"), w.log)
+        assertEquals(listOf("сигнал", "машина: wheel_heat on", "машина: climate_temp 22", "сказал: Хорошо, включаю подогрев руля. И ставлю 22 градуса."), w.log)
     }
 
     @Test fun streetWeatherNeverTouchesClimate() {

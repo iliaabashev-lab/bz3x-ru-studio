@@ -15,6 +15,7 @@ import android.view.KeyEvent
 import ru.bz3x.assistant.Journal
 import ru.bz3x.assistant.Prefs
 import ru.bz3x.assistant.car.VehicleExecutor.Result
+import ru.bz3x.assistant.voice.Lines
 
 /** Обычный Android: навигатор, приложения, звонки, медиакнопки, Bluetooth и Wi-Fi. */
 class AppActions(private val ctx: Context) {
@@ -23,33 +24,33 @@ class AppActions(private val ctx: Context) {
     private val am = ctx.getSystemService(AudioManager::class.java)
 
     fun mediaKey(what: String): Result {
-        val (code, say) = when (what) {
-            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE to "Пауза"
-            "next" -> KeyEvent.KEYCODE_MEDIA_NEXT to "Дальше"
-            "prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS to "Назад"
-            else -> KeyEvent.KEYCODE_MEDIA_PLAY to "Играю"
+        val code = when (what) {
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            else -> KeyEvent.KEYCODE_MEDIA_PLAY
         }
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
-        return Result(say)
+        return Result(Lines.media(what))
     }
 
     fun navigate(where: String): Result {
         var place = where.trim()
-        if (HOME.matches(place)) place = Prefs.home.ifBlank { return Result("Не знаю адрес дома. Скажите: мой дом, и адрес", false) }
-        else if (WORK.matches(place)) place = Prefs.work.ifBlank { return Result("Не знаю адрес работы. Скажите: моя работа, и адрес", false) }
+        if (HOME.matches(place)) place = Prefs.home.ifBlank { return Result(Lines.NO_HOME, false) }
+        else if (WORK.matches(place)) place = Prefs.work.ifBlank { return Result(Lines.NO_WORK, false) }
         val q = Uri.encode(place)
         val yandex = "yandexnavi://map_search?text=$q"
         val gis = "dgis://2gis.ru/search/$q"
         for (u in if (Prefs.navigator == "2gis") listOf(gis, yandex) else listOf(yandex, gis)) {
             try {
                 ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                return Result("Ищу в навигаторе: $place")
+                return Result(Lines.navigate(place))
             } catch (_: ActivityNotFoundException) {
                 // Этого навигатора нет, пробуем второй.
             }
         }
-        return Result("Нет навигатора: поставьте Яндекс Навигатор или 2ГИС", false)
+        return Result(Lines.NO_NAVIGATOR, false)
     }
 
     fun open(name: String): Result {
@@ -60,22 +61,22 @@ class AppActions(private val ctx: Context) {
         val hit = apps.firstOrNull { it.loadLabel(pm).toString().lowercase() == want }
             ?: apps.firstOrNull { it.loadLabel(pm).toString().lowercase().contains(alias) }
             ?: apps.firstOrNull { it.activityInfo.packageName.lowercase().contains(alias.replace(" ", "")) }
-            ?: return Result("Не нашёл приложение $name", false)
-        val intent = pm.getLaunchIntentForPackage(hit.activityInfo.packageName) ?: return Result("Не открывается $name", false)
+            ?: return Result(Lines.noApp(name), false)
+        val intent = pm.getLaunchIntentForPackage(hit.activityInfo.packageName) ?: return Result(Lines.noApp(name), false)
         ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        return Result("Открываю ${hit.loadLabel(pm)}")
+        return Result(Lines.open(hit.loadLabel(pm).toString()))
     }
 
     /** Найти контакт. Звонит [dial] после паузы на отмену. */
     fun find(name: String): Result {
         if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED)
-            return Result("Нет доступа к контактам", false)
+            return Result(Lines.NO_CONTACTS, false)
         val want = name.lowercase().trim()
         val c = ctx.contentResolver.query(
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
             arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
             null, null, null,
-        ) ?: return Result("Контакты не читаются", false)
+        ) ?: return Result(Lines.CONTACTS_BROKEN, false)
         var best: Contact? = null
         c.use {
             while (it.moveToNext()) {
@@ -87,8 +88,8 @@ class AppActions(private val ctx: Context) {
                 if (best == null && (l.contains(want) || (want.length >= 4 && l.startsWith(want.dropLast(1))))) best = Contact(n, num)
             }
         }
-        val b = best ?: return Result("Нет контакта $name", false)
-        return Result("Звоню: ${b.name}. Скажите «отмена», если не надо", call = b)
+        val b = best ?: return Result(Lines.noContact(name), false)
+        return Result(Lines.calling(b.name), call = b)
     }
 
     @SuppressLint("MissingPermission")
@@ -96,18 +97,18 @@ class AppActions(private val ctx: Context) {
         ctx.startActivity(Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(c.number))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         Result("")
     } catch (e: SecurityException) {
-        Result("Нет права звонить", false)
+        Result(Lines.MAY_NOT_CALL, false)
     } catch (e: ActivityNotFoundException) {
-        Result("В машине нет телефона", false)
+        Result(Lines.NO_PHONE, false)
     }
 
     @SuppressLint("MissingPermission")
     fun bluetooth(on: Boolean): Result {
-        val bt = BluetoothAdapter.getDefaultAdapter() ?: return Result("В машине нет Bluetooth", false)
-        if (bt.isEnabled == on) return Result(if (on) "Bluetooth уже включён" else "Bluetooth уже выключен")
+        val bt = BluetoothAdapter.getDefaultAdapter() ?: return Result(Lines.NO_BLUETOOTH, false)
+        if (bt.isEnabled == on) return Result(Lines.radioSame(on))
         @Suppress("DEPRECATION")
         val ok = try { if (on) bt.enable() else bt.disable() } catch (e: SecurityException) { false }
-        return if (ok) Result(if (on) "Bluetooth включил" else "Bluetooth выключил") else panel(Settings.ACTION_BLUETOOTH_SETTINGS, "Bluetooth")
+        return if (ok) Result(Lines.power(on, "Bluetooth")) else panel(Settings.ACTION_BLUETOOTH_SETTINGS, "Bluetooth")
     }
 
     /** Android 10 и новее не даёт приложениям переключать Wi-Fi: открывается штатная панель. */
@@ -115,10 +116,10 @@ class AppActions(private val ctx: Context) {
 
     private fun panel(action: String, what: String): Result = try {
         ctx.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        Result("Сам переключить $what не могу, открыл его настройки")
+        Result(Lines.panel(what))
     } catch (e: ActivityNotFoundException) {
         Journal.w("car", "$what: $e")
-        Result("Переключите $what рукой, мне машина не даёт", false)
+        Result(Lines.byHand(what), false)
     }
 
     companion object {
