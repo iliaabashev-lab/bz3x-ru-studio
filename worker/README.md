@@ -86,3 +86,5 @@ cd worker; npx wrangler deploy
 ```powershell
 cd worker; node --test test/v1.test.mjs test/v2.test.mjs
 ```
+
+После правки словаря `android/app/src/main/assets/zh-ru.tsv` выполните `node words.mjs`: он обновит в `index.js` список знакомых слов, по которому `/v2/screen` находит опечатки модели. Забытый шаг поймает тест.
