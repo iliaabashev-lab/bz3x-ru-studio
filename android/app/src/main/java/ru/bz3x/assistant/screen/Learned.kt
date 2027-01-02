@@ -114,7 +114,7 @@ class Learned(private val now: () -> Long) {
         private const val DAY_BATCHES = 40
         private const val MAX = 6000
         private val NUM = Regex("\\d+(?:[.:,/]\\d+)*")
-        private val MARK = Regex("\\{(\\d)}")
+        private val MARK = Regex("\\{(\\d)\\}") // обе скобки с чертой: без второй выражение не читает Android
         /** Штатные экраны машины. Сторонние приложения и личное (звонки, сообщения, музыка, карты, снимки) не отправляются. */
         private val OPEN = Regex("^(com\\.gxa|com\\.gxatek|space\\.syncore|com\\.syncore|com\\.desaysv|com\\.autochips|com\\.iflytek\\.cutefly\\.speechclient\\.hmi|com\\.android\\.(car|systemui|settings|permissioncontroller|bluetooth|packageinstaller))")
         private val PRIVATE = Regex("dialer|call|contact|messag|msg|sms|wechat|wecom|account|media|music|radio|video|map|navi|gallery|photo|weather|input|browser|news|ebcall", RegexOption.IGNORE_CASE)

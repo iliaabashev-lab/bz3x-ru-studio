@@ -149,7 +149,7 @@ class Zh(lines: Sequence<String>) {
         private val NUMBER = Regex("(\\d{1,2})\\s*[、.．:：]\\s*(\\D.*)")
 
         /** Место картинки в надписи завода: «图标 [ic_car_warn_a02_battery] 常亮», на экране там сам значок. */
-        private val ICON = Regex("\\[ic\\w+]|\\uFFFC")
+        private val ICON = Regex("\\[ic\\w+\\]|\\uFFFC")
 
         private fun esc(c: Char) = if (c.isLetterOrDigit()) c.toString() else "\\" + c
 

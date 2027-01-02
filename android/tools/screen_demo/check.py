@@ -9,6 +9,11 @@ D = sys.argv[1]
 bad = 0
 
 
+size = Image.open(os.path.join(D, 'night-zh.png')).size
+if size != (1920, 1080):
+    sys.exit('[нет] снимок %dx%d, а сверка рассчитана на 1920x1080' % size)
+
+
 def load(name):
     return Image.open(os.path.join(D, name + '.png')).convert('RGB')
 

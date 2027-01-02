@@ -3,6 +3,8 @@ package ru.bz3x.assistant
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import ru.bz3x.assistant.car.HardKeyClient
@@ -14,6 +16,7 @@ import ru.bz3x.assistant.car.HardKeyClient
  */
 class CarUi : AccessibilityService() {
     private var screen: ScreenRu? = null
+    private val main = Handler(Looper.getMainLooper())
 
     override fun onServiceConnected() {
         self = this
@@ -23,8 +26,8 @@ class CarUi : AccessibilityService() {
 
     override fun onDestroy() {
         if (self === this) self = null
-        screen?.close()
-        screen = null
+        main.removeCallbacksAndMessages(null)
+        drop()
         super.onDestroy()
     }
 
@@ -37,13 +40,25 @@ class CarUi : AccessibilityService() {
             // С задержкой система сливает события одного вида и теряет, какое окно изменилось; частоту держит ScreenRu.
             notificationTimeout = 0
         }
-        if (!on) {
-            screen?.close()
-            screen = null
-        } else {
-            val s = screen ?: ScreenRu(this).also { screen = it }
-            s.refresh()
-        }
+        if (on) guarded { (screen ?: ScreenRu(this) { t -> main.post { broken(t) } }.also { screen = it }).refresh() } else drop()
+    }
+
+    private fun drop() {
+        val s = screen
+        screen = null
+        try { s?.close() } catch (t: Throwable) { Journal.w("carui", "перевод не закрылся: $t") }
+    }
+
+    /** Перевод экрана живёт в одном процессе с голосом. Любая его ошибка остаётся здесь и голос не останавливает. */
+    private inline fun guarded(action: () -> Unit) {
+        try { action() } catch (t: Throwable) { broken(t) }
+    }
+
+    private fun broken(t: Throwable) {
+        Journal.w("carui", "перевод экрана остановлен, через минуту начнёт заново: $t")
+        drop()
+        main.removeCallbacksAndMessages(null)
+        main.postDelayed({ if (self === this && Prefs.screenRu) screenChanged() }, RETRY_MS)
     }
 
     override fun onKeyEvent(e: KeyEvent): Boolean {
@@ -57,23 +72,24 @@ class CarUi : AccessibilityService() {
 
     /** Магнитола проснулась: экран перечитывается целиком, перевод не ждёт первого события. */
     fun woke() {
-        screen?.refresh()
+        guarded { screen?.refresh() }
     }
 
     /** День сменился ночью или наоборот: у надписей другие цвета. */
     override fun onConfigurationChanged(c: Configuration) {
         super.onConfigurationChanged(c)
-        screen?.refresh()
+        guarded { screen?.refresh() }
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
-        screen?.onEvent(e)
+        guarded { screen?.onEvent(e) }
     }
 
     companion object {
         @Volatile
         var self: CarUi? = null
 
+        private const val RETRY_MS = 60_000L
         private const val SCREEN_EVENTS = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_VIEW_CLICKED or
             AccessibilityEvent.TYPE_WINDOWS_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or AccessibilityEvent.TYPE_VIEW_SCROLLED
         private const val SCREEN_FLAGS = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or

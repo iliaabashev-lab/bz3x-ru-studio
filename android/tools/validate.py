@@ -326,6 +326,25 @@ def check_manifest():
 
 # ---------- перевод экрана ----------
 
+def check_regex():
+    """Android разбирает регулярные выражения своей библиотекой ICU: одиночная } или ] для неё ошибка, а Java на компьютере её терпит."""
+    n = 0
+    for root, _, files in os.walk(os.path.join(MAIN, 'java', *PKG.split('.'))):
+        for name in files:
+            src = read(os.path.join(root, name))
+            raw = [m[1] or m[2] for m in re.finditer(r'(?:"""((?:(?!""").)*)"""|"((?:[^"\\\n]|\\.)*)")(?:\.toRegex\(|\.toPattern\()', src)]
+            raw += [m[1] or m[2] for m in re.finditer(r'(?:Regex|Pattern\.compile)\(\s*(?:"""((?:(?!""").)*)"""|"((?:[^"\\\n]|\\.)*)")', src)]
+            for x in raw:
+                n += 1
+                s = re.sub(r'\$\{[^}]*(\}|$)', '', x).replace('\\\\', '\\')
+                s = re.sub(r'\\.', '', s)
+                s = re.sub(r'\[[^\]]*\]', '', s)
+                s = re.sub(r'\{\d+(,\d*)?\}', '', s)
+                if '}' in s or '{' in s or ']' in s:
+                    err('%s: выражение не для Android: %s' % (name, x[:80]))
+    return 'Регулярные выражения: %d, все читает и Android' % n
+
+
 def check_screen():
     """Резервный переводчик: выключенный ничего не делает, включённый не мешает касаниям и возвращает узлы экрана."""
     ui, screen = (read(os.path.join(MAIN, 'java', *PKG.split('.'), x)) for x in ('CarUi.kt', 'ScreenRu.kt'))
@@ -344,6 +363,8 @@ def check_screen():
             err('screen/%s.kt: здесь только чистый Kotlin, иначе его не проверить тестом' % name)
         if not os.path.exists(os.path.join(APP, 'src', 'test', 'java', *PKG.split('.'), 'screen', name + 'Test.kt')):
             err('screen/%s.kt: нет теста' % name)
+    if 'setUncaughtExceptionHandler' not in screen or 'guarded { screen?.onEvent(e) }' not in ui:
+        err('CarUi.kt: ошибка перевода экрана остановит и голос')
     keeper = read(os.path.join(MAIN, 'java', *PKG.split('.'), 'Keeper.kt'))
     if 'ServiceList.with(' not in keeper or 'if (!Prefs.screenRu || !allowed(ctx)) return' not in keeper:
         err('Keeper.kt: список чужих служб может быть затёрт')
@@ -530,7 +551,7 @@ def main():
     for s in (sys.stdout, sys.stderr):
         s.reconfigure(encoding='utf-8', errors='replace')
     api = load_api()
-    checks = [lambda: check_kotlin(api), lambda: check_aidl(a.contracts), check_manifest, check_screen, check_build, check_worker, check_parcels, check_voice]
+    checks = [lambda: check_kotlin(api), lambda: check_aidl(a.contracts), check_manifest, check_regex, check_screen, check_build, check_worker, check_parcels, check_voice]
     if a.classes:
         checks.append(lambda: check_bytecode(a.classes, api) if api else 'Байткод: пропущен, нет SDK')
     for c in checks:

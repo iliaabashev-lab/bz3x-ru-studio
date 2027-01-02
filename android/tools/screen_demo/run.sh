@@ -15,6 +15,7 @@ boot() { adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | 
 
 adb install -r -g "$1" | tail -1; adb install -r "$2" | tail -1
 adb shell wm size 1920x1080; adb shell wm density 240
+adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell settings put global window_animation_scale 0; adb shell settings put global transition_animation_scale 0
 adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 0
 adb shell appops set $TOY SYSTEM_ALERT_WINDOW allow; adb shell appops set $TOY WRITE_SETTINGS allow

@@ -56,7 +56,7 @@ import kotlin.math.min
  * Здесь только работа с Android: окна, узлы, снимок, рисование. Решения лежат в пакете screen и проверяются тестами:
  * Stack (что чем закрыто), Tint (цвета), Fit (место и кегль), Styles (память цветов), Learned (перевод из облака).
  */
-class ScreenRu(private val svc: CarUi) {
+class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) {
     private class Label(val word: Word, val plane: Plane) {
         val role = Fit.role(word)
         /** null: вид ещё неизвестен, до снимка надпись остаётся китайской. */
@@ -80,9 +80,12 @@ class ScreenRu(private val svc: CarUi) {
     }
 
     private val ui = Handler(Looper.getMainLooper())
-    private val thread = HandlerThread("screen-ru").apply { start() }
+    private val thread = HandlerThread("screen-ru").apply {
+        setUncaughtExceptionHandler { _, t -> broken(t) } // иначе ошибка перевода закрыла бы и голос
+        start()
+    }
     private val work = Handler(thread.looper)
-    private val layer = Layer(svc)
+    private val layer = Layer(svc, broken)
     private var added = false
     private var layerAfter = 0L
     @Volatile private var closed = false
@@ -824,7 +827,7 @@ class ScreenRu(private val svc: CarUi) {
     }
 
     /** Слой поверх экрана: нажатия проходят сквозь него, для спецвозможностей он невидим. */
-    private class Layer(ctx: Context) : View(ctx) {
+    private class Layer(ctx: Context, private val broken: (Throwable) -> Unit) : View(ctx) {
         var items: List<Drawn> = emptyList()
             set(v) {
                 if (field == v) return
@@ -863,6 +866,11 @@ class ScreenRu(private val svc: CarUi) {
 
         override fun onDraw(c: Canvas) {
             if (items.isEmpty()) return
+            val saved = c.save()
+            try { paint(c) } catch (t: Throwable) { c.restoreToCount(saved); items = emptyList(); broken(t) }
+        }
+
+        private fun paint(c: Canvas) {
             getLocationOnScreen(at)
             c.translate(-at[0].toFloat(), -at[1].toFloat())
             // Сначала все подложки, потом тексты: подложка соседа не закрывает готовую надпись.
