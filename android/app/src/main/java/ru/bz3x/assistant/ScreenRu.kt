@@ -667,6 +667,10 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         show(next)
         trail { "окна " + scene?.layers.orEmpty().joinToString(" ") { "${it.plane.id}${if (it.kept) "*" else ""}:${it.plane.words.size}" } + ", показано ${next.values.count { it.drawn }}, ждут: " +
             next.values.filter { !it.drawn }.joinToString { "${it.word.ru}[${if (it.style == null) "нет цвета" else if (it.hidden) "закрыта" else "спорная"} ${it.tries}]" } }
+        for (l in scene?.layers.orEmpty()) if (l.kept && !vouched(l.plane)) trail {
+            val id = l.plane.id
+            "окно $id ждёт сверки: отпечаток ${if (prints[id] == null) "не снят" else if (fresh(l.plane)) "годен" else "от другого содержимого"}${if (pair(id) in doubted) ", не сошёлся" else ""}"
+        }
         val s = scene
         val check = s != null && (s.doubt != null || s.layers.any { it.kept && pair(it.plane.id) !in proved })
         val need = unknown.isNotEmpty() || check || recolor && next.isNotEmpty() || next.values.any { it.hidden && it.tries < TRIES || it.drawn && (if (it.kept) it.guess && it.redo else it.redo || !it.checked) } || bare.any { it.style == null } || contested(next.values).isNotEmpty()
@@ -680,7 +684,8 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
     /** Подробный журнал для разбора: adb shell setprop log.tag.ToyScreen DEBUG, потом adb logcat -s ToyScreen. */
     private inline fun trail(text: () -> String) { if (Log.isLoggable("ToyScreen", Log.DEBUG)) Log.d("ToyScreen", text()) }
 
-    private fun sign(p: Plane) = p.words.fold(1) { h, w -> (h * 31 + w.text.hashCode()) * 31 + w.box.hashCode() }
+    /** Содержимое окна одним числом. Порядок надписей не важен: под панелью он другой, а экран тот же. */
+    private fun sign(p: Plane) = p.words.fold(p.words.size) { h, w -> h + w.text.hashCode() * 31 + w.box.hashCode() }
 
     /** Отпечаток окна снят с нынешнего содержимого. */
     private fun fresh(p: Plane) = printed[p.id]?.first == sign(p)
