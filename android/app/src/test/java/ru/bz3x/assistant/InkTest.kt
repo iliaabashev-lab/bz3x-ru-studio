@@ -17,6 +17,13 @@ class InkTest {
         assertFalse("две строки", hidden(rows(44, 3, 40), 22f))
     }
 
+    @Test fun camera() {
+        assertTrue("камера 360", Ink.camera("com.autochips.avm"))
+        assertTrue("автопарковка", Ink.camera("space.syncore.cockpit.pilotparking"))
+        assertFalse("климат", Ink.camera("com.gxa.cockpit.hvac"))
+        assertFalse("имя неизвестно", Ink.camera(null))
+    }
+
     @Test fun covered() {
         assertTrue("под шапкой", hidden(rows(22, 0, -1), 22f))
         assertTrue("остался нижний край", hidden(rows(22, 17, 20), 22f))

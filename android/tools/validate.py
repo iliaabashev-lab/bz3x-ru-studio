@@ -291,6 +291,10 @@ def check_manifest():
             err('Манифест: %s без права DUMP' % name)
     if not any(x.get(NS + 'name') == '.BootReceiver' for x in app.findall('receiver')):
         err('Манифест: нет BootReceiver')
+    # Микрофон и координаты служба получает в фоне, только если оба типа названы здесь.
+    voice = next((x for x in app.findall('service') if x.get(NS + 'name') == '.VoiceService'), None)
+    if voice is None or set((voice.get(NS + 'foregroundServiceType') or '').split('|')) != {'microphone', 'location'}:
+        err('Манифест: у VoiceService нужен foregroundServiceType="microphone|location"')
     have = {p.get(NS + 'name') for q in root.findall('queries') for p in q.findall('package')}
     if not CAR_PACKAGES <= have:
         err('Манифест: в <queries> нет %s' % sorted(CAR_PACKAGES - have))
@@ -318,6 +322,34 @@ def check_manifest():
         if name not in res.get(kind, ()):
             err('Нет ресурса @%s/%s' % (kind, name))
     return 'Манифест: компонентов %d, 4 службы машины в <queries>, ресурсы на месте (%d ссылок)' % (n, len(used))
+
+
+# ---------- перевод экрана ----------
+
+def check_screen():
+    """Резервный переводчик: выключенный ничего не делает, включённый не мешает касаниям и возвращает узлы экрана."""
+    ui, screen = (read(os.path.join(MAIN, 'java', *PKG.split('.'), x)) for x in ('CarUi.kt', 'ScreenRu.kt'))
+    for flag in ('FLAG_NOT_TOUCHABLE', 'FLAG_NOT_FOCUSABLE', 'TYPE_ACCESSIBILITY_OVERLAY'):
+        if 'WindowManager.LayoutParams.' + flag not in screen:
+            err('ScreenRu.kt: слой без ' + flag)
+    # Узлы берутся в двух местах (корень окна и потомок), возвращаются в трёх: сразу, сразу и после разметки.
+    if len(re.findall(r'\.getChild\(|\bw\.root\b', screen)) != 2 or not all(x in screen for x in ('child.recycle()', 'root.recycle()', 'f.node.recycle()', 'w.recycle()')):
+        err('ScreenRu.kt: узел экрана взят и не возвращён')
+    if 'Ink.camera(pkg)' not in screen:
+        err('ScreenRu.kt: перевод рисуется поверх камеры')
+    if not re.search(r'eventTypes = if \(\w+(\.\w+)*\) SCREEN_EVENTS else 0', ui):
+        err('CarUi.kt: при выключенном переводе события экрана не отключены')
+    if not re.search(r'getBoolean\("screen_translate", false\)', read(os.path.join(MAIN, 'java', *PKG.split('.'), 'Toy.kt'))):
+        err('Toy.kt: перевод экрана включён по умолчанию')
+    spec, cjk, seen, n = re.compile(r'%(?:\d+\$)?[-+0-9.,]*[sdf]|%%'), re.compile('[\u3400-\u9fff]'), set(), 0
+    for name in ('zh-ru.tsv', 'meter-ru.tsv'):
+        for i, line in enumerate(read(os.path.join(MAIN, 'assets', name)).splitlines(), 1):
+            z, _, r = line.partition('\t')
+            if not r.strip() or cjk.search(r) or sorted(x.replace('$', '')[-1] for x in spec.findall(z)) != sorted(x[-1] for x in spec.findall(r)) or (name, z) in seen:
+                err('%s, строка %d: %s' % (name, i, line[:80]))
+            seen.add((name, z))
+            n += 1
+    return 'Перевод экрана: выключен по умолчанию, касания проходят, камера не закрывается, строк словаря %d' % n
 
 
 # ---------- сборка ----------
@@ -486,7 +518,7 @@ def main():
     for s in (sys.stdout, sys.stderr):
         s.reconfigure(encoding='utf-8', errors='replace')
     api = load_api()
-    checks = [lambda: check_kotlin(api), lambda: check_aidl(a.contracts), check_manifest, check_build, check_worker, check_parcels, check_voice]
+    checks = [lambda: check_kotlin(api), lambda: check_aidl(a.contracts), check_manifest, check_screen, check_build, check_worker, check_parcels, check_voice]
     if a.classes:
         checks.append(lambda: check_bytecode(a.classes, api) if api else 'Байткод: пропущен, нет SDK')
     for c in checks:

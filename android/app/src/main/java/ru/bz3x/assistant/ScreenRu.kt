@@ -200,6 +200,8 @@ class ScreenRu(private val svc: CarUi) {
 
     private class Found(val node: AccessibilityNodeInfo, val text: String, val box: Rect, val parent: Rect, val pkg: String)
 
+    /** Узлы экрана берутся из общего запаса Android: прочитанные возвращаются в него сразу, найденные после разметки. */
+    @Suppress("DEPRECATION")
     private fun pass() {
         val dict = zh ?: return
         turn++
@@ -209,40 +211,25 @@ class ScreenRu(private val svc: CarUi) {
         val started = SystemClock.uptimeMillis()
         val found = ArrayList<Found>()
         val solid = ArrayList<Rect>()
-        val above = ArrayList<Rect>()
-        var screen = Rect()
-        // Окна идут сверху вниз: надпись под открытым поверх неё окном не рисуется.
-        for (w in svc.windows.sortedByDescending { it.layer }) {
-            val area = Rect().also { w.getBoundsInScreen(it) }
-            if (w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
-            val root = w.root
-            if (root == null) continue
-            if (root.packageName?.toString() == svc.packageName) {
-                // Экраны Тоя уже русские, а в списке «Что пишет приборка» нужны сами иероглифы.
-                if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION) above += area
-                continue
-            }
-            if (area.width() * area.height() > screen.width() * screen.height()) screen = area
-            if (w.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
-                val before = found.size
-                visit(root, root, area, above, found, solid, 0)
-                // Прозрачное окно во весь экран без надписей ничего не закрывает.
-                if (found.size == before && root.childCount == 0) continue
-            }
-            above += area
-        }
         val next = LinkedHashMap<String, Label>()
         val fresh = ArrayList<Label>()
-        for (f in found) {
-            val id = "${f.pkg}|${f.box.flattenToString()}|${f.text}"
-            val old = labels[id]
-            val l = old ?: run {
-                val ru = dict.tr(f.text)
-                if (ru == null) { miss(f); null } else label(f, ru, solid)
-            } ?: continue
-            next[id] = l
-            // Прежняя надпись тоже может быть без цветов: её снимок отменила прокрутка или смена экрана.
-            if (!l.colored && l.waiting) fresh += l
+        val windows = svc.windows
+        try {
+            read(windows.sortedByDescending { it.layer }, found, solid)
+            for (f in found) {
+                val id = "${f.pkg}|${f.box.flattenToString()}|${f.text}"
+                val old = labels[id]
+                val l = old ?: run {
+                    val ru = dict.tr(f.text)
+                    if (ru == null) { miss(f); null } else label(f, ru, solid)
+                } ?: continue
+                next[id] = l
+                // Прежняя надпись тоже может быть без цветов: её снимок отменила прокрутка или смена экрана.
+                if (!l.colored && l.waiting) fresh += l
+            }
+        } finally {
+            for (f in found) f.node.recycle()
+            for (w in windows) w.recycle()
         }
         val took = SystemClock.uptimeMillis() - started
         // Чтение экрана занимает не больше пятой части времени одного ядра.
@@ -261,19 +248,62 @@ class ScreenRu(private val svc: CarUi) {
         }
     }
 
-    private fun visit(n: AccessibilityNodeInfo, parent: AccessibilityNodeInfo, area: Rect, above: List<Rect>, found: MutableList<Found>, solid: MutableList<Rect>, depth: Int) {
-        if (depth > 60 || !n.isVisibleToUser) return
+    /** Окна идут сверху вниз: надпись под открытым поверх неё окном не рисуется. */
+    @Suppress("DEPRECATION")
+    private fun read(windows: List<AccessibilityWindowInfo>, found: MutableList<Found>, solid: MutableList<Rect>) {
+        val above = ArrayList<Rect>()
+        // Камера и клавиатура: надпись, которая задевает их хотя бы краем, не рисуется.
+        val strict = ArrayList<Rect>()
+        for (w in windows) {
+            val area = Rect().also { w.getBoundsInScreen(it) }
+            if (w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
+            val root = w.root
+            if (root == null) {
+                // Окно приложения не отвечает. Чужой экран под ним уже не виден, его надписи поверх окна не нужны.
+                if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION) above += area
+                continue
+            }
+            var kept = false
+            val pkg = root.packageName?.toString()
+            if (pkg == svc.packageName) {
+                // Экраны Тоя уже русские, а в списке «Что пишет приборка» нужны сами иероглифы.
+                if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION) above += area
+            } else if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD || Ink.camera(pkg)) {
+                strict += area
+            } else {
+                val before = found.size
+                kept = visit(root, root, area, above, strict, found, solid, 0)
+                // Прозрачное окно во весь экран без надписей ничего не закрывает.
+                if (found.size > before || root.childCount > 0) above += area
+            }
+            if (!kept) root.recycle()
+        }
+    }
+
+    /** true: узел попал в found и ещё нужен, вернуть его в запас Android должен pass. */
+    @Suppress("DEPRECATION")
+    private fun visit(
+        n: AccessibilityNodeInfo, parent: AccessibilityNodeInfo, area: Rect, above: List<Rect>, strict: List<Rect>,
+        found: MutableList<Found>, solid: MutableList<Rect>, depth: Int,
+    ): Boolean {
+        if (depth > 60 || !n.isVisibleToUser) return false
+        var kept = false
         val b = Rect().also { n.getBoundsInScreen(it) }
         val text = n.text?.toString().orEmpty()
         val kids = n.childCount
-        if (!b.isEmpty && Rect.intersects(b, area) && above.none { it.contains(b.centerX(), b.centerY()) }) {
+        if (!b.isEmpty && Rect.intersects(b, area) && above.none { it.contains(b.centerX(), b.centerY()) } && strict.none { Rect.intersects(it, b) }) {
             if (kids == 0 || text.isNotEmpty()) solid += b
             if (text.isNotEmpty() && !n.isEditable && !n.isPassword && Zh.has(text)) {
                 val p = Rect().also { parent.getBoundsInScreen(it) }
                 found += Found(n, text, b, if (p.contains(b)) p else b, n.packageName?.toString().orEmpty())
+                kept = true
             }
         }
-        for (i in 0 until kids) n.getChild(i)?.let { visit(it, n, area, above, found, solid, depth + 1) }
+        for (i in 0 until kids) {
+            val child = n.getChild(i) ?: continue
+            if (!visit(child, n, area, above, strict, found, solid, depth + 1)) child.recycle()
+        }
+        return kept
     }
 
     /** Непереведённые надписи пишутся в папку Той: студия забирает их, и словарь пополняется. Звонки и сообщения пропускаются. */

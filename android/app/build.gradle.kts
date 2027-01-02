@@ -15,8 +15,8 @@ android {
         minSdk = 30
         targetSdk = 30
         // Версия задаётся здесь, а не номером сборки: студия сверяет versionCode с каталогом.
-        versionCode = 20
-        versionName = "2.0.0"
+        versionCode = 21
+        versionName = "2.0.1"
         // Машине нужен только arm64-v8a. Облачный двойник на x86_64 собирает себе APK
         // с TOY_ABIS=arm64-v8a,x86_64: код тот же, добавляется библиотека под его процессор.
         ndk { abiFilters += (System.getenv("TOY_ABIS") ?: "arm64-v8a").split(",") }
