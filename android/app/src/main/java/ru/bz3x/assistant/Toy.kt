@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.os.UserManager
 import android.util.Log
 import java.io.File
@@ -13,6 +14,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class Toy : Application() {
     override fun onCreate() {
@@ -72,6 +74,19 @@ object Journal {
         } catch (_: Exception) {
         }
     }
+
+    private val told = ConcurrentHashMap<String, Long>()
+
+    /** Отказ, который повторяется каждую секунду: в журнал он попадает раз в минуту и нужные строки не вытесняет. */
+    fun rare(tag: String, msg: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - (told[msg] ?: -RARE_MS) < RARE_MS) return
+        if (told.size > 200) told.clear()
+        told[msg] = now
+        w(tag, msg)
+    }
+
+    private const val RARE_MS = 60_000L
 }
 
 /** Настройки и профиль водителя. Хранятся только в машине (ТЗ: контакты и профиль локально). */

@@ -116,6 +116,8 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
     /** Последнее чтение каждого окна: окно без новых событий заново не читается. */
     private val reads = HashMap<Int, Plane>()
     private val readAt = HashMap<Int, Long>()
+    /** Когда окно последний раз отдало хоть что-то. */
+    private val heardAt = HashMap<Int, Long>()
     /** Окна, которые ещё могут быть на экране, хотя система их не отдаёт (под диалогом). */
     private val rights = HashSet<Int>()
     private val memory = LinkedHashMap<Int, Plane>()
@@ -384,9 +386,15 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
             for ((w, f) in own.zip(frames)) {
                 val old = reads[f.id]
                 val fresh = dirty.remove(f.id) || old == null || old.box != f.box || started - (readAt[f.id] ?: 0) > STALE_MS
-                val p = if (fresh) read(w, f, old ?: memory[f.id]) else old!!.moved(f)
-                // Окно не ответило: в следующий проход оно спрашивается снова.
-                if (p === f) readAt -= f.id else if (fresh) readAt[f.id] = started
+                val got = if (fresh) read(w, f, old ?: memory[f.id]) else old!!.moved(f)
+                // Окно не ответило или отдало пустоту, так бывает, пока над ним открывается диалог: секунду верим прежнему
+                // чтению, а в следующий проход спрашиваем снова.
+                val mute = fresh && got.words.isEmpty() && got.solid.isEmpty() && got.cards.isEmpty()
+                val last = memory[f.id]?.takeIf { mute && it.words.isNotEmpty() && started - (heardAt[f.id] ?: 0) < MUTE_MS }
+                val p = last?.moved(f) ?: got
+                if (!mute) heardAt[f.id] = started
+                if (last != null) { dirty += f.id; again = true }
+                if (got === f || last != null) readAt -= f.id else if (fresh) readAt[f.id] = started
                 reads[f.id] = p
                 if (fresh && p.words.any { !it.exact }) {
                     val n = (weak[f.id] ?: 0) + 1
@@ -402,6 +410,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         val ids = now.mapTo(HashSet()) { it.id }
         reads.keys.retainAll(ids)
         readAt.keys.retainAll(ids)
+        heardAt.keys.retainAll(ids)
         scrolls.keys.retainAll(ids)
         weak.keys.retainAll(ids)
         val took = SystemClock.uptimeMillis() - started
@@ -1103,6 +1112,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         private const val MIN_GAP = 120L
         private const val URGENT_GAP = 40L
         private const val STALE_MS = 5_000L
+        private const val MUTE_MS = 1_500L
         private const val SHOT_GAP = 1_050L
         private const val PATIENCE = 400L
         private const val SETTLE_MS = 250L

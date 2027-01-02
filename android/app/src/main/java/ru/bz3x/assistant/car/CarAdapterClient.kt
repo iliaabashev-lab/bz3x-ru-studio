@@ -25,7 +25,7 @@ class CarAdapterClient(ctx: Context) : ServiceLink(
         val r = BinderRpc.call(root, Aidl.Root.getCarAdapterService, { writeString(name) }) { readStrongBinder() }
         if (r.value == null) {
             lastError = "CarAdapter.$name: ${r.error ?: "такого подсервиса нет"}"
-            Journal.w("car", lastError)
+            Journal.rare("car", lastError)
             return null
         }
         subs[name] = r.value
@@ -70,7 +70,7 @@ class CarAdapterClient(ctx: Context) : ServiceLink(
     private fun note(rpc: Rpc, why: String?): String? {
         if (why != null) {
             lastError = "${rpc.name}: $why"
-            Journal.w("car", lastError)
+            Journal.rare("car", lastError)
         }
         return why
     }
