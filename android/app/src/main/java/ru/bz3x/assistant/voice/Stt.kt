@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Распознавание без сети. Фразу целиком разбирает GigaAM v3, имя «Той» ловит маленькая потоковая модель
  * в отдельном потоке: звук микрофона её не ждёт.
  */
-class Stt(private val ctx: Context, private val onWake: (at: Long, rest: String) -> Unit) : SttPort {
+class Stt(private val ctx: Context, private val onWake: (Found) -> WakeWord.Verdict) : SttPort {
     private val exactWork = Executors.newSingleThreadExecutor { Thread(it, "toy-stt") }
     private val wakeWork = Executors.newSingleThreadExecutor { Thread(it, "toy-wake") }
     private var exact: ExactEar? = null
@@ -73,7 +73,8 @@ class Stt(private val ctx: Context, private val onWake: (at: Long, rest: String)
     private fun drop() { ear?.drop() }
 
     private fun hear(voice: FloatArray, total: Long) {
-        ear?.hear(voice, total)?.let { onWake(it.at, it.rest) }
+        val e = ear ?: return
+        e.hear(voice, total)?.let { e.answer(onWake(it)) }
     }
 
     // ---------- фраза ----------
@@ -86,8 +87,9 @@ class Stt(private val ctx: Context, private val onWake: (at: Long, rest: String)
 
     override fun confirm(pcm: FloatArray) = if (exactReady && !hot()) decode(pcm) else null
 
-    private fun text(pcm: FloatArray): String {
-        if (pcm.size < Dsp.RATE / 5) return ""
+    private fun text(raw: FloatArray): String {
+        if (raw.size < Dsp.RATE / 5) return ""
+        val pcm = Dsp.even(raw)
         val e = exact
         if (e == null || (hot() && wakeReady)) return byFlow(pcm)
         return try {

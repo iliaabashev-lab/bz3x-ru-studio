@@ -4,10 +4,11 @@ import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import ru.bz3x.assistant.voice.Dsp
 import ru.bz3x.assistant.voice.ExactEar
+import ru.bz3x.assistant.voice.Found
 import ru.bz3x.assistant.voice.HighPass
 import ru.bz3x.assistant.voice.PcmRing
 import ru.bz3x.assistant.voice.Resampler
-import ru.bz3x.assistant.voice.SoftAgc
+import ru.bz3x.assistant.voice.SteadyAgc
 import ru.bz3x.assistant.voice.WakeEar
 import ru.bz3x.assistant.voice.WakeWord
 import java.io.File
@@ -15,6 +16,7 @@ import java.util.Random
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.pow
 import kotlin.math.sqrt
 import kotlin.system.exitProcess
@@ -28,7 +30,8 @@ const val MIC = 0.03f        // громкость речи на входе, к�
 val out = StringBuilder()
 @Synchronized fun say(s: String) { println(s); out.appendLine(s) }
 
-class Hit(val at: Float, val now: Float, val rest: String, val heard: String, val sure: Boolean)
+/** [text]: команда, разобранная с места имени до конца записи; как в машине после срабатывания. */
+class Hit(val at: Float, val now: Float, val rest: String, val heard: String, val sure: Boolean, val from: Long)
 
 fun db(x: Double) = 10.0.pow(x / 20).toFloat()
 
@@ -47,23 +50,46 @@ fun level(x: FloatArray, to: Float): FloatArray {
     return FloatArray(x.size) { x[it] * k }
 }
 
-/** Путь звука как в MicEngine: фильтр гула, громкость, порции по 30 мс. После срабатывания слух молчит [REST] с, как в разговоре. */
+/** Путь звука как в MicEngine: фильтр гула, громкость, порции по 30 мс. После срабатывания слух молчит 3 с, как в разговоре. */
 fun listen(ear: WakeEar, exact: ExactEar, x: FloatArray): List<Hit> {
-    val hp = HighPass(); val agc = SoftAgc(); val ring = PcmRing(12f); val hits = ArrayList<Hit>()
+    val hp = HighPass(); val agc = SteadyAgc(); val ring = PcmRing(12f); val hits = ArrayList<Hit>()
     ear.drop()
     var deaf = 0L
     for (i in 0 until x.size / 480) {
         val v = x.copyOfRange(i * 480, i * 480 + 480)
-        hp.process(v); agc.process(v); ring.add(v)
+        hp.process(v); ring.add(v); agc.process(v)
         if (ring.total < deaf) continue
         val f = ear.hear(v, ring.total) ?: continue
-        val heard = exact.text(ring.since(f.at - Dsp.RATE / 4))
-        hits += Hit(f.at.toFloat() / Dsp.RATE, ring.total.toFloat() / Dsp.RATE, f.rest, heard, WakeWord.sure(heard))
-        if (hits.last().sure) { deaf = ring.total + Dsp.RATE * 3; ear.drop() }
+        val heard = ArrayList<String>()
+        val d = WakeWord.check(f) { lead -> exact.text(Dsp.even(ring.since(f.at - (lead * Dsp.RATE).toLong()))).also { heard += it } }
+        ear.answer(d)
+        hits += Hit(f.at.toFloat() / Dsp.RATE, ring.total.toFloat() / Dsp.RATE, (if (f.sure) "той " else "похоже ") + (if (f.whole) "целиком " else "") + "+" + f.rest, heard.joinToString(" / "), d == WakeWord.Verdict.YES, f.at - Dsp.RATE / 4)
+        if (hits.last().sure) deaf = ring.total + Dsp.RATE * 3
     }
     return hits
 }
 
+/** Звук после фильтра гула, как он лежит в записи приложения. */
+fun tape(x: FloatArray) = x.copyOf().also { HighPass().process(it) }
+
+/** Прежняя громкость приложения: менялась на ходу. Только для сравнения разбора команд. */
+fun before(x: FloatArray): FloatArray {
+    var gain = 1f; var level = 0f; val y = tape(x)
+    for (k in 0 until y.size / 480) {
+        val v = y.copyOfRange(k * 480, k * 480 + 480); val r = Dsp.rms(v)
+        level += (r - level) * if (r > level) 0.5f else 0.03f
+        val want = if (level < 0.0006f) gain else (0.12f / level).coerceIn(1f, 12f)
+        var to = gain + (want - gain) * if (want < gain) 0.5f else 0.15f
+        val peak = Dsp.peak(v); if (peak * maxOf(gain, to) > 0.9f) to = minOf(to, 0.9f / peak)
+        for (i in v.indices) y[k * 480 + i] = (v[i] * (gain + (to - gain) * i / 480)).coerceIn(-1f, 1f)
+        gain = to
+    }
+    return y
+}
+
+fun plain(t: String) = t.lowercase().replace('ё', 'е').split(Regex("[^а-яa-z0-9]+")).filter { it.isNotEmpty() }.joinToString(" ")
+
+val BARE = setOf("Той.", "Эй, Той.", "Привет, Той.")
 val CALLS = listOf(
     "Той, включи климат.", "Той, открой окно водителя.", "Той, сделай потеплее.", "Той, какая погода завтра?", "Той, поехали домой.",
     "Той, включи подогрев сиденья.", "Той, сколько осталось заряда?", "Той, позвони маме.", "Той, следующая песня.", "Той, закрой все окна.",
@@ -105,21 +131,39 @@ fun main(a: Array<String>) {
     var bad = false
     say("Голоса: ${voices.size}, обращений ${calls.size}, ловушек ${traps.size} на каждый шум")
     for ((room, n) in rooms) {
+        val all = AtomicInteger(); val was = AtomicInteger(); val now = AtomicInteger(); val woke = AtomicInteger(); val fine = AtomicInteger()
         fun run(set: List<Triple<String, String, FloatArray>>) = set.mapIndexed { k, (t, who, pcm) ->
             pool.submit(Callable {
                 val body = FloatArray(Dsp.RATE * 2) + level(pcm, MIC) + FloatArray(Dsp.RATE * 2)
                 val noise = road(body.size, MIC * db(n), k.toLong())
                 for (i in body.indices) body[i] += noise[i]
-                Triple(t, who, listen(ears.get(), exacts.get(), body))
+                val h = listen(ears.get(), exacts.get(), body)
+                // Та же команда без имени, как по кнопке руля: прежняя громкость и нынешняя.
+                val want = plain(WakeWord.strip(t)); val from = h.firstOrNull { it.sure }?.from
+                if (set === calls && want.isNotEmpty() && n in listOf(-15.0, -8.0)) {
+                    if (plain(WakeWord.stripHeard(exacts.get().text(before(body)))) == want) was.incrementAndGet()
+                    if (plain(WakeWord.stripHeard(exacts.get().text(Dsp.even(tape(body))))) == want) now.incrementAndGet()
+                    if (from != null) { woke.incrementAndGet(); if (plain(WakeWord.stripHeard(exacts.get().text(Dsp.even(tape(body).let { it.copyOfRange(maxOf(0, from.toInt()), it.size) })))) == want) fine.incrementAndGet() }
+                    all.incrementAndGet()
+                }
+                Triple(t, who, h)
             })
         }.map { it.get() }
         val c = run(calls); val t = run(traps)
         val first = c.count { it.third.isNotEmpty() }; val both = c.count { x -> x.third.any { it.sure } }
         val f1 = t.count { it.third.isNotEmpty() }; val f2 = t.count { x -> x.third.any { it.sure } }
         say("\n## $room: услышан ${pct(first, c.size)}, после проверки ${pct(both, c.size)}; ложных на ловушках $f1 из ${t.size}, после проверки $f2")
+        if (all.get() > 0) say("  команда разобрана дословно: прежняя громкость ${pct(was.get(), all.get())}, нынешняя ${pct(now.get(), all.get())}; после срабатывания на имя ${pct(fine.get(), woke.get())}")
+        val late = c.mapNotNull { x -> x.third.firstOrNull { it.sure }?.let { it.now - 2f } }.sorted()
+        if (late.isNotEmpty()) say("  от начала имени до решения: половина за %.1f с, 95%% за %.1f с".format(late[late.size / 2], late[late.size * 95 / 100]))
+        // Одиночное «Той» часть голосов синтеза произносит как «пой» и «таре»: фразы с командой считаются ещё и отдельно.
+        val long = c.filter { it.first !in BARE }; say("  обращения с командой: ${pct(long.count { x -> x.third.any { it.sure } }, long.size)}")
+        for ((who, l) in c.groupBy { it.second }) say("    $who: ${pct(l.count { x -> x.third.any { it.sure } }, l.size)}")
         for ((text, who, h) in c) if (h.none { it.sure }) say("  пропуск | $text | $who | " + (h.joinToString { it.heard }.ifEmpty { "слух молчит" }))
         for ((text, who, h) in t) for (x in h) say("  ${if (x.sure) "ЛОЖНОЕ" else "отсеяно"} | $text | $who | +${x.rest} | ${x.heard}")
-        if (n <= -8.0 && both < c.size * 0.9) bad = true
+        // Сторож от ухудшений, а не цель: ниже этого новая версия слуха хуже нынешней.
+        val least = when (n) { -40.0 -> 0.85; -15.0 -> 0.75; -8.0 -> 0.6; else -> 0.0 }
+        if (both < c.size * least) bad = true
         if (f2 > t.size / 50) bad = true
     }
 

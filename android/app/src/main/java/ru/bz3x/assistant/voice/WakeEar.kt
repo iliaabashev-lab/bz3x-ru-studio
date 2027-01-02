@@ -20,8 +20,6 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
  * Модели лежат в [dir]: в приложении это папка assets, в облаке обычная.
  */
 class WakeEar(assets: AssetManager?, dir: String = "models") {
-    class Found(val at: Long, val rest: String)
-
     private val flow = OnlineRecognizer(
         assets,
         OnlineRecognizerConfig(
@@ -42,33 +40,60 @@ class WakeEar(assets: AssetManager?, dir: String = "models") {
                 rule3 = EndpointRule(false, 0.0f, 20.0f),
             ),
             enableEndpoint = true,
+            // В шуме модель чаще молчит, чем ошибается. Молчание стоит дороже, лишнее отсеет точная модель.
+            blankPenalty = 3f,
         ),
     )
     private var stream: OnlineStream? = null
     private var base = 0L // место начала потока в записи, отсчёты
+    private val hum = HighPass(250.0)
+    private var last: WakeWord.Hit? = null // всё до этого места уже проверено
+    private var held: WakeWord.Hit? = null // похоже на имя, фраза дослушивается до конца
 
-    /** Порция звука в покое. [total]: место её конца в записи. Имя услышано: где оно началось и что сказано после него. */
+    /**
+     * Порция звука в покое. [total]: место её конца в записи. Не null: место, похожее на имя; решение точной модели о нём
+     * возвращается в [answer].
+     */
     fun hear(voice: FloatArray, total: Long): Found? {
         // Новый поток на каждый отрезок: отметки времени точно считаются от base.
         val s = stream ?: flow.createStream().also { stream = it; base = total - voice.size }
-        s.acceptWaveform(voice, Dsp.RATE)
+        s.acceptWaveform(voice.copyOf().also { hum.process(it) }, Dsp.RATE)
         while (flow.isReady(s)) flow.decode(s)
         val res = flow.getResult(s)
         if (res.tokens.isNotEmpty()) {
-            val hit = WakeWord.find(WakeWord.words(res.tokens, res.timestamps), (total - base).toFloat() / Dsp.RATE)
-            if (hit != null) {
-                val at = base + (hit.start * Dsp.RATE).toLong()
-                drop()
-                return Found(at, hit.rest)
+            val words = WakeWord.words(res.tokens, res.timestamps)
+            val now = (total - base).toFloat() / Dsp.RATE
+            val wait = held
+            if (wait != null) {
+                if (now - words.last().end < PAUSE && now - wait.start < LONG) return null
+                held = null
+                return found(wait, true)
             }
+            WakeWord.find(words, now, last)?.let { return found(it, false) }
         }
         if (flow.isEndpoint(s)) drop()
         return null
     }
 
+    private fun found(h: WakeWord.Hit, whole: Boolean): Found {
+        last = h
+        return Found(base + (h.start * Dsp.RATE).toLong(), h.rest, h.sure, h.call, whole)
+    }
+
+    /** Решение о последнем найденном месте. Отказ поток не обрывает: иначе середина чужой фразы станет её началом. */
+    fun answer(v: WakeWord.Verdict) {
+        when (v) {
+            WakeWord.Verdict.YES -> drop()
+            WakeWord.Verdict.LATER -> held = last
+            WakeWord.Verdict.NO -> {}
+        }
+    }
+
     fun drop() {
         stream?.release()
         stream = null
+        last = null
+        held = null
     }
 
     /** Фраза целиком: запасной путь, когда точной модели нет. */
@@ -88,6 +113,11 @@ class WakeEar(assets: AssetManager?, dir: String = "models") {
     fun close() {
         drop()
         flow.release()
+    }
+
+    private companion object {
+        const val PAUSE = 0.6f // столько тишины после слова: фраза кончилась
+        const val LONG = 5f
     }
 }
 

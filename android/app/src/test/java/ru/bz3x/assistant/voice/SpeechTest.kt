@@ -23,8 +23,30 @@ class SpeechTest {
 
     /** Точная модель слышит то же место ещё раз: в «тайге» и «так» имени нет, и ложный вызов гаснет. */
     @Test fun exactEarConfirmsTheName() {
-        for (t in listOf("Той.", "Той, включи климат.", "Эй, той!", "То включи климат", "Той-ка, открой окно")) assertTrue(t, WakeWord.sure(t))
-        for (t in listOf("", "Тайга горит.", "Так, поехали", "Ты слышал?", "Стой!", "Твой телефон", "Той ночью", "Тот самый", "Толя, привет", "Постой", "Домой")) assertFalse(t, WakeWord.sure(t))
+        fun v(heard: String, rest: String = "", sure: Boolean = true, call: Boolean = false, whole: Boolean = false) = WakeWord.judge(Found(0, rest, sure, call, whole), heard)
+        val yes = WakeWord.Verdict.YES; val no = WakeWord.Verdict.NO; val later = WakeWord.Verdict.LATER
+        for (t in listOf("Той.", "Той, включи климат.", "Эй, той!", "То включи климат", "Той-ка, открой окно", "Дой", "Этой", "И той")) assertEquals(t, yes, v(t))
+        for (t in listOf("", "Тайга горит.", "Так, поехали", "Ты слышал?", "Стой!", "Ой!", "Твой телефон", "Той ночью", "Тот самый", "Толя, привет", "Постой", "Домой", "И той ночью")) assertEquals(t, no, v(t))
+        assertEquals("«то есть» дослушивается", later, v("То есть")); assertEquals(no, v("То есть", sure = false))
+        assertEquals("слитно с приветом", yes, v("Приветствуй", call = true))
+        // Маленькая модель услышала только похожее слово: одного «то» мало, нужна команда следом.
+        assertEquals(no, v("То", sure = false)); assertEquals(later, v("То включи", "включи", sure = false)); assertEquals(yes, v("Той", sure = false)); assertEquals(later, v("Той, там машина", sure = false))
+        // «Стой» и «ой» решает вся фраза.
+        for (t in listOf("Стой включи", "Ой включи")) assertEquals(t, later, v(t, "включи"))
+        for (t in listOf("Стой, включи климат", "Ой, открой окно", "То сделай потеплее", "И той закрой окна", "То есть закрой окна", "То есть сделай потеплее", "То и поехали домой", "Ой, какая погода завтра?")) assertEquals(t, yes, v(t, "включи", whole = true))
+        for (t in listOf("Стой! Там машина.", "Ой, я забыл ключи", "Постой, не закрывай", "Толя, передай воду", "Строй стоит на плацу", "То есть скажи ему", "То есть сделай как надо", "То есть сколько можно", "")) assertEquals(t, no, v(t, "там", whole = true))
+        assertEquals("вопрос без имени не будит", no, v("Ой, какая погода", "какая", sure = false, whole = true))
+    }
+
+    /** Начал у отрезка два: имя, пропавшее на одном, слышно на другом. Занятая модель имени не отменяет. */
+    @Test fun secondLeadSavesTheName() {
+        val f = Found(0, ""); val weak = Found(0, "", sure = false)
+        assertEquals(WakeWord.Verdict.YES, WakeWord.check(f) { if (it < 0.3f) "Парь" else "Той" })
+        assertEquals(WakeWord.Verdict.NO, WakeWord.check(f) { if (it < 0.3f) "Парь" else null })
+        assertEquals(WakeWord.Verdict.YES, WakeWord.check(f) { null })
+        assertEquals(WakeWord.Verdict.NO, WakeWord.check(weak) { null })
+        val asked = ArrayList<Float>(); WakeWord.check(weak) { asked += it; "Ты слышал" }
+        assertEquals("похожее слово проверяется один раз", 1, asked.size)
     }
 
     @Test fun wakeNeedsPauseInsideSpeech() {
@@ -37,8 +59,17 @@ class SpeechTest {
 
     @Test fun wakeWaitsForTheNextWord() {
         assertNull(WakeWord.find(w("той", 0.5, 0.7), 0.9f))
-        assertNotNull(WakeWord.find(w("той", 0.5, 0.7), 1.3f))
+        assertNotNull(WakeWord.find(w("той", 0.5, 0.7), 1.5f))
         assertEquals(0.1f, WakeWord.find(w("эй", 0.1, 0.3, "той", 0.35, 0.6), 1.5f)!!.start, 0.001f)
+        assertNull("секунды звука ещё нет", WakeWord.find(w("той", 0.5, 0.7, "включи", 0.75, 1.0), 1.1f))
+        assertNull("это место уже проверено", WakeWord.find(w("той", 0.5, 0.7), 2f, WakeWord.Hit(0.5f, "")))
+        assertNotNull("слово дозвучало до имени", WakeWord.find(w("той", 0.5, 0.7), 2f, WakeWord.Hit(0.5f, "", sure = false)))
+        assertNotNull("после имени пошла речь", WakeWord.find(w("ой", 0.5, 0.7, "включи", 1.3, 1.6), 2f, WakeWord.Hit(0.5f, "", sure = false)))
+        val like = WakeWord.find(w("ой", 0.5, 0.7, "включи", 0.75, 1.0), 2f)!!
+        assertFalse(like.sure); assertEquals("включи", like.rest)
+        assertNull(WakeWord.find(w("то", 0.5, 0.7, "есть", 0.75, 1.0), 2f))
+        assertNull(WakeWord.find(w("то", 0.5, 0.7, "есть", 0.75, 1.0, "мы", 1.1, 1.3), 2f))
+        assertNotNull(WakeWord.find(w("то", 0.5, 0.7, "есть", 0.75, 1.0, "закрой", 1.1, 1.3), 2f))
     }
 
     @Test fun tokensBecomeWords() {
@@ -98,12 +129,33 @@ class SpeechTest {
     }
 
     @Test fun agcLiftsQuietAndNeverClips() {
-        val agc = SoftAgc()
+        val agc = SteadyAgc()
         var last = FloatArray(0)
         repeat(60) { last = tone(300.0, 16000, 0.05, 0.01).also { x -> agc.process(x) } }
         assertTrue("${Dsp.rms(last)}", Dsp.rms(last) > 0.05f)
         val loud = tone(300.0, 16000, 0.05, 0.99); agc.process(loud)
         assertTrue(Dsp.peak(loud) <= 1f)
+    }
+
+    /** Долгая тишина громкость не поднимает: первый слог после неё звучит так же, как следующие. */
+    @Test fun agcHoldsInPauses() {
+        val agc = SteadyAgc()
+        fun word() = (1..10).map { tone(300.0, 16000, 0.03, 0.05).also { x -> agc.process(x) }.let { Dsp.rms(it) } }
+        repeat(3) { word() }
+        repeat(300) { agc.process(FloatArray(480) { i -> if (i % 2 == 0) 0.0005f else -0.0005f }) }
+        val w = word()
+        assertTrue("$w", w.max() / w.min() < 1.5f)
+    }
+
+    @Test fun evenClipKeepsItsShape() {
+        val x = tone(300.0, 16000, 1.0, 0.02); for (i in 8000 until 16000) x[i] *= 0.5f
+        val y = Dsp.even(x)
+        assertEquals(y[1001] / x[1001], y[12001] / x[12001], 0.01f)
+        assertEquals(0.12f, Dsp.rms(y.copyOf(8000)), 0.01f)
+        val loud = tone(300.0, 16000, 1.0, 0.99); loud[5] = 1f
+        assertTrue(Dsp.peak(Dsp.even(loud)) <= 1f)
+        assertEquals(0, Dsp.even(FloatArray(0)).size)
+        assertTrue(Dsp.even(FloatArray(16000)).all { it == 0f })
     }
 
     private fun run(v: Vad, x: FloatArray): List<Pair<Int, Vad.Event>> {
@@ -157,6 +209,8 @@ class SpeechTest {
         assertEquals("включи климат", WakeWord.stripHeard("то включи климат"))
         assertEquals("закрой окно", WakeWord.stripHeard("эй, твой закрой окно"))
         assertEquals("включи климат", WakeWord.stripHeard("включи климат"))
+        assertEquals("закрой окно", WakeWord.stripHeard("То есть закрой окно"))
+        assertEquals("открой окно", WakeWord.stripHeard("Стой, открой окно"))
     }
 
     @Test fun chimeIsSmoothAndQuiet() {

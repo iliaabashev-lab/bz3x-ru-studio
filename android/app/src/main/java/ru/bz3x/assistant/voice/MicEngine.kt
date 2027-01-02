@@ -141,7 +141,7 @@ class MicEngine(private val sink: Sink, private val blocked: () -> Boolean) : Mi
         val x = FloatArray(buf.size)
         val down = Resampler(rate)
         val hpf = HighPass()
-        val agc = SoftAgc()
+        val agc = SteadyAgc()
         val guard = MicGuard(rate, input.effects.isNotEmpty())
         var probed = 0
         var probePeak = 0f
@@ -193,9 +193,10 @@ class MicEngine(private val sink: Sink, private val blocked: () -> Boolean) : Mi
             hpf.process(level)
             rms = rms * 0.9f + Dsp.rms(level) * 0.1f
             if (SystemClock.elapsedRealtime() < deafUntil) continue
+            // В записи звук как есть: распознавание ставит громкость сразу на весь отрезок. Слуху на имя она нужна на ходу.
+            ring.add(level)
             val voice = level.copyOf()
             agc.process(voice)
-            ring.add(voice)
             sink.frame(level, voice)
         }
         return 0

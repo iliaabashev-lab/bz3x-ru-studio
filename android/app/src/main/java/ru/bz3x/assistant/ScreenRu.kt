@@ -121,6 +121,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
     private val reads = HashMap<Int, Plane>()
     private val readAt = HashMap<Int, Long>()
     private val past = Past()
+    private val bornAt = HashMap<Int, Long>() // когда окно замечено впервые
     /** С какого времени окно отвечает пустотой. */
     private val muteAt = HashMap<Int, Long>()
     /** Окна, которые ещё могут быть на экране, хотя система их не отдаёт (под диалогом). */
@@ -417,6 +418,8 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         readAt.keys.retainAll(ids)
         muteAt.keys.retainAll(ids)
         past.retain(ids)
+        bornAt.keys.retainAll(ids)
+        for (id in ids) bornAt.getOrPut(id) { SystemClock.uptimeMillis() }
         scrolls.keys.retainAll(ids)
         weak.keys.retainAll(ids)
         val took = SystemClock.uptimeMillis() - started
@@ -854,6 +857,18 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         }
     }
 
+    /**
+     * Затемнение под только что открытым окном ещё нарастает, а следующий снимок система даст через секунду. Берётся то, до
+     * которого оно дойдёт, иначе надписи позади всю эту секунду светлее фона. Второй снимок проверяет.
+     */
+    private fun ripe(front: Plane, k: Float): Float {
+        val age = SystemClock.uptimeMillis() - (bornAt[front.id] ?: 0L)
+        val full = veil()
+        if (age > FADE_MS || k > 0.985f || k <= full + 0.03f) return k
+        work.postDelayed({ recolor = true; plan(0) }, FADE_MS)
+        return full
+    }
+
     /** Какие из прежних экранов ещё видны под верхним окном и насколько они затемнены. */
     private fun under(bmp: Bitmap, s: Stack.Scene, drawn: Set<Label>, at: (Int, Int) -> Int) {
         val front = front(s) ?: return
@@ -867,7 +882,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         val kept = s.layers.filter { it.kept }
         for ((n, l) in kept.withIndex()) {
             val id = l.plane.id
-            val k = trace(bmp, l.plane, l.covers, drawn, at)
+            val k = trace(bmp, l.plane, l.covers, drawn, at)?.let { ripe(front, it) }
             // На месте этого окна уже видны надписи того, что было под ним: его закрыли.
             val gone = k == null && pair(id) !in proved && kept.getOrNull(n + 1)?.let { b ->
                 glyphs(bmp, b.plane, l.covers + Stack.around(l.plane.box, Box(0, 0, bmp.width, bmp.height)), drawn) != null
@@ -1125,6 +1140,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         private const val PLACES = AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
         private const val STYLES = "screen_styles.tsv"
         private const val WORDS = "screen_words.tsv"
+        private const val FADE_MS = 600L
         private const val VEILS = "screen_veils.tsv"
         private const val TRIES = 4
         private const val WEAK = 3

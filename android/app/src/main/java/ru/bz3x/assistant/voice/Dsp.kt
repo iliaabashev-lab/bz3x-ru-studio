@@ -24,6 +24,17 @@ object Dsp {
         return p
     }
 
+    /** Отрезок с речью на одной громкости от начала до конца: усиление постоянное, пики не режутся. */
+    fun even(x: FloatArray, target: Float = 0.12f): FloatArray {
+        val step = RATE / 50
+        if (x.size < step) return x
+        val loud = FloatArray(x.size / step) { k -> var s = 0.0; for (i in k * step until (k + 1) * step) s += x[i] * x[i]; Math.sqrt(s / step).toFloat() }
+        loud.sortDescending()
+        val top = loud.take(maxOf(1, loud.size / 5)).average().toFloat()
+        val k = minOf((target / maxOf(top, 1e-5f)).coerceIn(0.5f, 30f), 0.95f / maxOf(peak(x), 1e-5f))
+        return FloatArray(x.size) { x[it] * k }
+    }
+
     fun toPcm16(x: FloatArray, n: Int = x.size) = ShortArray(n) { (x[it].coerceIn(-1f, 1f) * 32767f).toInt().toShort() }
 }
 
@@ -113,32 +124,30 @@ class HighPass(cutHz: Double = 120.0, rate: Int = Dsp.RATE) {
     }
 }
 
-/** Мягкая автоматическая громкость: тихую речь поднимает не более чем в [maxGain] раз, пики не режет. */
-class SoftAgc(private val target: Float = 0.12f, private val maxGain: Float = 12f) {
-    private var gain = 1f
+/**
+ * Громкость для слуха на имя. Меняется медленно и только на речи, в паузах держится: иначе после тишины первый слог попадает
+ * под сброс усиления, и «Той» слышится как «ой».
+ */
+class SteadyAgc(private val target: Float = 0.12f, private val maxGain: Float = 20f) {
+    private var gain = 4f
+    private var floor = 0.001f
     private var level = 0f
 
     fun process(x: FloatArray, n: Int = x.size) {
         if (n <= 0) return
         val r = Dsp.rms(x, n)
-        // Уровень растёт быстро, падает медленно: в паузах шум не раздувается.
-        level += (r - level) * if (r > level) 0.5f else 0.03f
-        val want = if (level < FLOOR) gain else (target / level).coerceIn(1f, maxGain)
+        floor += (r - floor) * if (r < floor) 0.2f else 0.004f
         val from = gain
-        var to = gain + (want - gain) * if (want < gain) 0.5f else 0.15f
-        val peak = Dsp.peak(x, n)
-        if (peak * maxOf(from, to) > LIMIT) to = min(to, LIMIT / peak)
-        for (i in 0 until n) {
-            val g = from + (to - from) * i / n
-            val v = x[i] * g
-            // Плавный предел вместо среза: выше 0,9 кривая загибается.
-            x[i] = if (abs(v) <= LIMIT) v else Math.signum(v) * (LIMIT + (1 - LIMIT) * Math.tanh(((abs(v) - LIMIT) / (1 - LIMIT)).toDouble()).toFloat())
+        if (r > floor * 2.2f && r > 0.001f) {
+            level = if (level == 0f) r else level + (r - level) * 0.08f
+            gain += ((target / level).coerceIn(1f, maxGain) - gain) * 0.1f
         }
-        gain = to
+        val peak = Dsp.peak(x, n)
+        if (peak * gain > LIMIT) gain = LIMIT / peak
+        for (i in 0 until n) x[i] = (x[i] * (from + (gain - from) * i / n)).coerceIn(-1f, 1f)
     }
 
     private companion object {
-        const val FLOOR = 0.0006f
         const val LIMIT = 0.9f
     }
 }

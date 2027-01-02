@@ -8,7 +8,7 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import ru.bz3x.assistant.voice.Dsp
 import ru.bz3x.assistant.voice.ExactEar
 import ru.bz3x.assistant.voice.HighPass
-import ru.bz3x.assistant.voice.SoftAgc
+import ru.bz3x.assistant.voice.SteadyAgc
 import java.io.File
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -21,31 +21,15 @@ import java.util.concurrent.Executors
 object Tune {
     const val LEAD = 1.2f
 
-    /** Громкость держится в паузах и меняется только на речи: первый слог фразы не попадает под сброс усиления. */
-    class HoldAgc(private val target: Float = 0.12f) {
-        private var gain = 4f; private var floor = 0.001f; private var level = 0f
-        fun process(x: FloatArray) {
-            val r = Dsp.rms(x)
-            floor += (r - floor) * if (r < floor) 0.2f else 0.004f
-            val from = gain
-            if (r > floor * 3 && r > 0.002f) {
-                level = if (level == 0f) r else level + (r - level) * 0.08f
-                gain += ((target / level).coerceIn(1f, 12f) - gain) * 0.1f
-            }
-            val peak = Dsp.peak(x); if (peak * gain > 0.9f) gain = 0.9f / peak
-            for (i in x.indices) x[i] = (x[i] * (from + (gain - from) * i / x.size)).coerceIn(-1f, 1f)
-        }
-    }
-
     fun front(kind: String, x: FloatArray): FloatArray {
         // flat:громкость:срез: постоянное усиление и свой фильтр гула.
         val flat = kind.split(':'); val k = flat.getOrNull(1)?.toFloat() ?: 4f
-        val hp = HighPass(flat.getOrNull(2)?.toDouble() ?: 120.0); val soft = SoftAgc(); val hold = HoldAgc()
+        val hp = HighPass(flat.getOrNull(2)?.toDouble() ?: 120.0); val hold = SteadyAgc()
         val y = FloatArray(x.size / 480 * 480)
         for (i in 0 until x.size / 480) {
             val v = x.copyOfRange(i * 480, i * 480 + 480)
             hp.process(v)
-            when (kind) { "soft" -> soft.process(v); "hold" -> hold.process(v); else -> for (j in v.indices) v[j] = (v[j] * k).coerceIn(-1f, 1f) }
+            when (kind) { "hold" -> hold.process(v); else -> for (j in v.indices) v[j] = (v[j] * k).coerceIn(-1f, 1f) }
             v.copyInto(y, i * 480)
         }
         return y

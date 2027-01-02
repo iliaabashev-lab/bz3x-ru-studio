@@ -195,7 +195,7 @@ class OrchestratorTest {
         val w = World()
         w.sound(2.0, 0.0003); w.heard = "той включи кондиционер"
         val at = w.ring.total
-        w.sound(0.8, 0.1); w.o.woke(at, "включи"); w.sound(0.6, 0.1); w.sound(1.0, 0.0003); w.rest()
+        w.sound(0.8, 0.1); w.o.woke(Found(at, "включи")); w.sound(0.6, 0.1); w.sound(1.0, 0.0003); w.rest()
         assertEquals(listOf("машина: climate_ac on", "сказал: ok climate_ac"), w.log)
         assertTrue("в разбор попало имя: ${w.decoded}", w.decoded >= 1.4 * 16000)
     }
@@ -204,30 +204,44 @@ class OrchestratorTest {
     @Test fun falseNameIsSilent() {
         val w = World()
         w.second = CompletableFuture.completedFuture("Тайга горит третью неделю.")
-        w.sound(1.0, 0.1); w.o.woke(w.ring.total - 16000, "горит"); w.sound(1.0, 0.1)
+        w.sound(1.0, 0.1); w.o.woke(Found(w.ring.total - 16000, "горит")); w.sound(1.0, 0.1)
         assertEquals(emptyList<String>(), w.log); assertFalse(w.held); assertFalse(w.o.active)
         w.second = CompletableFuture.completedFuture("Той, включи климат.")
-        w.o.woke(w.ring.total - 16000, ""); w.phrase("пауза"); w.rest()
+        w.o.woke(Found(w.ring.total - 16000, "")); w.phrase("пауза"); w.rest()
         assertEquals(listOf("машина: media pause", "сказал: ok media"), w.log.filter { it != "сигнал" })
+    }
+
+    /** «Ой, включи климат»: одного слова мало, фраза дослушана до конца и выполняется сразу, без сигнала. */
+    @Test fun doubtfulNameWaitsForTheCommand() {
+        val w = World()
+        w.second = CompletableFuture.completedFuture("Ой, включи кондиционер.")
+        w.sound(2.0, 0.0003); w.heard = "ой включи кондиционер"
+        val at = w.ring.total
+        w.sound(1.0, 0.1)
+        assertEquals(WakeWord.Verdict.LATER, w.o.woke(Found(at, "включи"))); assertFalse(w.o.active)
+        w.sound(0.6, 0.1); w.sound(0.6, 0.0003)
+        assertEquals(WakeWord.Verdict.YES, w.o.woke(Found(at, "включи", whole = true)))
+        w.sound(1.0, 0.0003); w.rest()
+        assertEquals(listOf("машина: climate_ac on", "сказал: ok climate_ac"), w.log)
     }
 
     /** Точная модель занята: обращение не теряется. */
     @Test fun busyExactModelDoesNotEatTheName() {
         val w = World()
         w.second = CompletableFuture()
-        w.sound(1.0, 0.1); w.sound(0.6, 0.0003); w.o.woke(w.ring.total - 16000, ""); w.phrase("пауза"); w.rest()
+        w.sound(1.0, 0.1); w.sound(0.6, 0.0003); w.o.woke(Found(w.ring.total - 16000, "")); w.phrase("пауза"); w.rest()
         assertEquals(listOf("сигнал", "машина: media pause", "сказал: ok media"), w.log)
     }
 
     @Test fun nameAloneGivesChime() {
         val w = World()
-        w.sound(1.0, 0.1); w.sound(0.6, 0.0003); w.o.woke(w.ring.total - 16000, ""); w.phrase("пауза"); w.rest()
+        w.sound(1.0, 0.1); w.sound(0.6, 0.0003); w.o.woke(Found(w.ring.total - 16000, "")); w.phrase("пауза"); w.rest()
         assertEquals(listOf("сигнал", "машина: media pause", "сказал: ok media"), w.log)
     }
 
     @Test fun phoneCallIsNotInterrupted() {
         val w = World(); w.call = true
-        w.o.press(); w.o.woke(0, "включи"); Thread.sleep(30)
+        w.o.press(); w.o.woke(Found(0, "включи")); Thread.sleep(30)
         assertTrue("${w.log}", w.log.isEmpty())
     }
 
@@ -336,7 +350,7 @@ class OrchestratorTest {
 
     @Test fun pressesFromManyThreadsNeverHang() {
         val w = World(); w.turn = { CloudClient.Turn("ответ", emptyList(), null) }
-        val all = (1..4).map { k -> Thread { repeat(40) { i -> when ((i + k) % 4) { 0 -> w.o.press("508"); 1 -> w.o.woke(w.ring.total, ""); 2 -> w.o.press("btn"); else -> w.o.command("громче") }; if (i % 9 == 0) Thread.sleep(1) } } }
+        val all = (1..4).map { k -> Thread { repeat(40) { i -> when ((i + k) % 4) { 0 -> w.o.press("508"); 1 -> w.o.woke(Found(w.ring.total, "")); 2 -> w.o.press("btn"); else -> w.o.command("громче") }; if (i % 9 == 0) Thread.sleep(1) } } }
         all.forEach { it.start() }; all.forEach { it.join() }
         Thread.sleep(50)
         repeat(3) { if (w.shown == State.LISTENING) w.o.press() }
@@ -346,12 +360,12 @@ class OrchestratorTest {
 
     @Test fun buttonRightAfterNameIsTheSameRequest() {
         val w = World()
-        w.sound(1.0, 0.1); w.sound(0.6, 0.0003); w.o.woke(w.ring.total - 16000, ""); w.o.press("508"); w.phrase("пауза"); w.rest()
+        w.sound(1.0, 0.1); w.sound(0.6, 0.0003); w.o.woke(Found(w.ring.total - 16000, "")); w.o.press("508"); w.phrase("пауза"); w.rest()
         assertEquals(listOf("сигнал", "машина: media pause", "сказал: ok media"), w.log)
         // Второе нажатие подряд уже отмена.
-        val c = World(); c.sound(0.6, 0.0003); c.o.woke(c.ring.total, ""); c.o.press(); assertTrue(c.o.active); c.o.press(); c.rest()
+        val c = World(); c.sound(0.6, 0.0003); c.o.woke(Found(c.ring.total, "")); c.o.press(); assertTrue(c.o.active); c.o.press(); c.rest()
         // И наоборот: имя во время слушания по кнопке ничего не меняет.
-        val b = World(); b.o.press("508"); b.o.woke(b.ring.total, "пауза"); b.phrase("пауза"); b.rest()
+        val b = World(); b.o.press("508"); b.o.woke(Found(b.ring.total, "пауза")); b.phrase("пауза"); b.rest()
         assertEquals(listOf("сигнал", "машина: media pause", "сказал: ok media"), b.log)
     }
 
@@ -372,7 +386,7 @@ class OrchestratorTest {
     @Test fun closedServiceStaysClosed() {
         val w = World(); w.o.press(); w.o.close()
         assertFalse(w.held)
-        w.o.press(); w.o.woke(0, ""); w.o.command("громче"); Thread.sleep(30)
+        w.o.press(); w.o.woke(Found(0, "")); w.o.command("громче"); Thread.sleep(30)
         assertEquals(listOf("сигнал"), w.log)
     }
 

@@ -188,23 +188,35 @@ class VoiceOrchestrator(
     private fun waits() = !closed && phase == Phase.IDLE && !asleep && memory.wake && !focus.inCall()
 
     /**
-     * Имя услышано (поток toy-wake). [at]: его место в записи, [rest]: что уже сказано после него. Сначала то же место
-     * слушает точная модель: радио и разговор в салоне Тоя не будят. Не успела за [WAKE_CHECK_MS]: верим первой.
+     * Место, похожее на имя (поток toy-wake). Его слушает точная модель: радио и разговор в салоне Тоя не будят. Не успела
+     * за [WAKE_CHECK_MS]: верим первой, если она услышала само имя.
      */
-    fun woke(at: Long, rest: String) {
-        if (!waits()) return
-        val heard = try { stt.confirm(mic.ring.since(at - Dsp.RATE / 4))?.get(WAKE_CHECK_MS, TimeUnit.MILLISECONDS) } catch (_: TimeoutException) { null } catch (_: ExecutionException) { null }
-        if (heard != null && !WakeWord.sure(heard)) {
-            Diag.log("toy", "это не имя: «$heard»")
-            return
+    fun woke(f: Found): WakeWord.Verdict {
+        if (!waits()) return WakeWord.Verdict.NO
+        val until = System.nanoTime() + WAKE_CHECK_MS * 1_000_000
+        var heard: String? = null
+        val v = WakeWord.check(f) { lead -> again(f.at - (lead * Dsp.RATE).toLong(), until).also { if (it != null) heard = it } }
+        if (v != WakeWord.Verdict.YES) {
+            if (v == WakeWord.Verdict.NO && f.sure) Diag.log("toy", "это не имя: «$heard»")
+            return v
         }
         synchronized(lock) {
-            if (!waits()) return
-            Diag.log("toy", "имя услышано" + if (rest.isBlank()) "" else ", команда слитно")
+            if (!waits()) return WakeWord.Verdict.NO
+            Diag.log("toy", "имя услышано" + if (f.rest.isBlank()) "" else ", команда слитно")
             // Фраза продолжается: сигнал не даём и запись берём с самого имени.
-            val merged = rest.isNotBlank() || mic.ring.total - loudAt < Dsp.RATE / 5
-            open("ww", speaking = merged, woken = true, from = if (merged) at - Dsp.RATE / 4 else null)
+            val merged = f.whole || f.rest.isNotBlank() || mic.ring.total - loudAt < Dsp.RATE / 5
+            open("ww", speaking = merged, woken = true, from = if (merged) f.at - Dsp.RATE / 4 else null)
         }
+        return v
+    }
+
+    /** Запись с отметки [from] ушами точной модели; null, если она занята или не готова. */
+    private fun again(from: Long, until: Long): String? = try {
+        stt.confirm(mic.ring.since(from))?.get(maxOf(1L, until - System.nanoTime()), TimeUnit.NANOSECONDS)
+    } catch (_: TimeoutException) {
+        null
+    } catch (_: ExecutionException) {
+        null
     }
 
     private fun open(
@@ -542,7 +554,7 @@ class VoiceOrchestrator(
         private const val CONFIRM_MS = 2_500
         private const val HEAR_MS = 250L
         private const val STT_S = 8L
-        private const val WAKE_CHECK_MS = 900L
+        private const val WAKE_CHECK_MS = 1_200L
         private const val SAME_INTENT_MS = 700L
         private const val CALL_CHECK_MS = 400L
         private const val PRE_ROLL = Dsp.RATE * 3L / 2
