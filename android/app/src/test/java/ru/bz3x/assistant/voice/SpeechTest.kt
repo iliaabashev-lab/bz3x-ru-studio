@@ -2,6 +2,7 @@ package ru.bz3x.assistant.voice
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -26,15 +27,17 @@ class SpeechTest {
         fun v(heard: String, rest: String = "", sure: Boolean = true, call: Boolean = false, whole: Boolean = false) = WakeWord.judge(Found(0, rest, sure, call, whole), heard)
         val yes = WakeWord.Verdict.YES; val no = WakeWord.Verdict.NO; val later = WakeWord.Verdict.LATER
         for (t in listOf("Той.", "Той, включи климат.", "Эй, той!", "То включи климат", "Той-ка, открой окно", "Дой", "Этой", "И той")) assertEquals(t, yes, v(t))
-        for (t in listOf("", "Тайга горит.", "Так, поехали", "Ты слышал?", "Стой!", "Ой!", "Твой телефон", "Той ночью", "Тот самый", "Толя, привет", "Постой", "Домой", "И той ночью")) assertEquals(t, no, v(t))
-        assertEquals("«то есть» дослушивается", later, v("То есть")); assertEquals(no, v("То есть", sure = false))
-        assertEquals("слитно с приветом", yes, v("Приветствуй", call = true))
+        for (t in listOf("", "Тайга горит.", "Так, поехали", "Ты слышал?", "Стой!", "Ой!", "Твой телефон", "Той ночью", "Тот самый", "Толя, привет", "Постой", "Домой", "И той ночью", "С той поры прошло", "Той поры", "Той Зимой")) assertNotEquals(t, yes, v(t))
+        for (t in listOf("", "Стой!", "Ой!", "Постой", "Домой", "Той ночью", "С той поры")) assertEquals(t, no, v(t))
+        assertEquals("«то есть» дослушивается", later, v("То есть")); assertEquals(later, v("То есть", sure = false))
+        assertEquals("слитно с приветом", yes, v("Приветствуй", call = true)); assertEquals(yes, v("Привет, ой", sure = false, call = true))
+        assertEquals("похожее слово в речи ещё не имя", later, v("Трой стоит", sure = false)); assertEquals(later, v("Толь границы", "границы"))
         // Маленькая модель услышала только похожее слово: одного «то» мало, нужна команда следом.
         assertEquals(no, v("То", sure = false)); assertEquals(later, v("То включи", "включи", sure = false)); assertEquals(yes, v("Той", sure = false)); assertEquals(later, v("Той, там машина", sure = false))
         // «Стой» и «ой» решает вся фраза.
         for (t in listOf("Стой включи", "Ой включи")) assertEquals(t, later, v(t, "включи"))
-        for (t in listOf("Стой, включи климат", "Ой, открой окно", "То сделай потеплее", "И той закрой окна", "То есть закрой окна", "То есть сделай потеплее", "То и поехали домой", "Ой, какая погода завтра?")) assertEquals(t, yes, v(t, "включи", whole = true))
-        for (t in listOf("Стой! Там машина.", "Ой, я забыл ключи", "Постой, не закрывай", "Толя, передай воду", "Строй стоит на плацу", "То есть скажи ему", "То есть сделай как надо", "То есть сколько можно", "")) assertEquals(t, no, v(t, "там", whole = true))
+        for (t in listOf("Стой, включи климат", "Ой, открой окно", "То сделай потеплее", "И той закрой окна", "То есть закрой окна", "То есть сделай потеплее", "То и поехали домой", "То есть в следующая песня", "Эйтой", "Стой, поехали домой", "Ой, какая погода завтра?")) assertEquals(t, yes, v(t, "включи", whole = true))
+        for (t in listOf("Стой! Там машина.", "Ой, я забыл ключи", "Постой, не закрывай", "Толя, передай воду", "Строй стоит на плацу", "То есть скажи ему", "То есть сделай как надо", "То есть сколько можно", "Ой, поехали домой", "То есть", "")) assertEquals(t, no, v(t, "там", whole = true))
         assertEquals("вопрос без имени не будит", no, v("Ой, какая погода", "какая", sure = false, whole = true))
     }
 
@@ -45,6 +48,7 @@ class SpeechTest {
         assertEquals(WakeWord.Verdict.NO, WakeWord.check(f) { if (it < 0.3f) "Парь" else null })
         assertEquals(WakeWord.Verdict.YES, WakeWord.check(f) { null })
         assertEquals(WakeWord.Verdict.NO, WakeWord.check(weak) { null })
+        assertEquals("«с той поры» вторым отрезком не спасается", WakeWord.Verdict.NO, WakeWord.check(Found(0, "поры")) { if (it < 0.3f) "С той поры" else "Той поря" })
         val asked = ArrayList<Float>(); WakeWord.check(weak) { asked += it; "Ты слышал" }
         assertEquals("похожее слово проверяется один раз", 1, asked.size)
     }
@@ -70,6 +74,8 @@ class SpeechTest {
         assertNull(WakeWord.find(w("то", 0.5, 0.7, "есть", 0.75, 1.0), 2f))
         assertNull(WakeWord.find(w("то", 0.5, 0.7, "есть", 0.75, 1.0, "мы", 1.1, 1.3), 2f))
         assertNotNull(WakeWord.find(w("то", 0.5, 0.7, "есть", 0.75, 1.0, "закрой", 1.1, 1.3), 2f))
+        assertNotNull(WakeWord.find(w("то", 0.5, 0.7, "есть", 0.75, 1.0, "в", 1.0, 1.1, "следующая", 1.1, 1.3), 2f))
+        assertEquals(0.1f, WakeWord.find(w("ну", 0.1, 0.2, "слушай", 0.25, 0.5, "ой", 0.55, 0.7, "найди", 0.75, 1.0), 2f)!!.start, 0.001f)
     }
 
     @Test fun tokensBecomeWords() {

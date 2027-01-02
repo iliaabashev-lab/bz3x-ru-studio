@@ -14,6 +14,7 @@ import ru.bz3x.assistant.voice.WakeWord
 import java.io.File
 import java.util.Random
 import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -131,6 +132,7 @@ fun main(a: Array<String>) {
     var bad = false
     say("Голоса: ${voices.size}, обращений ${calls.size}, ловушек ${traps.size} на каждый шум")
     for ((room, n) in rooms) {
+        val unheard = ConcurrentHashMap<String, String>()
         val all = AtomicInteger(); val was = AtomicInteger(); val now = AtomicInteger(); val woke = AtomicInteger(); val fine = AtomicInteger()
         fun run(set: List<Triple<String, String, FloatArray>>) = set.mapIndexed { k, (t, who, pcm) ->
             pool.submit(Callable {
@@ -146,6 +148,7 @@ fun main(a: Array<String>) {
                     if (from != null) { woke.incrementAndGet(); if (plain(WakeWord.stripHeard(exacts.get().text(Dsp.even(tape(body).let { it.copyOfRange(maxOf(0, from.toInt()), it.size) })))) == want) fine.incrementAndGet() }
                     all.incrementAndGet()
                 }
+                if (set === calls && h.none { it.sure }) unheard["$t|$who"] = ears.get().text(Dsp.even(tape(body)))
                 Triple(t, who, h)
             })
         }.map { it.get() }
@@ -159,7 +162,7 @@ fun main(a: Array<String>) {
         // Одиночное «Той» часть голосов синтеза произносит как «пой» и «таре»: фразы с командой считаются ещё и отдельно.
         val long = c.filter { it.first !in BARE }; say("  обращения с командой: ${pct(long.count { x -> x.third.any { it.sure } }, long.size)}")
         for ((who, l) in c.groupBy { it.second }) say("    $who: ${pct(l.count { x -> x.third.any { it.sure } }, l.size)}")
-        for ((text, who, h) in c) if (h.none { it.sure }) say("  пропуск | $text | $who | " + (h.joinToString { it.heard }.ifEmpty { "слух молчит" }))
+        for ((text, who, h) in c) if (h.none { it.sure }) say("  пропуск | $text | $who | " + (h.joinToString { it.heard }.ifEmpty { "слух молчит" }) + " | на слух: " + (unheard["$text|$who"] ?: ""))
         for ((text, who, h) in t) for (x in h) say("  ${if (x.sure) "ЛОЖНОЕ" else "отсеяно"} | $text | $who | +${x.rest} | ${x.heard}")
         // Сторож от ухудшений, а не цель: ниже этого новая версия слуха хуже нынешней.
         val least = when (n) { -40.0 -> 0.85; -15.0 -> 0.75; -8.0 -> 0.6; else -> 0.0 }

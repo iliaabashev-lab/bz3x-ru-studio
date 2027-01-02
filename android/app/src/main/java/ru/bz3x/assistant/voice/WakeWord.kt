@@ -28,7 +28,7 @@ object WakeWord {
     private val CALLS = setOf("эй", "хей", "привет", "слушай", "окей", "ок", "алло")
 
     /** Так в шуме звучит имя, а сами эти слова в начале фразы почти не говорят. */
-    private val ALIKE = setOf("дой", "джой", "пой", "сой", "зой", "поой", "сй", "цой", "трой", "тетой", "тжой", "туи", "туй", "хой", "оой", "й")
+    private val ALIKE = setOf("дой", "джой", "пой", "сой", "зой", "поой", "сй", "цой", "трой", "тетой", "тжой", "туи", "туй", "хой", "оой", "жой", "эйпой", "й")
 
     /** Обычные слова, которыми модели подменяют имя. Одни ничего не значат, с командой следом годятся. */
     private val MAYBE = setOf("ой", "стой", "стоит", "этой", "сто", "бой", "вой", "строй")
@@ -36,12 +36,16 @@ object WakeWord {
 
     /** Слитное «эй, Той»: «этой», «итой», «ильтой». */
     private val FUSED = Regex("^[эеихпйльтьдш]{1,4}-?той$")
-    private val JOINTS = setOf("и", "я", "вы", "их", "ей", "э", "ий", "й", "п", "пй", "пень")
+    private val JOINTS = setOf("и", "я", "вы", "их", "ей", "э", "ий", "й", "п", "пй", "пей", "пень")
+
+    /** С предлогом это «той» из обычной речи: «с той поры», «на той неделе». */
+    private val BEFORE = setOf("с", "со", "в", "во", "к", "ко", "по", "на", "о", "об", "от", "из", "до", "у", "за", "для", "под", "над", "при", "без", "про", "вдоль")
+    private val FILLERS = setOf("ну", "а", "о", "э", "так")
 
     // «Той» как указательное местоимение: дальше идёт существительное или союз, а не команда.
     private val PRONOUN = Regex(
-        "^(же|самой|стороне|стороны|сторону|стороной|которая|которой|которую|где|что|ноч[а-я]{1,3}|зим[а-я]{1,3}|летом|весной|осенью|" +
-            "дорог[аеиуой]+|улиц[аеыуй]+|машин[аеыуой]+|недел[еиюя]+|стран[аеыуой]+|поездк[аеиуой]+|истори[еию]+|порой?|порой|поре)$",
+        "^(же|самой|стороне|стороны|сторону|стороной|которая|которой|которую|где|что|ноч[а-я]{1,3}|зим[а-я]+|летом|весной|осенью|" +
+            "дорог[аеиуой]+|улиц[аеыуй]+|машин[аеыуой]+|недел[еиюя]+|стран[аеыуой]+|поездк[аеиуой]+|истори[еию]+|пор[а-я]{1,2})$",
     )
 
     /** «То есть», «то ли», «то, что»: союз, а не имя. */
@@ -56,6 +60,7 @@ object WakeWord {
 
     /** Начало просьбы, которую говорят только машине: второе слово отличает её от разговора. */
     private val PLEA = Regex("^(с?дела[а-я]+ и? ?(по)?(теп|хол|гром|тиш|прохл|ярч)[а-я]+|поехали домой|какая погода|сколько осталось заряд[а-я]*|сколько заряд[а-я]*)( .*)?$")
+    private val TALK = Regex("^(поехали домой|какая погода)( .*)?$")
     private val PLEA_FIRST = Regex("^(с?дела[а-я]+|поехали|какая|сколько)$")
 
     private val ORDER = Regex(
@@ -85,7 +90,9 @@ object WakeWord {
             val prev = if (i > 0) clean(words[i - 1].text) else ""
             val call = prev in CALLS
             val joint = name && prev in JOINTS
-            val from = if (call || joint) i - 1 else i
+            // «Ну слушай, Той»: междометие перед обращением его не портит.
+            val near = if (call || joint) i - 1 else i
+            val from = if (call && near == 1 && clean(words[0].text) in FILLERS) 0 else near
             if (past != null && words[from].start < past.start - 0.01f) continue
             if (from > 0 && words[from].start - words[from - 1].end < GAP) continue
             val next = words.getOrNull(i + 1)
@@ -93,8 +100,9 @@ object WakeWord {
             if (next != null && PRONOUN.matches(clean(next.text))) continue
             if (next != null && w == "то" && UNION.matches(clean(next.text))) {
                 if (clean(next.text) !in LINK) continue
-                val order = words.getOrNull(i + 2) ?: return null
-                if (now - order.end < SETTLE && i + 2 == words.lastIndex) return null // слово ещё звучит
+                val at = i + 1 + linked(words.drop(i + 1).map { clean(it.text) })
+                val order = words.getOrNull(at) ?: return null
+                if (now - order.end < SETTLE && at == words.lastIndex) return null // слово ещё звучит
                 if (!CAR.matches(clean(order.text)) && !PLEA_FIRST.matches(clean(order.text))) continue
             }
             // Точной модели нужен отрезок не короче секунды: на коротком она ошибается чаще.
@@ -124,7 +132,8 @@ object WakeWord {
         val i = if (clean(words[0]) in CALLS) 1 else 0
         val w = clean(words.getOrNull(i) ?: return text.trim())
         val two = words.getOrNull(i + 1)?.let(::clean)
-        if (two != null && (w in JOINTS && two in NAMES || w == "то" && two in LINK)) return words.drop(i + 2).joinToString(" ")
+        if (two != null && w in JOINTS && two in NAMES) return words.drop(i + 2).joinToString(" ")
+        if (w == "то") return words.drop(i + 1).let { it.drop(linked(it.map(::clean))) }.joinToString(" ")
         val name = w in NEAR || w in ALIKE || w in MAYBE || w in WEAK || w == "так" || FUSED.matches(w)
         return if (name) words.drop(i + 1).joinToString(" ") else text.trim()
     }
@@ -136,9 +145,18 @@ object WakeWord {
     fun check(f: Found, listen: (Float) -> String?): Verdict {
         val heard = listen(LEADS[0]) ?: return if (f.sure) Verdict.YES else Verdict.NO
         val first = judge(f, heard)
-        if (first == Verdict.YES || first == Verdict.NO && !f.sure) return first
+        if (first == Verdict.YES || first == Verdict.NO && !f.sure || pointing(heard)) return first
         val second = judge(f, listen(LEADS[1]) ?: return first)
         return if (second == Verdict.NO) first else second
+    }
+
+    /** Слов «есть», «и», «в» подряд в начале, не больше двух. */
+    private fun linked(w: List<String>) = w.take(2).takeWhile { it in LINK }.size
+
+    /** «С той поры», «той зимой»: имени здесь точно нет, второй отрезок только запутает. */
+    private fun pointing(heard: String): Boolean {
+        val w = split(heard)
+        return w.size > 1 && (w[0] in BEFORE && w[1] in NAMES || w[0] in NAMES && PRONOUN.matches(w[1]))
     }
 
     /** [heard]: то же место записи, услышанное точной моделью. */
@@ -153,20 +171,21 @@ object WakeWord {
         if (f.whole) return if (name != null && ordered(f, w, i)) Verdict.YES else Verdict.NO
         // «Стой! Там машина»: имя услышала только точная модель, решает то, что сказано следом.
         if (name != null && name in NAMES) return if (ORDER.matches(next!!)) Verdict.YES else Verdict.LATER
-        val alone = f.rest.isBlank()
+        val alone = f.rest.isBlank() && next == null
         if (name == null) return if (f.sure && !alone) Verdict.LATER else Verdict.NO
         val joint = name in JOINTS && next != null && next in NAMES
         if (joint && w.getOrNull(i + 2)?.let(PRONOUN::matches) == true) return Verdict.NO
-        val alike = name in ALIKE || name == "тай" || name == "толь" || FUSED.matches(name) || joint
+        val alike = name in ALIKE || FUSED.matches(name) || joint || alone && name == "тай"
         if (name == "то" && next != null && next in LINK) return if (f.sure || !alone) Verdict.LATER else Verdict.NO
+        if (name in BEFORE && next != null && next in NAMES) return Verdict.NO
         if (alike || name == "то" && !(next != null && UNION.matches(next))) {
             if (f.sure || alone && alike) return Verdict.YES
             return if (alone) Verdict.NO else Verdict.LATER
         }
         // «Привет, Той» слитно слышится как «приветствуй».
-        if (f.sure && f.call && (said && name in MAYBE || name.startsWith("приветств") || name.startsWith("приветв"))) return Verdict.YES
+        if (f.call && (f.sure || alone) && (said && name in MAYBE || name.startsWith("приветств") || name.startsWith("приветв"))) return Verdict.YES
         if (alone) return Verdict.NO
-        return if (f.sure || said || name in MAYBE) Verdict.LATER else Verdict.NO
+        return if (f.sure || said || name in MAYBE || name in NEAR) Verdict.LATER else Verdict.NO
     }
 
     /** Фраза целиком: за похожим на имя словом стоит команда. Слово [i] это имя, возможно неузнанное. */
@@ -174,13 +193,17 @@ object WakeWord {
         val name = w[i]
         if (f.sure && ORDER.matches(name)) return true
         val joint = name in JOINTS && w.getOrNull(i + 1)?.let { it in NAMES } == true
-        val link = name == "то" && w.getOrNull(i + 1)?.let { it in LINK } == true
-        val next = w.getOrNull(if (joint || link) i + 2 else i + 1) ?: return false
+        val links = if (name == "то") linked(w.drop(i + 1)) else 0
+        val link = links > 0
+        val at = i + 1 + if (joint) 1 else links
+        // Дальше точная модель ничего не услышала: слитное «Эйтой» само по себе обращение.
+        val next = w.getOrNull(at) ?: return joint || !link && (name in ALIKE || FUSED.matches(name))
         val heard = name in NAMES || joint
         if (!f.sure && !heard && name !in NEAR && name !in ALIKE && name !in MAYBE && !FUSED.matches(name) && !(i > 0 && name in WEAK)) return false
         if (name.length > 6) return false
         if ((if (link) CAR else ORDER).matches(next) || !link && (f.sure || heard) && ASK.matches(next)) return true
-        return name !in MAYBE && PLEA.matches(w.drop(if (joint || link) i + 2 else i + 1).joinToString(" "))
+        val plea = w.drop(at).joinToString(" ")
+        return PLEA.matches(plea) && !(name == "ой" && TALK.matches(plea)) // «Ой, поехали домой» скажут и пассажиру
     }
 
     /** Собирает слова из частей потоковой модели: новое слово начинается с «▁» или пробела. */

@@ -49,6 +49,7 @@ class WakeEar(assets: AssetManager?, dir: String = "models") {
     private val hum = HighPass(250.0)
     private var last: WakeWord.Hit? = null // всё до этого места уже проверено
     private var held: WakeWord.Hit? = null // похоже на имя, фраза дослушивается до конца
+    private var heldWords = 0 // столько слов фразы уже проверено
 
     /**
      * Порция звука в покое. [total]: место её конца в записи. Не null: место, похожее на имя; решение точной модели о нём
@@ -65,9 +66,15 @@ class WakeEar(assets: AssetManager?, dir: String = "models") {
             val now = (total - base).toFloat() / Dsp.RATE
             val wait = held
             if (wait != null) {
-                if (now - words.last().end < PAUSE && now - wait.start < LONG) return null
+                // Слова приходят с опозданием, и пауза бывает ложной. Фраза выросла: проверяется ещё раз.
+                val long = now - wait.start >= LONG
+                if (long || now - words.last().end >= PAUSE && words.size > heldWords) {
+                    heldWords = words.size
+                    if (long) held = null
+                    return found(wait, true)
+                }
+                if (now - words.last().end < OVER) return null
                 held = null
-                return found(wait, true)
             }
             WakeWord.find(words, now, last)?.let { return found(it, false) }
         }
@@ -84,7 +91,7 @@ class WakeEar(assets: AssetManager?, dir: String = "models") {
     fun answer(v: WakeWord.Verdict) {
         when (v) {
             WakeWord.Verdict.YES -> drop()
-            WakeWord.Verdict.LATER -> held = last
+            WakeWord.Verdict.LATER -> { held = last; heldWords = 0 }
             WakeWord.Verdict.NO -> {}
         }
     }
@@ -117,6 +124,7 @@ class WakeEar(assets: AssetManager?, dir: String = "models") {
 
     private companion object {
         const val PAUSE = 0.6f // столько тишины после слова: фраза кончилась
+        const val OVER = 1.1f // а после такой тишины продолжения уже не будет
         const val LONG = 5f
     }
 }
