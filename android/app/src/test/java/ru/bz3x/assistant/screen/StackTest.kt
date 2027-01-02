@@ -74,6 +74,26 @@ class StackTest {
         assertEquals(panel.id, 2)
     }
 
+    /** Панель закрыла правую часть экрана: Android 11 укоротил его границы, но целое окно и надписи под панелью не забыты. */
+    @Test fun screenUnderPanelStaysWhole() {
+        val whole = app(1, 1, words = listOf(word("运动", Box(1700, 240, 1760, 280))))
+        val cut = whole.moved(app(1, 1, Box(0, 0, 1280, 1080)))
+        assertEquals(Box(0, 0, 1280, 1080), cut.box)
+        assertEquals(screen, cut.body)
+        val panel = app(2, 2, Box(1280, 0, 1920, 1080))
+        val open = Stack.build(listOf(panel, cut), emptyList(), setOf(1, 2), screen).layers.last()
+        assertEquals(0f, open.plane.words[0].ink.seen(open.covers), 0f)
+        // Панель закрылась, открылся диалог: надпись видна и помнится.
+        val dialog = app(3, 3, Box(560, 320, 1360, 760))
+        val back = Stack.build(listOf(dialog), listOf(cut), setOf(1, 3), screen).layers.last()
+        assertTrue(back.kept)
+        assertEquals(1f, back.plane.words[0].ink.seen(back.covers), 0f)
+        // Взгляд только на место панели: остальной экран закрыт.
+        val only = Stack.around(panel.box, screen)
+        assertEquals(1f, Box(1300, 10, 1900, 1000).seen(only), 0f)
+        assertEquals(0f, Box(10, 10, 1200, 1000).seen(only), 0f)
+    }
+
     @Test fun newScreenRemovesOld() {
         val back = app(1, 1, words = listOf(word("设置", Box(100, 100, 200, 140))))
         val next = app(2, 1, veil = false)

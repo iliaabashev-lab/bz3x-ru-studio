@@ -65,15 +65,16 @@ enum class Kind { APP, SYSTEM, KEYBOARD, CAMERA, OWN }
 /**
  * Одно окно экрана. [cards]: его непрозрачные части, если само окно во весь экран прозрачное. [veil]: видно ли сквозь
  * окно во весь экран то, что под ним; null, пока не проверено. [seen]: номер прохода, когда система показывала окно.
+ * [box] Android 11 считает без того, что закрыто окнами сверху; [body]: окно целиком.
  */
 class Plane(
     val id: Int, val layer: Int, val kind: Kind, val pkg: String, val box: Box, val focused: Boolean = false,
     val touch: List<Box> = listOf(box), val cards: List<Box> = emptyList(), val veil: Boolean? = null,
     val words: List<Word> = emptyList(), val solid: List<Box> = emptyList(), val scrolls: List<Box> = emptyList(),
-    val seen: Long = 0, val name: String = "",
+    val seen: Long = 0, val name: String = "", val body: Box = box,
 ) {
     /** То же содержимое при новом положении среди окон. */
-    fun moved(f: Plane) = Plane(id, f.layer, kind, pkg, f.box, f.focused, f.touch, cards, f.veil, words, solid, scrolls, f.seen, f.name)
+    fun moved(f: Plane) = Plane(id, f.layer, kind, pkg, f.box, f.focused, f.touch, cards, f.veil, words, solid, scrolls, f.seen, f.name, body.join(f.box))
 }
 
 /**
@@ -117,6 +118,9 @@ object Stack {
      */
     fun closed(front: Plane?, ids: Set<Int>, rights: Set<Int>, below: Map<Int, Set<Int>>): Set<Int> =
         if (front == null) emptySet() else rights.filterTo(HashSet()) { it !in ids && front.id in below[it].orEmpty() }
+
+    /** Всё, кроме [part]: чтобы смотреть на снимке только на это место. */
+    fun around(part: Box, screen: Box): List<Box> = screen.minus(listOf(part))
 
     /** [now]: окна, которые отдаёт система; [before]: прочитанные раньше; [rights]: какие из них ещё могут быть на экране. */
     fun build(now: List<Plane>, before: List<Plane>, rights: Set<Int>, screen: Box): Scene {
