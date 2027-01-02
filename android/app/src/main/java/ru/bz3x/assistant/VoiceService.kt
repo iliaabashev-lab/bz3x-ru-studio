@@ -155,6 +155,7 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
         override fun run() {
             if (self !== this@VoiceService) return
             if (slept()) awake("конец сна", true)
+            Keeper.check(this@VoiceService)
             // Событие экрана теряется во сне: источник правды это сама система.
             talker.sleep(!getSystemService(PowerManager::class.java).isInteractive)
             mic.check()
@@ -170,6 +171,8 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
         wokeAt = now
         Journal.w("toy", "проверка связей: $why")
         car.revive(slept)
+        Keeper.check(this)
+        if (slept) main.post { CarUi.self?.woke() }
         if (Prefs.hardkey) keys.poke(slept)
         if (mic.check() && slept && !talker.active) mic.reopen()
         cloud.prewarm()
@@ -283,6 +286,16 @@ class VoiceService : Service(), VoiceOrchestrator.Ui {
         }
         Journal.w(who, text)
     }
+
+    // ---------- для перевода экрана ----------
+
+    /** Включён задний ход. Опрашивает службу машины, поэтому зовётся не из главного потока. */
+    fun reversing() = car.reversing()
+
+    /** Той молчит, и облако свободно: можно спросить перевод надписей, не задерживая ответ водителю. */
+    fun quiet() = !talker.active && !cloud.busy
+
+    fun translate(texts: List<String>): CloudClient.Words = cloud.screen(texts)
 
     /** Строка состояния для StatusReceiver. Опрашивает службы машины, поэтому зовётся не из главного потока. */
     fun status(): Map<String, String> {

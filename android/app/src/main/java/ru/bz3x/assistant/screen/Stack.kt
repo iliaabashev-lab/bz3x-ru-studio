@@ -1,0 +1,123 @@
+package ru.bz3x.assistant.screen
+
+import kotlin.math.max
+import kotlin.math.min
+
+/** Прямоугольник на экране в точках. Свой, а не android.graphics.Rect: весь расчёт проверяется обычным тестом. */
+data class Box(val l: Int, val t: Int, val r: Int, val b: Int) {
+    val w get() = r - l
+    val h get() = b - t
+    val empty get() = w <= 0 || h <= 0
+    val area get() = if (empty) 0L else w.toLong() * h
+    val cx get() = (l + r) / 2
+    val cy get() = (t + b) / 2
+
+    fun hits(o: Box) = l < o.r && o.l < r && t < o.b && o.t < b
+    fun holds(o: Box) = l <= o.l && t <= o.t && r >= o.r && b >= o.b
+    fun cut(o: Box) = Box(max(l, o.l), max(t, o.t), min(r, o.r), min(b, o.b))
+    fun join(o: Box) = Box(min(l, o.l), min(t, o.t), max(r, o.r), max(b, o.b))
+    fun grow(x: Int, y: Int = x) = Box(l - x, t - y, r + x, b + y)
+
+    /** Части прямоугольника, которые не закрыты ни одним из [covers]. */
+    fun minus(covers: List<Box>): List<Box> {
+        var left = if (empty) emptyList() else listOf(this)
+        for (c in covers) {
+            if (c.empty || left.none { it.hits(c) }) continue
+            left = left.flatMap { p ->
+                if (!p.hits(c)) return@flatMap listOf(p)
+                val top = max(p.t, c.t)
+                val bottom = min(p.b, c.b)
+                listOf(Box(p.l, p.t, p.r, top), Box(p.l, bottom, p.r, p.b), Box(p.l, top, c.l, bottom), Box(c.r, top, p.r, bottom)).filter { !it.empty }
+            }
+        }
+        return left
+    }
+
+    /** Какая доля прямоугольника видна под [covers]: от 0 до 1. */
+    fun seen(covers: List<Box>): Float = if (empty) 0f else minus(covers).sumOf { it.area }.toFloat() / area
+}
+
+/**
+ * Китайская надпись, прочитанная с экрана. Узла Android внутри нет: он возвращён системе сразу после чтения.
+ * [ink]: где стоят буквы, [size]: размер шрифта, [line]: высота строки или 0, если она неизвестна, [home]: ближайший
+ * контейнер шире самой надписи, [button]: кнопка или строка списка, в которой она лежит, [ru]: готовый перевод.
+ */
+class Word(
+    val text: String, val box: Box, val ink: Box, val size: Float, val line: Float, val home: Box, val pkg: String,
+    val id: String = "", val cls: String = "", val state: Int = ON, val button: Box? = null, val ru: String = "",
+) {
+    val on get() = state and ON != 0
+    val active get() = state and (SELECTED or CHECKED) != 0
+
+    companion object {
+        const val ON = 1
+        const val SELECTED = 2
+        const val CHECKED = 4
+    }
+}
+
+enum class Kind { APP, SYSTEM, KEYBOARD, CAMERA, OWN }
+
+/**
+ * Одно окно экрана. [cards]: его непрозрачные части, если само окно во весь экран прозрачное. [veil]: видно ли сквозь
+ * окно во весь экран то, что под ним; null, пока не проверено. [seen]: номер прохода, когда система показывала окно.
+ */
+class Plane(
+    val id: Int, val layer: Int, val kind: Kind, val pkg: String, val box: Box, val focused: Boolean = false,
+    val touch: List<Box> = listOf(box), val cards: List<Box> = emptyList(), val veil: Boolean? = null,
+    val words: List<Word> = emptyList(), val solid: List<Box> = emptyList(), val scrolls: List<Box> = emptyList(),
+    val seen: Long = 0, val name: String = "",
+) {
+    /** То же содержимое при новом положении среди окон. */
+    fun moved(f: Plane) = Plane(id, f.layer, kind, pkg, f.box, f.focused, f.touch, cards, f.veil, words, solid, scrolls, f.seen, f.name)
+}
+
+/**
+ * Порядок окон: что чем закрыто. Переводятся надписи всех видимых окон сразу, а не только верхнего.
+ *
+ * Когда открывается диалог, Android 11 убирает окно под ним из списка для спецвозможностей, хотя на экране оно видно.
+ * Поэтому надписи заднего экрана не стираются, а держатся из прошлого чтения, пока впереди диалог или прозрачное окно.
+ */
+object Stack {
+    /** [covers]: что лежит поверх надписей окна. [kept]: окно видно под диалогом, но система его не отдаёт. */
+    class Layer(val plane: Plane, val covers: List<Box>, val kept: Boolean)
+
+    /** [strict]: клавиатура и камера, надпись не должна задевать их даже краем. [doubt]: непроверенное окно во весь экран. */
+    class Scene(val layers: List<Layer>, val strict: List<Box>, val doubt: Plane?, val lost: List<Plane>)
+
+    /** Окно занимает почти весь экран. */
+    fun full(p: Plane, screen: Box) = p.box.cut(screen).area >= screen.area * 0.95
+
+    /** Область, сквозь которую нижние окна не видны. */
+    fun mask(p: Plane, screen: Box): List<Box> {
+        if (!full(p, screen)) return listOf(p.box)
+        // Касания мимо окна уходят вниз: значит, и рисует оно только там, где их принимает.
+        val part = p.touch.sumOf { it.cut(p.box).area } < p.box.area * 0.95
+        return when {
+            p.veil == true || part -> p.cards + if (part) p.touch.filter { !it.empty } else emptyList()
+            // Прозрачное служебное окно без содержимого ничего не закрывает.
+            p.veil == null && p.kind == Kind.SYSTEM && p.cards.isEmpty() && p.words.isEmpty() -> emptyList()
+            else -> listOf(p.box)
+        }
+    }
+
+    /** [now]: окна, которые отдаёт система; [before]: прочитанные раньше; [rights]: какие из них ещё могут быть на экране. */
+    fun build(now: List<Plane>, before: List<Plane>, rights: Set<Int>, screen: Box): Scene {
+        val top = now.sortedByDescending { it.layer }
+        val ids = now.mapTo(HashSet()) { it.id }
+        val lost = before.filter { it.kind == Kind.APP && it.id !in ids && it.id in rights }
+            .sortedWith(compareByDescending<Plane> { it.seen }.thenByDescending { it.layer })
+        val front = top.firstOrNull { it.focused && it.kind != Kind.KEYBOARD }
+        val through = front != null && lost.isNotEmpty() && front.kind != Kind.CAMERA && (!full(front, screen) || front.veil == true)
+        val covers = ArrayList<Box>()
+        val strict = ArrayList<Box>()
+        val layers = ArrayList<Layer>()
+        for (p in if (through) top + lost else top) {
+            if (p.kind == Kind.KEYBOARD || p.kind == Kind.CAMERA) { strict += p.box; continue }
+            layers += Layer(p, covers.toList(), p.id !in ids)
+            covers += mask(p, screen)
+        }
+        val doubt = front?.takeIf { lost.isNotEmpty() && it.kind != Kind.CAMERA && it.kind != Kind.OWN && full(it, screen) && it.veil == null }
+        return Scene(layers, strict, doubt, lost)
+    }
+}

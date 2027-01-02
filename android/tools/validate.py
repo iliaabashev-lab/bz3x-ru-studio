@@ -332,9 +332,21 @@ def check_screen():
     for flag in ('FLAG_NOT_TOUCHABLE', 'FLAG_NOT_FOCUSABLE', 'TYPE_ACCESSIBILITY_OVERLAY'):
         if 'WindowManager.LayoutParams.' + flag not in screen:
             err('ScreenRu.kt: слой без ' + flag)
-    # Узлы берутся в двух местах (корень окна и потомок), возвращаются в трёх: сразу, сразу и после разметки.
-    if len(re.findall(r'\.getChild\(|\bw\.root\b', screen)) != 2 or not all(x in screen for x in ('child.recycle()', 'root.recycle()', 'f.node.recycle()', 'w.recycle()')):
+    # Узлы берутся в двух местах (корень окна и потомок) и возвращаются сразу после чтения, как и само окно.
+    if len(re.findall(r'\.getChild\(|\bw\.root\b', screen)) != 2 or not all(x in screen for x in ('child.recycle()', 'root.recycle()', 'w.recycle()')):
         err('ScreenRu.kt: узел экрана взят и не возвращён')
+    # Русский экран не трогается: строка без иероглифов отсеивается до словаря, цветов и рисования.
+    if not re.search(r'Zh\.has\(', screen):
+        err('ScreenRu.kt: нет отсева надписей без иероглифов')
+    for name in ('Stack', 'Tint', 'Fit', 'Styles', 'Learned'):
+        src = read(os.path.join(MAIN, 'java', *PKG.split('.'), 'screen', name + '.kt'))
+        if re.search(r'^import (android|java\.net)', src, re.M):
+            err('screen/%s.kt: здесь только чистый Kotlin, иначе его не проверить тестом' % name)
+        if not os.path.exists(os.path.join(APP, 'src', 'test', 'java', *PKG.split('.'), 'screen', name + 'Test.kt')):
+            err('screen/%s.kt: нет теста' % name)
+    keeper = read(os.path.join(MAIN, 'java', *PKG.split('.'), 'Keeper.kt'))
+    if 'ServiceList.with(' not in keeper or 'if (!Prefs.screenRu || !allowed(ctx)) return' not in keeper:
+        err('Keeper.kt: список чужих служб может быть затёрт')
     if 'Ink.camera(pkg)' not in screen:
         err('ScreenRu.kt: перевод рисуется поверх камеры')
     if not re.search(r'eventTypes = if \(\w+(\.\w+)*\) SCREEN_EVENTS else 0', ui):

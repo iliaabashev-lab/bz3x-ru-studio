@@ -21,6 +21,7 @@ class BootReceiver : BroadcastReceiver() {
             Log.i("Toy", "boot: $action до разблокировки водителя, жду BOOT_COMPLETED")
             return
         }
+        Keeper.check(ctx)
         if (!Prefs.enabled) {
             Journal.w("boot", "$action: Той выключен водителем, не запускаю")
             return

@@ -107,6 +107,9 @@ class VehicleExecutor(private val ctx: Context, hardKey: HardKeyClient) : CarPor
         else -> ""
     }
 
+    /** Включена передача R: на экране камера, закрывать его нельзя. */
+    fun reversing() = gear() == "R"
+
     private fun speedValid(): Boolean? = when (chassis(Aidl.ChassisAdapter.getCarSpeedVd)) {
         Aidl.SpeedValid.VALID -> true
         Aidl.SpeedValid.NOT_VALID -> false

@@ -20,6 +20,8 @@
     <uses-permission android:name="android.permission.BLUETOOTH" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- Выдаётся только через adb (deploy_toy.py): Той возвращает свою службу спецвозможностей в список включённых. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <!-- Права машины. Обычному приложению машина даёт только часть из них: остальное Той делает кнопками родных экранов. -->
     <uses-permission android:name="android.car.permission.CAR_INFO" />
     <uses-permission android:name="android.car.permission.CAR_SPEED" />

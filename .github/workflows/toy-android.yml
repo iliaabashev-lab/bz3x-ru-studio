@@ -119,7 +119,7 @@ jobs:
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$BT/apksigner" verify --print-certs "$APK" | head -5
           "$BT/aapt2" dump badging "$APK" | tee "$RUNNER_TEMP/badging.txt" | grep -E "package:|sdkVersion|targetSdkVersion|native-code|uses-library"
-          grep -q "versionCode='21' versionName='2.0.1'" "$RUNNER_TEMP/badging.txt" || { echo "::error::версия APK не 21 / 2.0.1"; exit 1; }
+          grep -q "versionCode='22' versionName='2.0.2'" "$RUNNER_TEMP/badging.txt" || { echo "::error::версия APK не 22 / 2.0.2"; exit 1; }
           "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" > "$RUNNER_TEMP/manifest.txt"
           grep -E "foregroundServiceType|NavListener|ClusterActivity|BOOT_COMPLETED|ConfigReceiver|directBootAware" "$RUNNER_TEMP/manifest.txt" | head -20
           # ConfigReceiver принимает ключ облака: без права DUMP его мог бы вызвать кто угодно.

@@ -257,6 +257,36 @@ class CloudClient(private val ctx: Context) : CloudPort {
         }
     }
 
+    /** [texts]: переводы в том же порядке, null на месте непереведённого; сам список null, если облако не ответило. */
+    class Words(val texts: List<String?>?, val retryS: Int = 0)
+
+    /** Короткие китайские надписи экрана на русский. Фоновый запрос: кнопкой не рвётся, разговору не мешает. */
+    fun screen(texts: List<String>): Words {
+        if (Prefs.token.isBlank() || !online() || !wifi()) return Words(null)
+        return try {
+            val body = JSONObject().put("texts", JSONArray(texts)).toString().toByteArray()
+            val a = bounded(limitMs = SCREEN_MS + 5_000L) { post("/v2/screen", body, null, SCREEN_MS) }
+            if (a.code != 200) return Words(null, a.retryS).also { Journal.w("cloud", "надписи: код ${a.code}") }
+            val list = JSONObject(String(a.body)).getJSONArray("texts")
+            Words(texts.indices.map { if (list.isNull(it)) null else list.optString(it) })
+        } catch (e: IOException) {
+            Journal.w("cloud", "надписи: ${e.message}")
+            Words(null)
+        } catch (_: JSONException) {
+            Words(null)
+        }
+    }
+
+    /** Мобильный трафик на перевод экрана не тратится. */
+    private fun wifi(): Boolean = try {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        cm.getNetworkCapabilities(cm.activeNetwork)?.let {
+            it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } == true
+    } catch (_: RuntimeException) {
+        false
+    }
+
     fun health(): String = try {
         bounded {
             val c = open("/health")
@@ -322,6 +352,7 @@ class CloudClient(private val ctx: Context) : CloudPort {
         private const val MARGIN_MS = 1_000
         private const val TOTAL_MS = 11_500L
         private const val BATCH_MS = 60_000
+        private const val SCREEN_MS = 20_000
         private const val POLL_MS = 60L
         private const val WARM_MS = 50_000L
         private const val NEVER = -WARM_MS

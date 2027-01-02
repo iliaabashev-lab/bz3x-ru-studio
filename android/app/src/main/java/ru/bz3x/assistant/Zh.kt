@@ -138,7 +138,7 @@ class Zh(lines: Sequence<String>) {
 
     companion object {
         private val SPEC = Regex("%(\\d+\\$)?[-+0-9.,]*[sdf]|%%")
-        private val RUN = Regex("[\\u3400-\\u9fff]+")
+        private val RUN = Regex("(?:[\\u3400-\\u9fff\\uf900-\\ufaff]|[\\ud840-\\ud887][\\udc00-\\udfff])+")
         private val DATE = Regex("(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*日")
         private val YEAR = Regex("(\\d{4})\\s*年\\s*")
         private val MONTHS = listOf("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
@@ -153,7 +153,13 @@ class Zh(lines: Sequence<String>) {
 
         private fun esc(c: Char) = if (c.isLetterOrDigit()) c.toString() else "\\" + c
 
-        fun has(s: CharSequence) = s.any { it in '\u3400'..'\u9fff' }
+        /**
+         * Иероглиф: основной блок, расширение A, совместимые начертания и редкие знаки расширений B и дальше (они занимают
+         * две половины UTF-16, первая половина от D840 до D887). Русский, латиница, цифры и знаки сюда не попадают.
+         */
+        fun cjk(c: Char) = c in '\u3400'..'\u9fff' || c in '\uf900'..'\ufaff' || c in '\ud840'..'\ud887'
+
+        fun has(s: CharSequence) = s.any(::cjk)
 
         /** Ключ словаря: без пробелов, узкая пунктуация, без знаков в конце. Сами слова не меняются. */
         fun key(s: String, cut: Boolean = true): String {

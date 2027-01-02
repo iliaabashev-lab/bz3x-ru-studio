@@ -18,7 +18,8 @@ fun tokenSha256(token: String): String =
  * Состояние Той: `am broadcast --user N -f 32 -n ru.bz3x.assistant/.StatusReceiver` печатает в ответе одну строку
  * `sha=…;v=2;mic=1;rate=48000;rms=…;hardkey=1;scene509=ok;adapter=1;power=1;media=1;speed=0;range=412;soc=78;
  * tts=auto/local_ok;cache=58;city=…;last_err=…;screen_tr=0;btn=0;ww=1;on=1` и поля прежней версии, которые читает
- * студия: overlay, carui, ru, labels, missed. mic: выбранный источник, 0 без права на микрофон. fx: разрешена ли
+ * студия: overlay, carui, ru, labels, missed. words: сколько надписей перевело облако, guard: может ли Той сам вернуть
+ * службу CarUi в список включённых. mic: выбранный источник, 0 без права на микрофон. fx: разрешена ли
  * встроенная обработка микрофона, gear: передача, spd_ok: подтвердил ли сервис скорость приборки, turns: записей в
  * чёрном ящике. С `--ez history true` ответ это сам ящик: JSON последних 20 обращений, см. FlightRecorder.
  * На Android 11 shell не читает папку приложения у водителя, поэтому ответ даёт само приложение. Отправителю нужно
@@ -68,6 +69,8 @@ class StatusReceiver : BroadcastReceiver() {
         out["ru"] = flag(Prefs.screenRu)
         out["labels"] = ScreenRu.shown.toString()
         out["missed"] = ScreenRu.misses.toString()
+        out["words"] = ScreenRu.words.toString()
+        out["guard"] = flag(Keeper.allowed(ctx))
         // Разделители и кавычки внутри значений сломали бы разбор строки.
         return out.entries.joinToString(";") { (k, v) -> k + "=" + v.replace(Regex("[;=\"\\r\\n]"), " ") }
     }

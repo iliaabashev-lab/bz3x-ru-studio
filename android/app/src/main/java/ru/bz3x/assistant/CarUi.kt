@@ -2,6 +2,7 @@ package ru.bz3x.assistant
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.res.Configuration
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import ru.bz3x.assistant.car.HardKeyClient
@@ -33,6 +34,8 @@ class CarUi : AccessibilityService() {
         serviceInfo = serviceInfo?.apply {
             eventTypes = if (on) SCREEN_EVENTS else 0
             flags = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS or if (on) SCREEN_FLAGS else 0
+            // С задержкой система сливает события одного вида и теряет, какое окно изменилось; частоту держит ScreenRu.
+            notificationTimeout = 0
         }
         if (!on) {
             screen?.close()
@@ -51,6 +54,17 @@ class CarUi : AccessibilityService() {
     }
 
     override fun onInterrupt() {}
+
+    /** Магнитола проснулась: экран перечитывается целиком, перевод не ждёт первого события. */
+    fun woke() {
+        screen?.refresh()
+    }
+
+    /** День сменился ночью или наоборот: у надписей другие цвета. */
+    override fun onConfigurationChanged(c: Configuration) {
+        super.onConfigurationChanged(c)
+        screen?.refresh()
+    }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         screen?.onEvent(e)

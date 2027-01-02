@@ -1,0 +1,78 @@
+name: toy-screen
+
+# Перевод китайского остатка на настоящем Android 11: эмулятор, пример экрана в цветах bZ3X, снимки до и после.
+# Снимки и отчёт кладутся в ветку screen-log: место под артефакты не тратится.
+on:
+  workflow_dispatch:
+  push:
+    branches: [toy-v2]
+    paths:
+      - 'android/app/src/main/java/ru/bz3x/assistant/screen/**'
+      - 'android/app/src/main/java/ru/bz3x/assistant/ScreenRu.kt'
+      - 'android/app/src/main/java/ru/bz3x/assistant/CarUi.kt'
+      - 'android/app/src/main/java/ru/bz3x/assistant/Keeper.kt'
+      - 'android/tools/screen_demo/**'
+      - '.github/workflows/toy-screen.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toy-screen
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    uses: ./.github/workflows/toy-android.yml
+    with:
+      abis: x86_64
+      artifact: toy-apk-screen
+
+  screen:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          pip install --quiet pillow
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/apk
+          key: toy-apk-screen-${{ github.run_id }}
+          fail-on-cache-miss: true
+
+      - name: Пример экрана
+        run: bash android/tools/screen_demo/build.sh "$RUNNER_TEMP/demo.apk"
+
+      - name: Эмулятор Android 11 и снимки
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          cores: 4
+          ram-size: 4096M
+          disk-size: 6G
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash android/tools/screen_demo/run.sh "$RUNNER_TEMP/apk/ru.bz3x.assistant.apk" "$RUNNER_TEMP/demo.apk" "$RUNNER_TEMP/shots"
+
+      - name: Снимки в ветку screen-log
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ job.status }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/shots" && cd "$RUNNER_TEMP/shots"
+          echo "$RESULT $GITHUB_SHA" > result.txt
+          git init -q -b x . && git add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "screen $RESULT"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/screen-log

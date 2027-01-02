@@ -2,13 +2,19 @@ package ru.bz3x.assistant
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Region
+import android.graphics.RegionIterator
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -25,31 +31,52 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONObject
+import ru.bz3x.assistant.screen.Box
+import ru.bz3x.assistant.screen.Fit
+import ru.bz3x.assistant.screen.Grid
+import ru.bz3x.assistant.screen.Kind
+import ru.bz3x.assistant.screen.Learned
+import ru.bz3x.assistant.screen.Plane
+import ru.bz3x.assistant.screen.Role
+import ru.bz3x.assistant.screen.Stack
+import ru.bz3x.assistant.screen.Style
+import ru.bz3x.assistant.screen.Styles
+import ru.bz3x.assistant.screen.Tint
+import ru.bz3x.assistant.screen.Word
 import java.io.File
-import kotlin.math.abs
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Перевод экрана: штатные приложения машины остаются как есть, а поверх каждой китайской надписи рисуется русская.
- * Прошивка и чужие приложения не меняются, нажатия проходят сквозь слой к настоящим кнопкам. Надписи читаются через
- * спецвозможности, перевод берётся из словаря в APK, интернет не нужен.
+ * Перевод остатков: надписи, которые не перевели ни оверлеи (RRO), ни bz3xtool. Штатные приложения не меняются, поверх
+ * каждой китайской надписи рисуется русская, нажатия проходят сквозь слой к настоящим кнопкам. На экране без иероглифов
+ * не рисуется ничего.
  *
- * Работает сам после включения машины: службу CarUi запускает система. Выключается на экране Той.
+ * Здесь только работа с Android: окна, узлы, снимок, рисование. Решения лежат в пакете screen и проверяются тестами:
+ * Stack (что чем закрыто), Tint (цвета), Fit (место и кегль), Styles (память цветов), Learned (перевод из облака).
  */
 class ScreenRu(private val svc: CarUi) {
-    private class Label(
-        val text: String, val box: Rect, val cover: RectF, val layout: StaticLayout, val x: Float, val y: Float,
-        val patch: RectF, var bg: Int, var fg: Int, var colored: Boolean, val pkg: String,
-        /** Высота строки; 0, если где стоят буквы, неизвестно. */
-        val line: Float,
-    ) {
-        /** На снимке экрана надписи нет: её закрывает шапка или другой элемент. Перевод тогда не рисуется. */
+    private class Label(val word: Word, val plane: Plane) {
+        val role = Fit.role(word)
+        /** null: вид ещё неизвестен, до снимка надпись остаётся китайской. */
+        var style: Style? = null
+        /** Чистое место вокруг букв по снимку, если он был. */
+        var free: Box? = null
+        var cell = word.box
+        /** Граница с соседними надписями. */
+        var room = word.box
+        var patch = word.box
+        var layout: StaticLayout? = null
+        var x = 0f
+        var y = 0f
+        var covers: List<Box> = emptyList()
+        var kept = false
+        /** На снимке надписи нет: её закрывает шапка списка или другой элемент. */
         var hidden = false
         var tries = 0
-
-        /** Нужен ещё один снимок: цвета не подобраны или надпись пока закрыта. Попыток не больше TRIES. */
-        val waiting get() = (hidden || !colored) && tries < TRIES
+        /** Перевод сейчас на экране: китайских букв под ним на снимке уже не видно. */
+        var drawn = false
     }
 
     private val ui = Handler(Looper.getMainLooper())
@@ -57,30 +84,60 @@ class ScreenRu(private val svc: CarUi) {
     private val work = Handler(thread.looper)
     private val layer = Layer(svc)
     private var added = false
+    private var layerAfter = 0L
+    @Volatile private var closed = false
     private var zh: Zh? = null
+    private val styles = Styles()
+    private val learned = Learned { System.currentTimeMillis() }
+
+    // ---------- состояние потока screen-ru ----------
     private var labels: Map<String, Label> = emptyMap()
-    private val palette = HashMap<String, Pair<Int, Int>>()
-    private val missed = HashSet<String>()
-    private var gap = 250L
-    private var lastScan = 0L
+    /** Последнее чтение каждого окна: окно без новых событий заново не читается. */
+    private val reads = HashMap<Int, Plane>()
+    private val readAt = HashMap<Int, Long>()
+    /** Окна, которые ещё могут быть на экране, хотя система их не отдаёт (под диалогом). */
+    private val rights = HashSet<Int>()
+    private val memory = LinkedHashMap<Int, Plane>()
+    private val prints = HashMap<Int, Tint.Print>()
+    /** Окна под нынешним верхним, которые сверены со снимком: «верхнее/нижнее». */
+    private val proved = HashSet<String>()
+    /** Во сколько раз темнеет экран под окном с таким именем: «приложение/класс». Хранится на диске. */
+    private val veils = HashMap<String, Float>()
+    private var veilsDirty = false
+    /** То же для уже открытых окон, 0: окно во весь экран непрозрачное. */
+    private val shades = HashMap<Int, Float>()
+    private var shape: List<Pair<Int, Box>> = emptyList()
+    private var scene: Stack.Scene? = null
+    private var passes = 0L
+    @Volatile private var gap = MIN_GAP
+    @Volatile private var lastScan = 0L
+    private var backing = false
+    private var backingAt = 0L
     private var lastShot = 0L
     private var failures = 0
-    @Volatile private var planned = false
-    // Экран сменился: снимок, заказанный для прежнего, уже не показывается.
+    private var blackShots = 0
+    private var dark = true
+    private var saving = false
+    private var asking = false
+    private val missed = HashSet<String>()
+    /** Снимок экрана не даётся: цвета берутся из запасной палитры. */
+    private var blind = false
+    private val shoot = Runnable { if (!closed) take() }
+    private var shotPlanned = false
+
+    // ---------- общее с главным потоком ----------
+    private val dirty: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+    private val names = ConcurrentHashMap<Int, String>()
+    private val solid: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+    private val scrolls = ConcurrentHashMap<Int, List<Box>>()
+    private val kinds = HashMap<String, Boolean>()
+    /** Экран сменился: проход и снимок, начатые до этого, уже не показываются. */
     @Volatile private var epoch = 0
     @Volatile private var recolor = false
-    /** Снимок экрана не даётся: надписи рисуются без проверки. */
-    @Volatile private var blind = false
-    @Volatile private var closed = false
-    /** Номер прохода: снимок, который пришёл после следующего прохода, старые надписи уже не возвращает. */
-    private var turn = 0
-    /** Отложенный снимок один: новый проход заменяет его своим. */
-    private var shot: Runnable? = null
-    /** Слой перевода не открылся: до этого времени не пробовать снова. */
-    private var layerAfter = 0L
+    private var plannedAt = 0L
 
     private val scan = Runnable {
-        planned = false
+        synchronized(this) { plannedAt = 0L }
         if (closed) return@Runnable
         try {
             pass()
@@ -88,6 +145,7 @@ class ScreenRu(private val svc: CarUi) {
         } catch (t: Throwable) {
             // Чужой экран мог исчезнуть посреди чтения. Старые надписи убираются: лучше китайский, чем неверный.
             show(emptyMap())
+            reads.clear()
             failures++
             if (failures == 1) Journal.w("screen", "чтение экрана: $t")
             lastScan = SystemClock.uptimeMillis()
@@ -101,11 +159,27 @@ class ScreenRu(private val svc: CarUi) {
         }
     }
 
+    /** Камера заднего вида бывает и без отдельного окна: при передаче R перевод убирается в любом случае. */
+    private val guard = object : Runnable {
+        override fun run() {
+            if (closed) return
+            val was = backing
+            val now = reversing()
+            if (now && !was) { epoch++; ui.post { layer.drop { true } } }
+            if (now != was) plan(0, true)
+            if (now || labels.isNotEmpty()) work.postDelayed(this, GUARD_MS)
+        }
+    }
+
     init {
         work.post {
             try {
                 zh = svc.assets.open("zh-ru.tsv").bufferedReader().useLines { Zh(it) }
-                Journal.w("screen", "перевод экрана: словарь ${zh?.size}, включён: ${Prefs.screenRu}")
+                file(STYLES).takeIf { it.exists() }?.useLines { styles.load(it) }
+                file(WORDS).takeIf { it.exists() }?.useLines { learned.load(it) }
+                words = learned.size
+                file(VEILS).takeIf { it.exists() }?.forEachLine { x -> x.split('\t').let { p -> p.getOrNull(1)?.toFloatOrNull()?.let { veils[p[0]] = it } } }
+                Journal.w("screen", "перевод экрана: словарь ${zh?.size}, из облака ${learned.size}, цветов ${styles.size}, включён: ${Prefs.screenRu}")
             } catch (t: Throwable) {
                 Journal.w("screen", "словарь не читается: $t")
             }
@@ -122,64 +196,419 @@ class ScreenRu(private val svc: CarUi) {
         }
         shown = 0
         misses = 0
+        work.post { save() }
         thread.quitSafely()
     }
 
-    /** Переключатель на экране Той. */
+    /** Переключатель на экране Той, смена дня и ночи, пробуждение: всё читается заново. */
     fun refresh() {
-        work.post { labels = emptyMap(); show(emptyMap()) }
+        work.post {
+            reads.clear()
+            memory.clear()
+            rights.clear()
+            prints.clear()
+            shades.clear()
+            blind = false
+            blackShots = 0
+            show(emptyMap())
+        }
+        recolor = true
         plan(100)
     }
 
+    // ---------- события (главный поток) ----------
+
     fun onEvent(e: AccessibilityEvent) {
         if (closed || !Prefs.screenRu) return
-        if (e.packageName?.toString() == svc.packageName) {
-            // Открылся экран самого Тоя: надписи прежнего экрана убираются.
-            if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) plan(60)
-            return
-        }
+        val pkg = e.packageName?.toString().orEmpty()
+        val win = e.windowId
+        if (win >= 0) dirty += win
         when (e.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                hide()
                 recolor = true
-                plan(60)
+                if (Ink.camera(pkg)) {
+                    epoch++
+                    layer.drop { true }
+                } else if (e.contentChangeTypes == 0 && win >= 0) {
+                    val cls = e.className?.toString().orEmpty()
+                    names[win] = "$pkg/$cls"
+                    if (opaque(pkg, cls)) {
+                        // Новый экран закрыл прежний целиком: его надписи уходят сразу. Под диалогом они остаются.
+                        solid += win
+                        epoch++
+                        layer.drop { it.app && it.win != win }
+                        work.post { rights.retainAll(setOf(win)); memory.keys.retainAll(rights); prints.keys.retainAll(rights); proved.clear() }
+                    }
+                }
+                plan(0, true)
                 // Экран часто доезжает анимацией: второй проход ставит надписи на окончательные места.
-                work.postDelayed({ plan(0) }, 600)
+                work.postDelayed({ dirty += win; plan(0) }, 600)
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                hide()
-                work.removeCallbacks(scan)
-                planned = false
-                plan(180)
+                // Уходят только надписи внутри того, что прокручивают.
+                val areas = scrolls[win]
+                epoch++
+                layer.drop { it.win == win && (areas.isNullOrEmpty() || areas.any { a -> a.hits(it.ink) }) }
+                plan(180, later = true)
             }
             // Нажатая вкладка меняет цвет фона.
-            AccessibilityEvent.TYPE_VIEW_CLICKED -> { recolor = true; plan(300) }
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> plan(120)
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> { recolor = true; plan(250) }
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> plan(0, true)
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> plan(60)
         }
     }
 
-    /** Проход не чаще gap: чтение большого экрана занимает десятки миллисекунд, магнитола не должна тормозить. */
-    private fun plan(delay: Long) {
-        if (closed || planned) return
-        planned = true
-        val wait = max(delay, lastScan + gap - SystemClock.uptimeMillis())
-        work.postDelayed(scan, wait)
+    /**
+     * Закрывает ли окно с таким классом весь экран. Имя обычного экрана это имя его Activity с непрозрачной темой, у
+     * диалога, шторки и всплывающего меню здесь класс диалога или разметки.
+     */
+    private fun opaque(pkg: String, cls: String): Boolean = kinds.getOrPut("$pkg/$cls") {
+        try {
+            val info = svc.packageManager.getActivityInfo(android.content.ComponentName(pkg, cls), 0)
+            val theme = svc.createPackageContext(pkg, 0).resources.newTheme().apply { applyStyle(info.themeResource, true) }
+            val a = theme.obtainStyledAttributes(intArrayOf(android.R.attr.windowIsFloating, android.R.attr.windowIsTranslucent)) // по возрастанию номеров
+            try { !a.getBoolean(0, false) && !a.getBoolean(1, false) } finally { a.recycle() }
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        } catch (_: RuntimeException) {
+            true // экран есть, но тема не читается: обычный экран непрозрачный
+        }
     }
 
-    private fun hide() {
-        epoch++
-        ui.post { layer.labels = emptyList() }
+    /**
+     * Проход не чаще gap: чтение большого экрана занимает десятки миллисекунд, магнитола не должна тормозить. [urgent]:
+     * сменились окна, ждать нельзя. [later]: отложить уже назначенный проход, пока экран прокручивают.
+     */
+    private fun plan(delay: Long, urgent: Boolean = false, later: Boolean = false) {
+        if (closed) return
+        synchronized(this) {
+            val now = SystemClock.uptimeMillis()
+            val at = max(now + delay, lastScan + if (urgent) URGENT_GAP else gap)
+            if (plannedAt != 0L && !later && plannedAt <= at) return
+            work.removeCallbacks(scan)
+            plannedAt = at
+            work.postAtTime(scan, at)
+        }
     }
 
-    private fun show(now: Map<String, Label>) {
-        labels = now
-        // Снимок ещё не сделан, а надпись ложится на соседнюю: возможно, она под шапкой. До снимка она не рисуется.
-        val list = now.values.filter { a ->
-            !a.hidden && (a.colored || blind || now.values.none { it !== a && !it.hidden && RectF.intersects(it.patch, a.patch) })
+    // ---------- чтение экрана ----------
+
+    private fun night() = svc.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_NO
+
+    /** Передача R. Спрашивается у машины не чаще двух раз в секунду. */
+    private fun reversing(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (now - backingAt >= GUARD_MS / 2) { backingAt = now; backing = VoiceService.self?.reversing() == true }
+        return backing
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pass() {
+        if (zh == null) return
+        if (!Prefs.screenRu) { if (labels.isNotEmpty()) show(emptyMap()); return }
+        val mark = epoch
+        val started = SystemClock.uptimeMillis()
+        passes++
+        val windows = svc.windows
+        val now = ArrayList<Plane>()
+        val screen: Box
+        try {
+            val own = windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            val frames = own.map { frame(it) }
+            screen = frames.map { it.box }.maxByOrNull { it.area } ?: Box(0, 0, 0, 0)
+            val form = frames.map { it.id to it.box }
+            if (form != shape && labels.isNotEmpty() && mark == epoch) {
+                // Окна сменились: прежние надписи обрезаются по ним сразу, само чтение экрана идёт следом.
+                show(arrange(frames.map { f -> (reads[f.id] ?: memory[f.id])?.moved(f) ?: f }, screen, false))
+            }
+            shape = form
+            for ((w, f) in own.zip(frames)) {
+                val old = reads[f.id]
+                val fresh = dirty.remove(f.id) || old == null || old.box != f.box || started - (readAt[f.id] ?: 0) > STALE_MS
+                val p = if (fresh) read(w, f, old ?: memory[f.id]) else old!!.moved(f)
+                // Окно не ответило: в следующий проход оно спрашивается снова.
+                if (p === f) readAt -= f.id else if (fresh) readAt[f.id] = started
+                reads[f.id] = p
+                scrolls[f.id] = p.scrolls
+                now += p
+            }
+        } finally {
+            for (w in windows) w.recycle()
+        }
+        val ids = now.mapTo(HashSet()) { it.id }
+        reads.keys.retainAll(ids)
+        readAt.keys.retainAll(ids)
+        scrolls.keys.retainAll(ids)
+        val took = SystemClock.uptimeMillis() - started
+        // Чтение экрана занимает не больше пятой части времени одного ядра.
+        gap = (took * 4).coerceIn(MIN_GAP, 1000)
+        lastScan = SystemClock.uptimeMillis()
+        if (mark != epoch) {
+            // Новый проход уже назначен тем событием, которое сменило экран.
+            if (synchronized(this) { plannedAt == 0L }) plan(60)
+            return
+        }
+        for (p in now) if (p.kind == Kind.APP) { rights += p.id; memory[p.id] = p }
+        memory.keys.retainAll(rights)
+        shades.keys.retainAll(ids)
+        // Имя окна приходит с событием раньше, чем само окно появляется в списке, поэтому лишнее убирается не сразу.
+        if (names.size > 64) { names.keys.retainAll(ids + rights); solid.retainAll(ids + rights) }
+        settle(arrange(now, screen, true))
+        ask()
+        if (styles.dirty || learned.dirty || veilsDirty || learned.waiting) later()
+    }
+
+    /** Окно без содержимого: место, порядок и область касаний. */
+    private fun frame(w: AccessibilityWindowInfo): Plane {
+        val box = Rect().also { w.getBoundsInScreen(it) }.box()
+        val region = Region().also { w.getRegionInScreen(it) }
+        val touch = ArrayList<Box>()
+        val it = RegionIterator(region)
+        val r = Rect()
+        while (it.next(r)) touch += r.box()
+        val kind = when (w.type) {
+            AccessibilityWindowInfo.TYPE_APPLICATION -> Kind.APP
+            AccessibilityWindowInfo.TYPE_INPUT_METHOD -> Kind.KEYBOARD
+            else -> Kind.SYSTEM
+        }
+        val name = names[w.id].orEmpty()
+        val veil = if (w.id in solid) false else (shades[w.id] ?: veils[name])?.let { k -> k > 0f }
+        return Plane(w.id, w.layer, kind, "", box, w.isFocused, touch.ifEmpty { listOf(box) }, veil = veil, seen = passes, name = name)
+    }
+
+    private class Reading(val area: Box, old: Plane?) {
+        val words = ArrayList<Word>()
+        val solid = ArrayList<Box>()
+        val scrolls = ArrayList<Box>()
+        val cards = ArrayList<Box>()
+        val path = ArrayList<Box>()
+        val before = old?.words?.associateBy { key(it.box, it.text) } ?: emptyMap()
+    }
+
+    /** Узлы экрана берутся из общего запаса Android и возвращаются в него сразу, как прочитаны. */
+    @Suppress("DEPRECATION")
+    private fun read(w: AccessibilityWindowInfo, f: Plane, old: Plane?): Plane {
+        val root = w.root ?: return f
+        try {
+            val pkg = root.packageName?.toString().orEmpty()
+            val kind = if (pkg == svc.packageName) Kind.OWN else if (Ink.camera(pkg)) Kind.CAMERA else f.kind
+            val r = Reading(f.box, old)
+            if (kind == Kind.APP || kind == Kind.SYSTEM) visit(root, null, false, r, 0)
+            return Plane(f.id, f.layer, kind, pkg, f.box, f.focused, f.touch, r.cards, f.veil, r.words, r.solid, r.scrolls, f.seen, f.name)
+        } finally {
+            root.recycle()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun visit(n: AccessibilityNodeInfo, button: Box?, carded: Boolean, r: Reading, depth: Int) {
+        if (depth > 60 || !n.isVisibleToUser) return
+        val b = Rect().also { n.getBoundsInScreen(it) }.box()
+        val text = n.text?.toString().orEmpty()
+        val kids = n.childCount
+        var press = button
+        var inside = carded
+        if (!b.empty && b.hits(r.area)) {
+            if (!carded && b.area < r.area.area * 0.9) { r.cards += b; inside = true }
+            if (kids == 0 || text.isNotEmpty()) r.solid += b
+            if (n.isScrollable) r.scrolls += b
+            if (n.isClickable && b.h <= r.area.h / 4) press = b
+            // Строгий отбор: узел без иероглифов дальше этой строки не идёт. Поле ввода трогается, только пока в нём подсказка.
+            if (text.isNotEmpty() && Zh.has(text) && !n.isPassword && (!n.isEditable || n.isShowingHintText && !n.isFocused)) word(n, text, b, press, r)?.let { r.words += it }
+        }
+        r.path += b
+        for (i in 0 until kids) {
+            val child = n.getChild(i) ?: continue
+            try { visit(child, press, inside, r, depth + 1) } finally { child.recycle() }
+        }
+        r.path.removeAt(r.path.size - 1)
+    }
+
+    private fun word(n: AccessibilityNodeInfo, text: String, b: Box, button: Box?, r: Reading): Word? {
+        val pkg = n.packageName?.toString().orEmpty()
+        val id = n.viewIdResourceName.orEmpty()
+        val ru = zh?.tr(text) ?: learned.tr(text)
+        if (ru == null) { miss(pkg, id, text); return null }
+        val old = r.before[key(b, text)]
+        val cls = n.className?.toString().orEmpty()
+        val state = (if (n.isEnabled) Word.ON else 0) or (if (n.isSelected) Word.SELECTED else 0) or (if (n.isChecked) Word.CHECKED else 0)
+        val home = r.path.lastOrNull { it.holds(b) && it.w > b.w + 8 } ?: r.path.lastOrNull()?.takeIf { it.holds(b) } ?: b
+        if (old != null) return Word(text, b, old.ink, old.size, old.line, home, pkg, id, cls, state, button, ru)
+        val (ink, size, line) = measure(n, text, b)
+        return Word(text, b, ink, size, line, home, pkg, id, cls, state, button, ru)
+    }
+
+    /** Где на самом деле стоят буквы и какого они размера: TextView отдаёт рамку каждой и свой кегль. */
+    @Suppress("DEPRECATION")
+    private fun measure(n: AccessibilityNodeInfo, text: String, b: Box): Triple<Box, Float, Float> {
+        val can = n.availableExtraData
+        var size = 0f
+        if (RENDER in can && n.refreshWithExtraData(RENDER, Bundle())) size = n.extraRenderingInfo?.textSizeInPx ?: 0f
+        if (PLACES in can) {
+            val args = Bundle().apply {
+                putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, 0)
+                putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, min(text.length, 200))
+            }
+            if (n.refreshWithExtraData(PLACES, args)) {
+                val at = n.extras.getParcelableArray(PLACES)?.map { it as? RectF }.orEmpty()
+                val seen = at.filterNotNull().filter { it.width() > 0 && it.height() > 0 }
+                if (seen.isNotEmpty()) {
+                    val u = RectF(seen[0]).apply { seen.forEach { union(it) } }
+                    val ink = Rect().also { u.roundOut(it) }.box().cut(b)
+                    val line = seen[0].height()
+                    // Иероглиф квадратный: его ширина и есть кегль.
+                    if (size <= 0f) size = at.withIndex().filter { (i, c) -> c != null && i < text.length && Zh.cjk(text[i]) }.maxOfOrNull { it.value!!.width() } ?: (line * 0.78f)
+                    if (!ink.empty) return Triple(ink, size, line)
+                }
+            }
+        }
+        val guess = min(b.h.toFloat(), 40 * svc.resources.displayMetrics.density)
+        return Triple(b, if (size > 0f) size else guess * 0.74f, 0f)
+    }
+
+    /** Непереведённые надписи пишутся в папку Той и уходят на перевод в облако. Звонки и сообщения пропускаются. */
+    private fun miss(pkg: String, id: String, text: String) {
+        if (learned.want(pkg, text)) ask()
+        if (missed.size >= 3000 || text.length > 200 || PRIVATE.containsMatchIn(pkg) || !missed.add(pkg + text)) return
+        misses = missed.size
+        try {
+            File(svc.getExternalFilesDir("ui"), "untranslated.jsonl").apply { if (length() > 1_000_000) delete() }
+                .appendText(JSONObject().put("pkg", pkg).put("id", id).put("t", text).toString() + "\n")
+        } catch (_: Exception) {
+        }
+    }
+
+    // ---------- раскладка ----------
+
+    /** Надписи всех видимых окон по порядку окон. [whole]: содержимое прочитано, иначе только обрезаются прежние. */
+    private fun arrange(now: List<Plane>, screen: Box, whole: Boolean): Map<String, Label> {
+        val s = Stack.build(now, memory.values.toList(), rights, screen)
+        scene = s
+        val next = LinkedHashMap<String, Label>()
+        if (reversing()) return next
+        for (p in s.layers) for (w in p.plane.words) {
+            if (s.strict.any { it.hits(w.ink) } || w.ink.h < 8 || w.ink.w < 8 || w.ink.h < w.line * 0.6f) continue
+            if (w.ink.seen(p.covers) < 0.05f) continue
+            val key = "${p.plane.id}|${w.state}|${w.ru}|" + key(w.box, w.text)
+            val l = labels[key] ?: if (whole) make(w, p.plane) else continue
+            l.covers = p.covers.filter { it.hits(l.patch) }
+            l.kept = p.kept
+            next[key] = l
+        }
+        return next
+    }
+
+    private fun make(w: Word, p: Plane): Label {
+        val l = Label(w, p)
+        l.style = styles.find(w, night())
+        fit(l)
+        return l
+    }
+
+    private fun fit(l: Label) {
+        val w = l.word
+        val place = Fit.place(w, l.plane.solid, l.plane.words, l.plane.box, l.style?.padL ?: 0, l.style?.padR ?: 0)
+        val cell = l.free?.let { place.cell.cut(it).join(w.ink).cut(place.room) } ?: place.cell
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+        paint.typeface = if (l.role == Role.TITLE || l.role == Role.BUTTON) MEDIUM else Typeface.DEFAULT
+        val full = w.size.coerceIn(12f, 160f)
+        val least = max(full * 0.58f, 11f)
+        val align = when (place.side) {
+            Fit.Side.START -> Layout.Alignment.ALIGN_NORMAL
+            Fit.Side.CENTER -> Layout.Alignment.ALIGN_CENTER
+            Fit.Side.END -> Layout.Alignment.ALIGN_OPPOSITE
+        }
+        val parts = w.ru.split(' ', '\n', '-')
+        // Надпись в несколько строк остаётся такой, однострочная переносится не больше чем на три.
+        val most = if (w.line > 0 && w.ink.h > w.line * 1.6f) 12 else 3
+        val rows = (cell.h * 1.04f / (least * 1.17f)).toInt().coerceIn(1, most)
+        val pick = Fit.best(full, least, rows) { size, n ->
+            paint.textSize = size
+            val one = paint.fontMetrics.let { it.descent - it.ascent }
+            if (one * n > cell.h * 1.04f && n > 1 || one > cell.h * 1.3f) false
+            else if (n == 1) '\n' !in w.ru && paint.measureText(w.ru) <= cell.w
+            else parts.all { paint.measureText(it) <= cell.w } && build(w.ru, paint, cell.w, align, 99).let { it.lineCount <= n && it.height <= cell.h * 1.04f }
+        }
+        paint.textSize = pick.size
+        val made = build(w.ru, paint, max(cell.w, 1), align, pick.rows)
+        var tl = Float.MAX_VALUE
+        var tr = 0f
+        for (i in 0 until made.lineCount) { tl = min(tl, made.getLineLeft(i)); tr = max(tr, made.getLineRight(i)) }
+        l.cell = cell
+        l.room = place.room
+        l.layout = made
+        l.x = cell.l.toFloat()
+        l.y = w.ink.cy - made.height / 2f
+        l.patch = Box((l.x + tl).toInt(), l.y.toInt(), (l.x + tr).toInt() + 1, (l.y + made.height).toInt() + 1).cut(cell).join(w.ink).grow(2, 1).cut(place.room)
+    }
+
+    private fun build(t: String, p: TextPaint, width: Int, a: Layout.Alignment, rows: Int) =
+        StaticLayout.Builder.obtain(t, 0, t.length, TextPaint(p), width).setAlignment(a).setIncludePad(false)
+            .setBreakStrategy(Layout.BREAK_STRATEGY_BALANCED).setMaxLines(rows).setEllipsize(TextUtils.TruncateAt.END).build()
+
+    // ---------- показ ----------
+
+    /** Что делать с надписями прохода: показать сразу, подождать снимок или обойтись палитрой. */
+    private fun settle(next: Map<String, Label>) {
+        val now = SystemClock.uptimeMillis()
+        // Android 11 даёт снимок экрана не чаще раза в секунду.
+        val wait = max(0L, lastShot + SHOT_GAP - now)
+        val unknown = next.values.filter { it.style?.sure != true && !it.drawn && it.tries < TRIES }
+        // Ждать недолго: надпись секунду остаётся китайской и сразу появляется в своих цветах. Дольше: цвета соседа или палитры.
+        if (blind || wait > PATIENCE) unknown.filter { it.style == null }.forEach { provisional(it, next.values) }
+        next.values.filter { it.style == null && it.tries >= TRIES }.forEach { provisional(it, next.values) }
+        show(next)
+        val s = scene
+        val check = s != null && (s.doubt != null || s.layers.any { it.kept && pair(it.plane.id) !in proved })
+        val need = unknown.isNotEmpty() || check || recolor && next.isNotEmpty() || next.values.any { it.hidden && it.tries < TRIES } || contested(next.values).isNotEmpty()
+        if (need && !blind) shot(max(wait, if (unknown.isNotEmpty() && !check) 0 else SETTLE_MS))
+    }
+
+    private fun front(s: Stack.Scene?) = s?.layers?.firstOrNull { it.plane.focused }?.plane
+
+    private fun pair(back: Int) = "${front(scene)?.id}/$back"
+
+    /** Надписи, которые стоят одна на другой: строка списка под шапкой. Какая видна, покажет только снимок. */
+    private fun contested(all: Collection<Label>) = all.filter { a -> a.tries == 0 && !a.drawn && !blind && all.any { it !== a && !it.hidden && it.word.ink.hits(a.word.ink) } }
+
+    private fun provisional(l: Label, all: Collection<Label>) {
+        val w = l.word
+        val twin = all.firstOrNull { it !== l && it.style?.sure == true && it.role == l.role && it.plane.id == l.plane.id && it.word.state == w.state }
+        l.style = twin?.style?.copy(sure = false, padL = 0, padR = 0) ?: Tint.fallback(l.role, dark, scene?.layers?.any { it.plane.box.area > l.plane.box.area * 1.2 } == true, w.active, w.on)
+    }
+
+    private fun show(next: Map<String, Label>) {
+        val before = labels
+        labels = next
+        val unsure = contested(next.values).toSet()
+        val k = veil()
+        val list = ArrayList<Drawn>()
+        val ready = next.values.filter { it.style != null && it.layout != null && !it.hidden && it !in unsure }
+        // Две надписи одного окна на одном месте: остаётся верхняя.
+        val spare = ready.groupBy { it.plane.id }.values.flatMapTo(HashSet()) { same -> Fit.spare(same.map { it.word.ink }).map { same[it] } }
+        for (l in next.values) l.drawn = false
+        // Надписи идут от верхнего окна к нижнему: перевод заднего обрезается и по окнам перед ним, и по их переводам.
+        val upper = ArrayList<Box>()
+        val own = ArrayList<Box>()
+        var window = -1
+        for (l in ready) {
+            if (l in spare) continue
+            l.drawn = true
+            if (l.plane.id != window) { upper += own; own.clear(); window = l.plane.id }
+            own += l.patch
+            val s = l.style!!
+            val dim = if (l.kept) k else 1f
+            list += Drawn(
+                l.plane.id, l.plane.kind == Kind.APP, l.word.ink, l.patch, l.cell.grow(2, 1).cut(l.room), l.covers + upper.filter { it.hits(l.patch) }, Tint.dim(s.bg, dim), Tint.dim(s.bg2, dim), s.down,
+                // Скругление нужно, только если подложка доходит до угла самой кнопки.
+                if (l.word.button?.let { b -> !b.grow(-s.radius / 3).holds(l.patch) } == true) s.radius.toFloat() else 2f, Tint.dim(s.fg, dim), l.layout!!, l.x, l.y,
+            )
         }
         shown = list.size
+        if (before.isEmpty() && next.isNotEmpty()) { work.removeCallbacks(guard); work.postDelayed(guard, GUARD_MS) }
+        val mark = epoch
         ui.post {
-            if (closed) return@post
+            if (closed || mark != epoch) return@post
             if (!added && list.isNotEmpty() && SystemClock.uptimeMillis() >= layerAfter) {
                 try {
                     manager().addView(layer, layer.params())
@@ -190,328 +619,226 @@ class ScreenRu(private val svc: CarUi) {
                     return@post
                 }
             }
-            layer.labels = list
+            layer.items = list
         }
+    }
+
+    /** Затемнение заднего экрана под нынешним диалогом: сверенное раньше или обычное для Android. */
+    private fun veil(): Float {
+        val front = front(scene) ?: return 1f
+        return (shades[front.id] ?: veils[front.name])?.takeIf { it > 0f } ?: if ("Popup" in front.name) 1f else 0.4f
     }
 
     private fun manager() = svc.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
-    // ---------- чтение экрана ----------
+    // ---------- снимок и цвета ----------
 
-    private class Found(val node: AccessibilityNodeInfo, val text: String, val box: Rect, val parent: Rect, val pkg: String)
-
-    /** Узлы экрана берутся из общего запаса Android: прочитанные возвращаются в него сразу, найденные после разметки. */
-    @Suppress("DEPRECATION")
-    private fun pass() {
-        val dict = zh ?: return
-        turn++
-        shot?.let { work.removeCallbacks(it) }
-        shot = null
-        if (!Prefs.screenRu) { if (labels.isNotEmpty()) show(emptyMap()); return }
-        val started = SystemClock.uptimeMillis()
-        val found = ArrayList<Found>()
-        val solid = ArrayList<Rect>()
-        val next = LinkedHashMap<String, Label>()
-        val fresh = ArrayList<Label>()
-        val windows = svc.windows
-        try {
-            read(windows.sortedByDescending { it.layer }, found, solid)
-            for (f in found) {
-                val id = "${f.pkg}|${f.box.flattenToString()}|${f.text}"
-                val old = labels[id]
-                val l = old ?: run {
-                    val ru = dict.tr(f.text)
-                    if (ru == null) { miss(f); null } else label(f, ru, solid)
-                } ?: continue
-                next[id] = l
-                // Прежняя надпись тоже может быть без цветов: её снимок отменила прокрутка или смена экрана.
-                if (!l.colored && l.waiting) fresh += l
-            }
-        } finally {
-            for (f in found) f.node.recycle()
-            for (w in windows) w.recycle()
-        }
-        val took = SystemClock.uptimeMillis() - started
-        // Чтение экрана занимает не больше пятой части времени одного ядра.
-        gap = (took * 4).coerceIn(250, 2000)
-        lastScan = SystemClock.uptimeMillis()
-        val now = epoch
-        val need = recolor && next.isNotEmpty() || next.values.any { it.waiting }
-        // Android 11 даёт снимок экрана не чаще раза в секунду.
-        val wait = lastShot + 1050 - lastScan
-        if (!need || wait > 0) {
-            show(next)
-            if (need) shot = Runnable { if (!closed && now == epoch) paint(fresh, next, now) }.also { work.postDelayed(it, wait) }
-        } else {
-            // Цвета берутся со снимка экрана. Пока их нет, надписи этого экрана не показываются (доли секунды).
-            paint(fresh, next, now)
-        }
+    private fun shot(delay: Long) {
+        if (shotPlanned) work.removeCallbacks(shoot)
+        shotPlanned = true
+        work.postDelayed(shoot, delay)
     }
 
-    /** Окна идут сверху вниз: надпись под открытым поверх неё окном не рисуется. */
-    @Suppress("DEPRECATION")
-    private fun read(windows: List<AccessibilityWindowInfo>, found: MutableList<Found>, solid: MutableList<Rect>) {
-        val above = ArrayList<Rect>()
-        // Камера и клавиатура: надпись, которая задевает их хотя бы краем, не рисуется.
-        val strict = ArrayList<Rect>()
-        for (w in windows) {
-            val area = Rect().also { w.getBoundsInScreen(it) }
-            if (w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
-            val root = w.root
-            if (root == null) {
-                // Окно приложения не отвечает. Чужой экран под ним уже не виден, его надписи поверх окна не нужны.
-                if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION) above += area
-                continue
-            }
-            var kept = false
-            val pkg = root.packageName?.toString()
-            if (pkg == svc.packageName) {
-                // Экраны Тоя уже русские, а в списке «Что пишет приборка» нужны сами иероглифы.
-                if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION) above += area
-            } else if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD || Ink.camera(pkg)) {
-                strict += area
-            } else {
-                val before = found.size
-                kept = visit(root, root, area, above, strict, found, solid, 0)
-                // Прозрачное окно во весь экран без надписей ничего не закрывает.
-                if (found.size > before || root.childCount > 0) above += area
-            }
-            if (!kept) root.recycle()
-        }
-    }
-
-    /** true: узел попал в found и ещё нужен, вернуть его в запас Android должен pass. */
-    @Suppress("DEPRECATION")
-    private fun visit(
-        n: AccessibilityNodeInfo, parent: AccessibilityNodeInfo, area: Rect, above: List<Rect>, strict: List<Rect>,
-        found: MutableList<Found>, solid: MutableList<Rect>, depth: Int,
-    ): Boolean {
-        if (depth > 60 || !n.isVisibleToUser) return false
-        var kept = false
-        val b = Rect().also { n.getBoundsInScreen(it) }
-        val text = n.text?.toString().orEmpty()
-        val kids = n.childCount
-        if (!b.isEmpty && Rect.intersects(b, area) && above.none { it.contains(b.centerX(), b.centerY()) } && strict.none { Rect.intersects(it, b) }) {
-            if (kids == 0 || text.isNotEmpty()) solid += b
-            if (text.isNotEmpty() && !n.isEditable && !n.isPassword && Zh.has(text)) {
-                val p = Rect().also { parent.getBoundsInScreen(it) }
-                found += Found(n, text, b, if (p.contains(b)) p else b, n.packageName?.toString().orEmpty())
-                kept = true
-            }
-        }
-        for (i in 0 until kids) {
-            val child = n.getChild(i) ?: continue
-            if (!visit(child, n, area, above, strict, found, solid, depth + 1)) child.recycle()
-        }
-        return kept
-    }
-
-    /** Непереведённые надписи пишутся в папку Той: студия забирает их, и словарь пополняется. Звонки и сообщения пропускаются. */
-    private fun miss(f: Found) {
-        if (missed.size >= 3000 || f.text.length > 200 || PRIVATE.containsMatchIn(f.pkg) || !missed.add(f.pkg + f.text)) return
-        misses = missed.size
-        try {
-            File(svc.getExternalFilesDir("ui"), "untranslated.jsonl").apply { if (length() > 1_000_000) delete() }
-                .appendText(JSONObject().put("pkg", f.pkg).put("id", f.node.viewIdResourceName ?: "").put("t", f.text).toString() + "\n")
-        } catch (_: Exception) {
-        }
-    }
-
-    // ---------- размещение ----------
-
-    /** Где на самом деле стоят буквы: TextView отдаёт рамку каждой, иначе берётся вся рамка элемента. */
-    private fun ink(f: Found): Pair<RectF, Float>? {
-        val key = AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
-        if (key !in f.node.availableExtraData) return null
-        val args = Bundle().apply {
-            putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, 0)
-            putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, min(f.text.length, 200))
-        }
-        if (!f.node.refreshWithExtraData(key, args)) return null
-        val all = f.node.extras.getParcelableArray(key)?.mapNotNull { it as? RectF }?.filter { it.width() > 0 && it.height() > 0 } ?: return null
-        if (all.isEmpty()) return null
-        val u = RectF(all[0]).apply { all.forEach { union(it) } }
-        return if (u.intersect(RectF(f.box))) u to all[0].height() else null
-    }
-
-    private fun label(f: Found, ru: String, solid: List<Rect>): Label? {
-        val got = ink(f)
-        val b = f.box
-        val cover = got?.first ?: RectF(b)
-        val line = got?.second ?: min(b.height().toFloat(), 40 * svc.resources.displayMetrics.density)
-        // Надпись, от которой видна только полоска (список под краем экрана), не трогаем.
-        if (cover.height() < 8 || cover.width() < 8 || cover.height() < line * 0.6f) return null
-        val left = cover.left - b.left
-        val right = b.right - cover.right
-        val hug = left + right < b.width() * 0.15f + 8
-        val frame = if (hug) f.parent else b
-        val gapL = cover.left - frame.left
-        val gapR = frame.right - cover.right
-        val center = abs(gapL - gapR) < max(frame.width() * 0.12f, 6f)
-        // Русский длиннее: место добавляется до соседних элементов в той же строке, но не дальше родителя.
-        var roomL = min(b.left.toFloat(), cover.left)
-        var roomR = max(b.right.toFloat(), cover.right)
-        var limL = f.parent.left.toFloat() + 2
-        var limR = f.parent.right.toFloat() - 2
-        for (s in solid) {
-            if (s == b || s.contains(b) || min(s.bottom, b.bottom) - max(s.top, b.top) < b.height() * 0.3f) continue
-            if (s.right <= b.left + 2) limL = max(limL, s.right + 4f)
-            if (s.left >= b.right - 2) limR = min(limR, s.left - 4f)
-        }
-        if (center) {
-            val grow = min(roomL - limL, limR - roomR).coerceAtLeast(0f)
-            roomL -= grow; roomR += grow
-        } else roomR = max(roomR, limR)
-        val width = (roomR - roomL).toInt()
-        if (width < 16) return null
-        val height = max(b.height().toFloat(), cover.height()) + 2
-        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
-        val full = (line * 0.78f).coerceIn(12f, 160f)
-        val align = if (center) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL
-        var layout: StaticLayout? = null
-        var scale = 1f
-        while (scale > 0.5f) {
-            paint.textSize = full * scale
-            val rows = max(1, (height / (paint.fontMetrics.descent - paint.fontMetrics.ascent)).toInt())
-            val l = build(ru, paint, width, align, rows)
-            val cut = l.getEllipsisCount(l.lineCount - 1) > 0 || l.lineCount > rows
-            // Перенос посреди слова выдаёт строка без пробела на конце, поэтому каждое слово должно помещаться целиком.
-            val fits = ru.split(' ', '\n', '-').all { paint.measureText(it) <= width }
-            layout = l
-            if (!cut && fits && l.height <= height * 1.08f) break
-            scale -= 0.07f
-        }
-        val l = layout ?: return null
-        var tl = Float.MAX_VALUE
-        var tr = 0f
-        for (i in 0 until l.lineCount) { tl = min(tl, l.getLineLeft(i)); tr = max(tr, l.getLineRight(i)) }
-        val x = if (center) roomL else cover.left.coerceAtMost(roomR - (tr - tl))
-        val y = cover.centerY() - l.height / 2f
-        val patch = RectF(cover).apply { union(RectF(x + tl, y, x + tr, y + l.height)); inset(-3f, -1f) }
-        val known = palette[f.pkg]
-        return Label(ru, b, cover, l, x, y, patch, known?.first ?: DARK, known?.second ?: LIGHT, false, f.pkg, got?.second ?: 0f)
-    }
-
-    private fun build(t: String, p: TextPaint, width: Int, a: Layout.Alignment, rows: Int) =
-        StaticLayout.Builder.obtain(t, 0, t.length, TextPaint(p), width).setAlignment(a).setIncludePad(false)
-            .setMaxLines(rows).setEllipsize(TextUtils.TruncateAt.END).build()
-
-    // ---------- цвета ----------
-
-    private fun paint(fresh: List<Label>, next: Map<String, Label>, now: Int) {
+    private fun take() {
+        shotPlanned = false
+        if (labels.isEmpty() && scene?.doubt == null) return
         lastShot = SystemClock.uptimeMillis()
         recolor = false
-        val mine = turn
-        fun done() {
-            if (now != epoch || closed) return
-            // Пока снимок делался, экран прочитан заново: next устарел, цвета подхватит новый проход.
-            if (mine != turn) { plan(0); return }
-            show(next)
-            // Экран мог ещё проявляться: скрытые надписи проверяются снова.
-            if (next.values.any { it.waiting }) work.postDelayed({ if (now == epoch) plan(0) }, 1100)
-        }
+        val mark = epoch
+        val drawn = labels.values.filter { it.drawn }.toSet()
         svc.takeScreenshot(Display.DEFAULT_DISPLAY, { work.post(it) }, object : AccessibilityService.TakeScreenshotCallback {
             override fun onSuccess(s: AccessibilityService.ScreenshotResult) {
-                blind = false
                 val buffer = s.hardwareBuffer
+                var bmp: Bitmap? = null
                 try {
                     val hw = Bitmap.wrapHardwareBuffer(buffer, s.colorSpace)
-                    val bmp = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                    bmp = hw?.copy(Bitmap.Config.ARGB_8888, false)
                     hw?.recycle()
-                    if (bmp != null) {
-                        for (l in fresh) colors(bmp, l)
-                        for (l in next.values) if (l.colored && l !in fresh) { if (l.hidden) colors(bmp, l) else recheck(bmp, l) }
-                        // Защищённый экран на снимке целиком чёрный, по нему о надписях судить нельзя.
-                        if (next.values.all { it.hidden && it.tries >= TRIES && it.bg == Color.BLACK }) next.values.forEach { it.hidden = false }
-                        bmp.recycle()
-                    }
+                    if (bmp != null && mark == epoch && !closed) study(bmp, drawn)
                 } catch (t: Throwable) {
                     Journal.w("screen", "цвета экрана: $t")
                 } finally {
+                    bmp?.recycle()
                     buffer.close()
                 }
-                done()
+                if (closed) return
+                // Пока снимок делался, экран сменился: цвета подхватит новый проход.
+                if (mark != epoch) plan(0) else settle(labels)
             }
 
             override fun onFailure(code: Int) {
-                if (code != AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-                    blind = true
-                    fresh.forEach { it.tries++ }
-                }
-                done()
+                if (closed) return
+                if (code == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) { plan(300); return }
+                blind = true
+                settle(labels)
             }
         })
     }
 
-    /** Самый частый цвет вокруг рамки. */
-    private fun around(bmp: Bitmap, r: Rect): Int? {
-        val votes = HashMap<Int, IntArray>()
-        fun vote(x: Int, y: Int) {
-            if (x !in 0 until bmp.width || y !in 0 until bmp.height) return
-            val c = bmp.getPixel(x, y)
-            val v = votes.getOrPut(c and 0xF0F0F0) { IntArray(4) }
-            v[0]++; v[1] += Color.red(c); v[2] += Color.green(c); v[3] += Color.blue(c)
+    private fun study(bmp: Bitmap, drawn: Set<Label>) {
+        blind = false
+        val at = { x: Int, y: Int -> if (x in 0 until bmp.width && y in 0 until bmp.height) bmp.getPixel(x, y) else 0 }
+        val patches = drawn.map { it.patch }
+        val s = scene ?: return
+        under(s, patches, at)
+        var black = 0
+        var looked = 0
+        for (l in labels.values) {
+            if (l.kept) continue
+            if (l in drawn) { verify(bmp, l); continue }
+            if (l.style?.sure == true && !l.hidden && l.tries > 0) continue
+            looked++
+            if (!sample(bmp, l, patches)) black++
         }
-        val step = max(2, r.width() / 60)
-        for (x in r.left..r.right step step) { vote(x, r.top - 1); vote(x, r.bottom + 1) }
-        for (y in r.top..r.bottom step 3) { vote(r.left - 3, y); vote(r.right + 3, y) }
-        val best = votes.values.maxByOrNull { it[0] } ?: return null
-        return Color.rgb(best[1] / best[0], best[2] / best[0], best[3] / best[0])
+        // Защищённый экран на снимке целиком чёрный, по нему о надписях судить нельзя: цвета берутся из палитры.
+        blackShots = if (looked > 0 && black == looked) blackShots + 1 else 0
+        if (blackShots >= 2) for (l in labels.values) if (l.hidden) { l.hidden = false; l.tries = TRIES; provisional(l, labels.values) }
+        for (p in s.layers) {
+            if (p.kept || p.plane.kind != Kind.APP) continue
+            val print = Tint.print(p.plane.box, p.covers + patches, at) ?: continue
+            prints[p.plane.id] = print
+            if (print.c.size > print.marks) dark = Tint.ratio(print.c.last(), Tint.WHITE) > 4.5
+        }
     }
 
-    private fun far(a: Int, b: Int) = abs(Color.red(a) - Color.red(b)) + abs(Color.green(a) - Color.green(b)) + abs(Color.blue(a) - Color.blue(b))
-
-    private fun contrast(bg: Int) = if (Color.luminance(bg) > 0.4f) 0xFF15181C.toInt() else LIGHT
-
-    /** Надпись уже закрыта переводом: виден только фон вокруг. Сменился он — меняются подложка и буквы. */
-    private fun recheck(bmp: Bitmap, l: Label) {
-        val bg = around(bmp, Rect().also { l.patch.roundOut(it) }) ?: return
-        if (far(bg, l.bg) < 48) return
-        l.bg = bg
-        l.fg = contrast(bg)
+    /** Виден ли ещё задний экран под верхним окном и насколько он затемнён. */
+    private fun under(s: Stack.Scene, patches: List<Box>, at: (Int, Int) -> Int) {
+        val front = front(s) ?: return
+        val doubt = s.doubt != null
+        val back = (if (doubt) s.lost.firstOrNull() else s.layers.firstOrNull { it.kept }?.plane) ?: return
+        val print = prints[back.id]
+        val k = print?.let { Tint.through(it, patches + if (doubt) front.cards else listOf(front.box), at) }
+        if (k != null) {
+            shades[front.id] = k
+            if (front.name.isNotEmpty() && veils[front.name] != k) { veils[front.name] = k; veilsDirty = true }
+        } else if (doubt) {
+            // Непрозрачное окно запоминается только до закрытия: снимок мог попасть на середину анимации.
+            shades[front.id] = 0f
+        }
+        for (p in s.layers) if (p.kept) proved += pair(p.plane.id)
+        if (k == null && print != null && !doubt) {
+            // Под окном уже другой экран: прежние надписи к нему не относятся.
+            for (p in s.layers) if (p.kept) { rights -= p.plane.id; memory -= p.plane.id }
+        }
+        if (doubt || k == null && print != null) plan(0, true)
     }
 
-    /** Фон берётся вокруг надписи. Цвет букв: самый далёкий от фона цвет внутри неё. */
-    private fun colors(bmp: Bitmap, l: Label) {
+    private fun crop(bmp: Bitmap, area: Box): Grid? {
+        val a = area.cut(Box(0, 0, bmp.width, bmp.height))
+        if (a.empty) return null
+        val px = IntArray(a.w * a.h)
+        bmp.getPixels(px, 0, a.w, a.l, a.t, a.w, a.h)
+        return Grid(a.l, a.t, a.w, a.h, px)
+    }
+
+    /** Цвета китайской надписи, пока она ещё не закрыта. false: снимок на этом месте пустой. */
+    private fun sample(bmp: Bitmap, l: Label, patches: List<Box>): Boolean {
         l.tries++
-        val r = Rect().also { l.cover.roundOut(it) }
-        val bg = around(bmp, r) ?: return
-        var fg = bg
-        var most = 0
-        // Самая заметная точка каждой строки: по ним видно, какая часть букв на экране не закрыта.
-        val rows = IntArray(r.height() / 2 + 1)
-        // Соседний перевод уже нарисован и попал на снимок: его буквы не доказывают, что видна эта надпись.
-        val drawn = labels.values.filter { it !== l && !it.hidden && RectF.intersects(it.patch, l.cover) }.map { it.patch }
-        for (y in r.top until r.bottom step 2) for (x in r.left until r.right step 2) {
-            if (x !in 0 until bmp.width || y !in 0 until bmp.height) continue
-            if (drawn.any { it.contains(x.toFloat(), y.toFloat()) }) continue
-            val c = bmp.getPixel(x, y)
-            val d = far(c, bg)
-            val at = (y - r.top) / 2
-            if (d > rows[at]) rows[at] = d
-            if (d > most) { most = d; fg = c or (0xFF shl 24) }
+        val w = l.word
+        val cell = Fit.place(w, l.plane.solid, l.plane.words, l.plane.box).cell
+        val g = crop(bmp, cell.join(w.button?.takeIf { it.area < cell.area * 12 } ?: cell).grow(6)) ?: return true
+        val taken = (l.covers + patches).filter { it.hits(cell) }
+        if (w.ink.seen(taken) < 0.6f) return true
+        val look = Tint.look(g, w, cell, taken) ?: return true
+        l.hidden = !look.seen
+        if (l.hidden) return look.most > 0
+        l.style = look.style
+        l.free = look.free
+        styles.learn(w, night(), look.style)
+        fit(l)
+        return true
+    }
+
+    /** Надпись уже закрыта переводом: виден только фон вокруг. Сменился он, меняются подложка и буквы. */
+    private fun verify(bmp: Bitmap, l: Label) {
+        val s = l.style ?: return
+        val g = crop(bmp, l.patch.grow(6)) ?: return
+        if (l.covers.any { it.hits(l.patch.grow(4)) }) return
+        val (bg, share) = Tint.ring(g, l.patch, (l.word.button ?: l.word.home).join(l.patch)) ?: return
+        if (share < 0.45f || Tint.same(bg, s)) return
+        l.style = Tint.recolor(s, bg, styles.mate(l.word.pkg, bg))
+        styles.learn(l.word, night(), l.style!!)
+    }
+
+    // ---------- облако и диск ----------
+
+    /** Надписи вне словаря переводит облако: порциями, по Wi-Fi и только пока Той молчит. */
+    private fun ask() {
+        if (asking || closed) return
+        val voice = VoiceService.self
+        if (voice == null || !voice.quiet()) return
+        val batch = learned.batch()
+        if (batch.isEmpty()) return
+        asking = true
+        Thread({
+            val got = voice.translate(batch)
+            if (closed) return@Thread
+            work.post {
+                asking = false
+                if (got.texts == null) learned.failed(got.retryS) else {
+                    val n = learned.accept(batch, got.texts)
+                    words = learned.size
+                    Journal.w("screen", "перевод из облака: $n из ${batch.size}")
+                    if (n > 0) { reads.clear(); plan(0) }
+                }
+                later()
+            }
+        }, "toy-words").start()
+    }
+
+    private fun later() {
+        if (saving || closed) return
+        saving = true
+        work.postDelayed({ saving = false; save(); ask(); if (learned.waiting) later() }, SAVE_MS)
+    }
+
+    private fun save() {
+        fun put(name: String, text: String) {
+            try {
+                val tmp = File(svc.filesDir, "$name.tmp")
+                tmp.writeText(text)
+                if (!tmp.renameTo(file(name))) tmp.delete()
+            } catch (e: Exception) {
+                Journal.w("screen", "$name не записан: $e")
+            }
         }
-        l.hidden = Ink.hidden(rows, most, l.line / 2)
-        l.bg = bg
-        // Буквы почти сливаются с фоном: берётся чёрный или белый, русский текст должен читаться.
-        l.fg = if (most >= 150) fg else contrast(bg)
-        l.colored = true
-        palette[l.pkg] = l.bg to l.fg
+        if (styles.dirty) put(STYLES, styles.dump())
+        if (learned.dirty) put(WORDS, learned.dump())
+        if (veilsDirty) { veilsDirty = false; put(VEILS, veils.entries.joinToString("\n") { "${it.key}\t${it.value}" }) }
+    }
+
+    private fun file(name: String) = File(svc.filesDir, name)
+
+    // ---------- рисование ----------
+
+    /** Готовая к рисованию надпись: [clip] жёсткая рамка, [holes] то, что лежит поверх неё. */
+    private data class Drawn(
+        val win: Int, val app: Boolean, val ink: Box, val patch: Box, val clip: Box, val holes: List<Box>, val bg: Int, val bg2: Int, val down: Boolean,
+        val radius: Float, val fg: Int, val layout: StaticLayout, val x: Float, val y: Float,
+    ) {
+        val rect = RectF(patch.l.toFloat(), patch.t.toFloat(), patch.r.toFloat(), patch.b.toFloat())
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = bg
+            if (bg2 != bg) shader = LinearGradient(rect.left, rect.top, if (down) rect.left else rect.right, if (down) rect.bottom else rect.top, bg, bg2, Shader.TileMode.CLAMP)
+        }
     }
 
     /** Слой поверх экрана: нажатия проходят сквозь него, для спецвозможностей он невидим. */
     private class Layer(ctx: Context) : View(ctx) {
-        var labels: List<Label> = emptyList()
+        var items: List<Drawn> = emptyList()
             set(v) {
-                if (field.isEmpty() && v.isEmpty()) return
+                if (field == v) return
                 field = v
                 invalidate()
             }
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val at = IntArray(2)
 
         init {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+
+        fun drop(gone: (Drawn) -> Boolean) {
+            if (items.isNotEmpty()) items = items.filterNot(gone)
         }
 
         fun params() = WindowManager.LayoutParams(
@@ -526,18 +853,24 @@ class ScreenRu(private val svc: CarUi) {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
 
+        private inline fun Canvas.inside(d: Drawn, draw: () -> Unit) {
+            val s = save()
+            clipRect(d.clip.l, d.clip.t, d.clip.r, d.clip.b)
+            for (h in d.holes) clipOutRect(h.l, h.t, h.r, h.b)
+            draw()
+            restoreToCount(s)
+        }
+
         override fun onDraw(c: Canvas) {
-            if (labels.isEmpty()) return
+            if (items.isEmpty()) return
             getLocationOnScreen(at)
             c.translate(-at[0].toFloat(), -at[1].toFloat())
             // Сначала все подложки, потом тексты: подложка соседа не закрывает готовую надпись.
-            for (l in labels) { fill.color = l.bg; c.drawRoundRect(l.patch, 3f, 3f, fill) }
-            for (l in labels) {
-                l.layout.paint.color = l.fg
-                c.save()
-                c.translate(l.x, l.y)
-                l.layout.draw(c)
-                c.restore()
+            for (d in items) c.inside(d) { c.drawRoundRect(d.rect, d.radius, d.radius, d.fill) }
+            for (d in items) c.inside(d) {
+                d.layout.paint.color = d.fg
+                c.translate(d.x, d.y)
+                d.layout.draw(c)
             }
         }
     }
@@ -548,10 +881,28 @@ class ScreenRu(private val svc: CarUi) {
             private set
         @Volatile var misses = 0
             private set
+        /** Сколько надписей перевело облако за всё время. */
+        @Volatile var words = 0
+            private set
+        private const val RENDER = AccessibilityNodeInfo.EXTRA_DATA_RENDERING_INFO_KEY
+        private const val PLACES = AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
+        private const val STYLES = "screen_styles.tsv"
+        private const val WORDS = "screen_words.tsv"
+        private const val VEILS = "screen_veils.tsv"
         private const val TRIES = 4
         private const val PAUSE = 30_000L
-        private const val DARK = 0xFF1B1F25.toInt()
-        private const val LIGHT = 0xFFF1F3F5.toInt()
+        private const val MIN_GAP = 120L
+        private const val URGENT_GAP = 40L
+        private const val STALE_MS = 5_000L
+        private const val SHOT_GAP = 1_050L
+        private const val PATIENCE = 400L
+        private const val SETTLE_MS = 250L
+        private const val GUARD_MS = 1_000L
+        private const val SAVE_MS = 20_000L
+        private val MEDIUM: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         private val PRIVATE = Regex("dialer|call|contact|messag|sms|wechat|wwecom", RegexOption.IGNORE_CASE)
+
+        private fun Rect.box() = Box(left, top, right, bottom)
+        private fun key(b: Box, text: String) = "${b.l},${b.t},${b.r},${b.b}|$text"
     }
 }
