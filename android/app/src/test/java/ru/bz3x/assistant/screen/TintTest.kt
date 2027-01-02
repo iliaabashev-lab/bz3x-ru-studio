@@ -149,14 +149,43 @@ class TintTest {
         val (a, c) = 0xFF0B3C6F.toInt() to 0xFF1E8FCB.toInt()
         for (x in 0 until 800) s.rect(Box(x, 0, x + 1, 100), Tint.mix(a, c, x / 800f))
         val patch = Box(40, 30, 440, 70)
-        val e = Tint.ends(s.grid(), Style(Tint.mix(a, c, 0.05f), white, Tint.mix(a, c, 0.15f)), patch)
+        val ink = Box(42, 34, 128, 66)
+        s.glyphs(ink, white)
+        val e = Tint.ends(s.grid(), Style(Tint.mix(a, c, 0.05f), white, Tint.mix(a, c, 0.15f)), patch, ink)
         near(Tint.mix(a, c, 40 / 800f), e.bg)
         near(Tint.mix(a, c, 440 / 800f), e.bg2)
         assertTrue(Tint.match(s.grid(), patch, Box(0, 0, 800, 100), e) > 0.95f)
         assertTrue("чужой фон виден сразу", Tint.match(s.grid(), patch, Box(0, 0, 800, 100), Style(night, white)) < 0.3f)
         // На ровном фоне ничего не меняется.
         val flat = Style(night, white)
-        assertEquals(flat, Tint.ends(Canvas(800, 100, night).grid(), flat, patch))
+        assertEquals(flat, Tint.ends(Canvas(800, 100, night).grid(), flat, patch, ink))
+        // Верхушки самих букв за переход не принимаются.
+        val light = Canvas(800, 100, 0xFFF0F2F6.toInt())
+        light.glyphs(ink, 0xFF0A1532.toInt())
+        val plain = Style(0xFFF0F2F6.toInt(), 0xFF0A1532.toInt())
+        assertEquals(plain, Tint.ends(light.grid(), plain, Box(40, 33, 190, 67), ink))
+    }
+
+    /** Пока перевод не исчез с экрана, цвета с него не снимаются. */
+    @Test fun ownTextIsNotSampled() {
+        val patch = Box(20, 20, 220, 60)
+        val drawn = Canvas(300, 100, night).apply { glyphs(Box(24, 26, 200, 56), white) }.grid()
+        val f = Tint.face(drawn, patch, Style(night, white))!!
+        assertTrue(Tint.still(f) { x, y -> drawn[x, y] })
+        val gone = Canvas(300, 100, night).apply { glyphs(Box(29, 22, 110, 58), white) }.grid()
+        assertFalse(Tint.still(f) { x, y -> gone[x, y] })
+        assertNull("пустая подложка", Tint.face(Canvas(300, 100, night).grid(), patch, Style(night, white)))
+    }
+
+    /** Мелкая надпись среди пустого места: прошлый снимок застал другой экран. Рядом со значком всё верно. */
+    @Test fun roomIsRechecked() {
+        val s = Canvas(600, 100, night)
+        val patch = Box(20, 20, 120, 60)
+        s.glyphs(Box(24, 26, 116, 56), white)
+        val style = Style(night, white)
+        assertTrue(Tint.wider(s.grid(), patch, Box(20, 10, 590, 90), style))
+        s.rect(Box(126, 20, 166, 60), blue)
+        assertFalse(Tint.wider(s.grid(), patch, Box(20, 10, 590, 90), style))
     }
 
     /** Отпечатка нет: экран под диалогом узнаётся по иероглифам, другой экран за него не принимается. */

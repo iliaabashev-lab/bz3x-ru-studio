@@ -84,6 +84,11 @@ class FitTest {
         assertEquals(300, Fit.cell(row, Box(20, 20, 132, 53), Box(4, 10, 300, 70)).r)
     }
 
+    @Test fun shortForms() {
+        assertEquals("Выкл.", Fit.short("Выключить"))
+        assertEquals(null, Fit.short("Сиденья"))
+    }
+
     @Test fun sizeByInk() {
         assertEquals(32f, Fit.size("座椅", Box(0, 0, 62, 30)), 1.5f)
         assertEquals(28f, Fit.size("5G网络", Box(0, 0, 86, 27)), 2.5f)

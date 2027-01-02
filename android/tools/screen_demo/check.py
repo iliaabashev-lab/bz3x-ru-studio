@@ -68,6 +68,20 @@ def level(im, box):
     return sum(px[-60:]) / 60
 
 
+def haze(im, box, fill):
+    """Точек, которые чуть-чуть отличаются от фона: след подложки не своего цвета."""
+    a = im.crop(box)
+    b = Image.new('RGB', a.size, fill) if isinstance(fill, tuple) else fill.crop(box)
+    h = ImageChops.difference(a, b).convert('L').histogram()
+    return sum(h[4:25])
+
+
+def tall(im, box):
+    """Высота букв на тёмном фоне."""
+    b = im.crop(box).convert('L').point(lambda v: 255 if v > 205 else 0).getbbox()
+    return b[3] - b[1] if b else 0
+
+
 def same(a, b, box):
     return changed(a, b, box)[0] < 1500
 
@@ -89,9 +103,18 @@ mid = [center(done, (64, 134 + i * 104, 316, 214 + i * 104)) for i in range(8)]
 rule('подписи вкладок по центру', all(abs(m - 190) <= 4 for m in mid), mid)
 tone = [round(level(night, b) / max(1, level(done, b)), 2) for b in ((1176, 1040 - 130, 1824, 960), (396, 165, 700, 195), (396, 212, 560, 236))]
 rule('яркость букв как у китайских', all(0.85 <= t <= 1.18 for t in tone), tone)
+pz, pr = load('panel-zh'), load('panel-ru')
+tone = [round(level(pr, b) / max(1, level(pz, b)), 2) for b in ((1310, 20, 1700, 90), (1310, 120, 1700, 175), (1310, 325, 1700, 375))]
+rule('яркость букв на панели', all(0.85 <= t <= 1.18 for t in tone), tone)
+cz, cr = load('color-zh'), load('color-ru')
+for name, box, fill in (('переход цвета', (100, 100, 900, 300), None), ('светлая карточка', (110, 530, 890, 710), (0xf0, 0xf2, 0xf6)), ('чёрный фон', (1050, 100, 1700, 420), (0, 0, 0))):
+    n = haze(cr, box, fill or cz)
+    rule('подложки не видно: ' + name, n < 900, n)
+for name, box in (('Зарядка', (130, 165, 480, 235)), ('Массаж сидений', (510, 165, 890, 230)), ('Окна при запирании', (1090, 235, 1600, 285))):
+    a, b = tall(cz, box), tall(cr, box)
+    rule('кегль не меньше заводского: ' + name, b >= a * 0.68, '%d и %d' % (a, b))
 flat(load('day-ru'), (70, 244, 310, 312), (0xdc, 0xdf, 0xe8), 'светлая тема: вкладка в своём цвете')
 # Панель справа: под ней перевод заднего окна не виден, а слева он тот же, что без панели.
-pz, pr = load('panel-zh'), load('panel-ru')
 rule('перевод заднего окна не лезет на панель', changed(pz, pr, (1290, 420, 1920, 1080))[0] == 0, changed(pz, pr, (1290, 420, 1920, 1080)))
 rule('слева от панели перевод заднего окна на месте', changed(done, pr, (0, 0, 1130, 1080))[0] < 3000, changed(done, pr, (0, 0, 1130, 1080)))
 rule('сама панель переведена', changed(pz, pr, (1290, 0, 1920, 420))[0] > 800, changed(pz, pr, (1290, 0, 1920, 420))[0])

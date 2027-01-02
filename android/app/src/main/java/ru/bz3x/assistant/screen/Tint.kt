@@ -240,18 +240,46 @@ object Tint {
 
     /**
      * Переход цвета снимается заново по краям готовой подложки: она длиннее китайской надписи, и по цветам у букв её
-     * дальний конец получился бы темнее или светлее фона.
+     * дальний конец получился бы темнее или светлее фона. Китайские буквы [ink] ещё видны и в расчёт не идут.
      */
-    fun ends(g: Grid, s: Style, patch: Box, taken: List<Box> = emptyList()): Style {
+    fun ends(g: Grid, s: Style, patch: Box, ink: Box, taken: List<Box> = emptyList()): Style {
         val p = patch.cut(g.box)
         if (p.w < 12 || p.h < 12) return s
-        fun one(z: Box) = common(g, listOf(z), taken, mix(s.bg, s.bg2, 0.5f))?.takeIf { it.second >= 0.5f }?.first
+        val skip = taken + ink.grow(1)
+        fun one(z: Box) = common(g, listOf(z), skip, mix(s.bg, s.bg2, 0.5f))?.takeIf { it.second >= 0.6f }?.first
         val (x0, x1) = one(Box(p.l, p.t, p.l + 4, p.b)) to one(Box(p.r - 4, p.t, p.r, p.b))
         val (y0, y1) = one(Box(p.l, p.t, p.r, p.t + 2)) to one(Box(p.l, p.b - 2, p.r, p.b))
         val across = if (x0 != null && x1 != null) far(x0, x1) else 0
         val along = if (y0 != null && y1 != null) far(y0, y1) else 0
-        if (max(across, along) !in 4..240) return s
-        return if (across >= along) s.copy(bg = x0!!, bg2 = x1!!, down = false) else s.copy(bg = y0!!, bg2 = y1!!, down = true)
+        if (max(across, along) !in 6..240) return s
+        val down = along > across
+        val (a, c) = if (down) y0!! to y1!! else x0!! to x1!!
+        // Переход настоящий, только если у китайских букв он проходит через тот цвет, который там снят.
+        val k = if (down) (ink.cy - p.t).toFloat() / p.h else (ink.cx - p.l).toFloat() / p.w
+        return if (far(mix(a, c, k.coerceIn(0f, 1f)), mix(s.bg, s.bg2, 0.5f)) <= 30) s.copy(bg = a, bg2 = c, down = down) else s
+    }
+
+    /** Приметные точки нарисованного перевода: по ним видно, успел ли он исчезнуть с экрана перед снимком. */
+    class Face(val x: IntArray, val y: IntArray, val c: IntArray)
+
+    fun face(g: Grid, patch: Box, s: Style): Face? {
+        val a = patch.cut(g.box)
+        val all = ArrayList<IntArray>()
+        for (y in a.t until a.b) for (x in a.l until a.r) { val c = g[x, y]; if (min(far(c, s.bg), far(c, s.bg2)) > 90) all += intArrayOf(x, y, c) }
+        if (all.size < 24) return null
+        val some = List(64) { all[it * all.size / 64] }
+        return Face(IntArray(64) { some[it][0] }, IntArray(64) { some[it][1] }, IntArray(64) { some[it][2] })
+    }
+
+    /** Перевод на снимке всё ещё виден: снимать с него цвета нельзя. */
+    fun still(f: Face, at: (Int, Int) -> Int): Boolean = f.x.indices.count { far(at(f.x[it], f.y[it]), f.c[it]) <= 30 } >= f.x.size * 0.85f
+
+    /** Вокруг мелкой надписи на самом деле свободно: место по прошлому снимку определено неверно. */
+    fun wider(g: Grid, patch: Box, cell: Box, s: Style): Boolean {
+        val free = spread(g, patch, cell.join(patch)) { x, y ->
+            far(g[x, y], mix(s.bg, s.bg2, (if (s.down) (y - patch.t).toFloat() / patch.h else (x - patch.l).toFloat() / patch.w).coerceIn(0f, 1f))) <= 40
+        }
+        return free.w > patch.w * 1.15f + 4
     }
 
     /** Какая доля полоски вокруг перевода того же цвета, что и его подложка. */

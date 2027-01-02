@@ -56,7 +56,7 @@ object Fit {
             else -> Side.START
         }
         val own = b.join(ink)
-        val pad = if (btn != null && home == btn) (btn.w * 0.05f).toInt().coerceIn(4, 16) else 2
+        val pad = if (btn != null && home == btn) (btn.w * 0.05f).toInt().coerceIn(4, 16) else (home.w / 50).coerceIn(2, 12)
         var limL = min(ink.l, home.l + pad)
         var limR = max(ink.r, home.r - pad)
         var limT = min(own.t, home.t + 1)
@@ -101,6 +101,14 @@ object Fit {
         val half = max(min(ink.cx - c.l, c.r - ink.cx), (ink.w + 1) / 2)
         return Box(ink.cx - half, c.t, ink.cx + half, c.b).cut(p.room)
     }
+
+    private val SHORT = mapOf(
+        "Включить" to "Вкл.", "Включено" to "Вкл.", "Выключить" to "Выкл.", "Выключено" to "Выкл.", "Отключить" to "Выкл.",
+        "Автоматически" to "Авто", "Автоматический" to "Авто", "Максимум" to "Макс.", "Минимум" to "Мин.", "Температура" to "Темп.",
+    )
+
+    /** Принятое сокращение для места, где полное слово вышло бы слишком мелким. */
+    fun short(ru: String): String? = SHORT[ru]
 
     /** Размер шрифта по следу букв на снимке: иероглиф занимает квадрат, остальные знаки около половины. */
     fun size(text: String, ink: Box): Float {
