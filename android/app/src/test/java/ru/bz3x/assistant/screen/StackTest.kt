@@ -90,6 +90,17 @@ class StackTest {
         val other = word("灯光", Box(100, 200, 200, 240))
         assertEquals(listOf("灯光"), Stack.whole(read(other), full).words.map { it.text })
         assertEquals(1, Stack.whole(app(1, 1, words = listOf(left)), full).words.size)
+
+        // Панель открывается: надписи под ней уже спрятаны, а границы экрана ещё прежние. Через миг доходят и границы.
+        val past = Past(); val early = past.read(app(1, 1, words = listOf(left)), full, 1_000)
+        assertEquals(1, early.words.size)
+        val under = past.read(read(left), early, 1_050)
+        assertEquals(listOf("座椅", "运动"), under.words.map { it.text })
+        // Панель закрыта, но границы ещё прежние: надпись читается снова и не удваивается.
+        assertEquals(2, past.read(read(left, right), under, 1_100).words.size)
+        // Надпись исчезла с экрана сама, а панель открыли позже: старая надпись не возвращается.
+        val late = Past(); val gone = late.read(app(1, 1, words = listOf(left)), full, 1_000)
+        assertEquals(1, late.read(read(left), gone, 5_000).words.size)
     }
 
     /** Панель закрыла правую часть экрана: Android 11 укоротил его границы, но целое окно и надписи под панелью не забыты. */

@@ -40,6 +40,7 @@ import ru.bz3x.assistant.screen.Fit
 import ru.bz3x.assistant.screen.Grid
 import ru.bz3x.assistant.screen.Kind
 import ru.bz3x.assistant.screen.Learned
+import ru.bz3x.assistant.screen.Past
 import ru.bz3x.assistant.screen.Plane
 import ru.bz3x.assistant.screen.Stack
 import ru.bz3x.assistant.screen.Style
@@ -119,6 +120,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
     /** Последнее чтение каждого окна: окно без новых событий заново не читается. */
     private val reads = HashMap<Int, Plane>()
     private val readAt = HashMap<Int, Long>()
+    private val past = Past()
     /** С какого времени окно отвечает пустотой. */
     private val muteAt = HashMap<Int, Long>()
     /** Окна, которые ещё могут быть на экране, хотя система их не отдаёт (под диалогом). */
@@ -414,6 +416,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
         reads.keys.retainAll(ids)
         readAt.keys.retainAll(ids)
         muteAt.keys.retainAll(ids)
+        past.retain(ids)
         scrolls.keys.retainAll(ids)
         weak.keys.retainAll(ids)
         val took = SystemClock.uptimeMillis() - started
@@ -483,7 +486,7 @@ class ScreenRu(private val svc: CarUi, private val broken: (Throwable) -> Unit) 
             val body = Rect().also { root.getBoundsInScreen(it) }.box().let { b -> display()?.let(b::cut) ?: b }.join(f.box)
             val r = Reading(body, old, (weak[f.id] ?: 0) >= WEAK)
             if (kind != Kind.OWN && kind != Kind.KEYBOARD) visit(root, null, false, r, 0)
-            return Stack.whole(Plane(f.id, f.layer, kind, pkg, f.box, f.focused, f.touch, r.cards, f.veil, r.words, r.solid, r.scrolls, f.seen, f.name, body), old)
+            return past.read(Plane(f.id, f.layer, kind, pkg, f.box, f.focused, f.touch, r.cards, f.veil, r.words, r.solid, r.scrolls, f.seen, f.name, body), old, SystemClock.uptimeMillis())
         } finally {
             root.recycle()
         }
