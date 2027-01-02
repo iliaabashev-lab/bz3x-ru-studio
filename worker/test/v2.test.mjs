@@ -137,6 +137,12 @@ test('погода: город, потерянный моделью, узнаё�
   if(first.includes('reply":"Завтра'))assert.match((await say('холодно ли сейчас в Перми',o({text:'Пермь'}))).b.reply,/^В городе Пермь сейчас минус 18/);
   assert.match((await say('расскажи пожалуйста какая завтра погода',o({text:'нет'}))).b.reply,/^Завтра пасмурно/,'города в вопросе нет: погода за окном');}});
 
+test('анекдот и «почему» не ищутся в интернете, недавнее событие ищется',async()=>{
+ const gen=own=>(m,b)=>({text:/Поиск здесь не нужен/.test(b.contents.at(-1).parts[0].text)?own:'{"reply":"","actions":[{"name":"web_search","text":"запрос"}]}'});
+ const a=await say('Расскажи короткий анекдот.',{gen:gen('{"reply":"Едет Штирлиц.","actions":[]}')});assert.equal(a.b.reply,'Едет Штирлиц.');assert.equal(a.b.src,'model');assert.ok(!a.calls.some(c=>/bing|duckduckgo/.test(c.u)));
+ const sky=await say('Почему небо голубое?',{gen:()=>({text:'{"reply":"Воздух рассеивает синий свет.","actions":[]}'})});assert.equal(sky.b.src,'model','«почему» это не «почём»');
+ const b=await say('Почему закрыли мост',{gen:gen('{"reply":"","actions":[{"name":"web_search","text":"мост"}]}')});assert.ok(b.calls.some(c=>/bing|duckduckgo/.test(c.u)));});
+
 test('погода в своём городе, названном вслух: модель не нужна; чужой город уходит модели',async()=>{
  for(const q of ['какая сейчас погода в Глазове','Какая завтра погода в городе Глазов?']){const a=await say(q);assert.equal(asked(a.calls).length,0,q);assert.equal(a.b.src,'open-meteo');}
  const b=await say('какая погода в Москве',{gen:()=>({text:'{"reply":"","actions":[{"name":"get_weather","city":"Москва","day":"today"}]}'})});assert.equal(asked(b.calls).length,1);assert.match(b.b.reply,/Москв/);});

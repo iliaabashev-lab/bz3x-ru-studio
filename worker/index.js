@@ -821,11 +821,11 @@ async function town(env,q,ms){if(ms<500)return null;const until=Date.now()+ms,r=
  return /^нет$/i.test(t)?'':/^[А-ЯЁ][А-Яа-яЁё -]{1,40}$/.test(t)?t:null;}
 
 // ── Живые данные из интернета: курс ЦБ напрямую, остальное из выдачи поиска.
-const FRESH=/курс|доллар|евро|юан|биткоин|новост|случил|произош|последн|сейчас|сегодня|вчера|завтра|недавн|свеж|цен[аыу]|стоит|стоимост|почем|выигра|счет|матч|играл|побед|чемпион|умер|президент|министр|расписан|во сколько|работает ли|открыт ли|до скольки|пробк|перекры|вышел|выйдет|премьер|202\d/;
+const FRESH=/курс|доллар|евро|юан|биткоин|новост|случил|произош|последн|сейчас|сегодня|вчера|завтра|недавн|свеж|цен[аыу]|стоит|стоимост|почем(?!у)|выигра|счет|матч|играл|побед|чемпион|умер|президент|министр|расписан|во сколько|работает ли|открыт ли|до скольки|пробк|перекры|вышел|выйдет|премьер|202\d/;
 // Вместо страницы пришла проверка на робота или просьба включить JavaScript: это не данные.
 const WALL=/captcha|капч|я не робот|вы не робот|are you a (?:human|robot)|unusual traffic|необычн\S* трафик|just a moment|checking your browser|enable javascript|включите javascript|доступ (?:ограничен|запрещ)|access denied|attention required/i;
 // Цена монеты: открытый адрес Coinbase без ключа. Округление до сотни: копейки биткоина за рулём не нужны.
-async function coin(t,ms){const x=/(?:^| )(биткоин|эфириум)/.exec(t);if(!x||!/стоит|стоимост|курс|цен[аыу]|почем|сколько/.test(t)||/прогноз|год[ауе]?(?![а-я])|лет назад|вчера|завтра/.test(t))return null;
+async function coin(t,ms){const x=/(?:^| )(биткоин|эфириум)/.exec(t);if(!x||!/стоит|стоимост|курс|цен[аыу]|почем(?!у)|сколько/.test(t)||/прогноз|год[ауе]?(?![а-я])|лет назад|вчера|завтра/.test(t))return null;
  const d=await getJ('https://api.coinbase.com/v2/prices/'+(x[1]==='биткоин'?'BTC':'ETH')+'-USD/spot',ms),p=+d?.data?.amount;if(!(p>0))return null;
  const n=p>1e4?Math.round(p/100)*100:Math.round(p);return {say:(x[1]==='биткоин'?'Биткоин':'Эфириум')+' сейчас стоит примерно '+n+' '+plural(n,'доллар','доллара','долларов'),src:'coinbase'};}
 async function rate(t,ms){if(ms<300)return null;const c0=await coin(t,ms);if(c0)return c0;const want=[['USD',/доллар|бакс/,'доллар'],['EUR',/евро(?!п)/,'евро'],['CNY',/юан/,'юань']].filter(x=>x[1].test(t));
@@ -948,6 +948,8 @@ function facts(b){const v=(x,u)=>num(x)===null?'нет данных':x+u,now=clo
 // Уточнение («а завтра?», «а с каким счётом?») без прошлого вопроса ничего не значит: для поиска они склеиваются.
 function whole(said,hist){const last=hist.filter(h=>h.role==='user').pop()?.parts[0].text;
  return last&&(/^(?:той,? )?(?:а|и|ну а|но) /i.test(said)||said.split(/\s+/).length<3)?last.replace(/[?.!\s]+$/,'')+', '+said:said;}
+// Модель изредка уходит искать анекдот или «почему небо голубое» в интернете и ничего не находит. Такой вопрос она решает сама.
+const TIMELESS=/анекдот|шутк|пошути|стих(?:и|отвор|$)|сказк|загадк|загадай|(?:^| )(?:почему|зачем|отчего) |что такое|как устроен|объясни|интересн/;
 async function turn(b,env,json){const start=Date.now(),end=start+Math.min(TOTAL,Math.max(3000,num(b.budget_ms)||TOTAL)),wantVoice=b.tts!==false,talk=end-(wantVoice?SPEAK:0);
  const heard=str(b.local_transcript,400),low=LOW(heard),audio=typeof b.audio_b64==='string'&&b.audio_b64.length>4e3&&b.audio_b64.length<6e5&&riff(b.audio_b64)?b.audio_b64:null;
  let said=heard,reply='',acts=[],src='',m='';
@@ -986,7 +988,10 @@ async function turn(b,env,json){const start=Date.now(),end=start+Math.min(TOTAL,
  m=x.m;const o=pick(x.text)||{reply:'',actions:[]},list=(Array.isArray(o.actions)?o.actions:[]).slice(0,6).map(obj);
  if(some(str(o.transcript,400)))said=str(o.transcript,400);
  reply=str(o.reply,600);src=x.grounded?'google':'model';
- const full=whole(said,hist),wx=list.find(a=>a.name==='get_weather'),ws=list.find(a=>a.name==='web_search'),checked=list.filter(a=>a.name!=='get_weather'&&a.name!=='web_search').map(valid);
+ const full=whole(said,hist),wx=list.find(a=>a.name==='get_weather');let ws=list.find(a=>a.name==='web_search');
+ if(ws&&TIMELESS.test(LOW(said))&&!FRESH.test(LOW(said))){const r=await chain(env,await queue(env,1500).catch(()=>[]),{...plain,contents:[...hist,{role:'user',parts:[{text:facts(b)+'\nВодитель сказал: «'+said+'».\nПоиск здесь не нужен: ответь сам, из общеизвестного. Только если вопрос о недавних событиях, верни web_search.'}]}]},Math.min(talk,Date.now()+2500)),own=pick(r?.text||'');
+  const t=str(own?.reply,600);if(t&&!t.startsWith(NO_DATA)&&!(own.actions||[]).length){ws=null;reply=t;m=r.m;}}
+ const checked=list.filter(a=>a.name!=='get_weather'&&a.name!=='web_search').map(valid);
  acts=checked.filter(c=>c.a).map(c=>c.a).slice(0,4);
  const bad=checked.find(c=>c.err),words=LOW(said);
  // Модель взялась за погоду сама, вопреки запрету: её слова не звучат. Назван другой город: подставлять местную погоду нельзя.
