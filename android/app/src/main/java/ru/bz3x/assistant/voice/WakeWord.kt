@@ -10,6 +10,7 @@ object WakeWord {
 
     private val NAMES = setOf("той", "тои", "тоя", "toy")
     private val LIKE = setOf("то", "твой", "стой", "так", "той-ка", "ты", "толь", "тай", "тои")
+    private val NEAR = setOf("то", "тай", "той-ка", "толь")
     private val CALLS = setOf("эй", "хей", "привет", "слушай", "окей", "ок", "алло")
 
     // «Той» как указательное местоимение: дальше идёт существительное или союз, а не команда.
@@ -55,6 +56,17 @@ object WakeWord {
         val words = text.trim().split(Regex("\\s+"))
         val i = if (clean(words[0]) in CALLS) 1 else 0
         return if (words.size > i && clean(words[i]) in LIKE) words.drop(i + 1).joinToString(" ") else text.trim()
+    }
+
+    /**
+     * Вторая проверка: [heard] это то же место записи, но услышанное точной моделью. Имя должно стоять в начале. Маленькая
+     * модель слышит «той» в «тайге» и «так», точная эти слова различает, и ложный вызов гаснет без звука.
+     */
+    fun sure(heard: String): Boolean {
+        if (after(heard) != null) return true
+        val words = heard.trim().split(Regex("\\s+")).map(::clean).filter { it.isNotEmpty() }
+        val i = if (words.isNotEmpty() && words[0] in CALLS) 1 else 0
+        return words.size > i && words[i] in NEAR && !(words.size > i + 1 && PRONOUN.matches(words[i + 1]))
     }
 
     /** Собирает слова из частей потоковой модели: новое слово начинается с «▁» или пробела. */

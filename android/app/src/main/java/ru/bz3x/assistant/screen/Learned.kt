@@ -37,10 +37,10 @@ class Learned(private val now: () -> Long) {
     /** Поставить в очередь. Личное, чужое и длинное не отправляется. */
     @Synchronized
     fun want(pkg: String, text: String): Boolean {
-        if (!OPEN.containsMatchIn(pkg) || PRIVATE.containsMatchIn(pkg) || '\n' in text.trim()) return false
+        if (!open(pkg) || '\n' in text.trim()) return false
         val (key, nums) = shape(text)
         // Длинная цепочка цифр это номер телефона, VIN или код, а не показание машины.
-        if (key.length > 48 || key.count { Zh.cjk(it) } !in 1..24 || nums.size > 4 || nums.any { n -> n.count(Char::isDigit) > 4 }) return false
+        if (key.length > 80 || key.count { Zh.cjk(it) } !in 1..LONGEST || nums.size > 4 || nums.any { n -> n.count(Char::isDigit) > 4 }) return false
         if (key in known || (refused[key] ?: 0) > now() || queue.size >= 300) return false
         if (!queue.add(key)) return false
         if (queue.size == 1) nextAt = maxOf(nextAt, now() + COLLECT_MS)
@@ -55,7 +55,8 @@ class Learned(private val now: () -> Long) {
         if (queue.isEmpty() || t < nextAt || asked >= DAY_BATCHES) return emptyList()
         asked++
         nextAt = t + GAP_MS
-        return queue.take(BATCH)
+        var left = SYMBOLS
+        return queue.take(BATCH).takeWhile { left -= it.length; left >= 0 }
     }
 
     /** Ответ облака. Принимается только короткий русский текст с теми же метками, остальное не показывается. */
@@ -105,6 +106,13 @@ class Learned(private val now: () -> Long) {
 
     companion object {
         const val BATCH = 20
+        /** Сколько иероглифов бывает в одной надписи и знаков во всей порции: больше облако не примет. */
+        const val LONGEST = 60
+        private const val SYMBOLS = 850
+
+        /** Штатный экран машины, где нет личного. */
+        fun open(pkg: String) = OPEN.containsMatchIn(pkg) && !PRIVATE.containsMatchIn(pkg)
+
         private const val GAP_MS = 60_000L
         private const val COLLECT_MS = 5_000L
         private const val FAIL_MS = 300_000L

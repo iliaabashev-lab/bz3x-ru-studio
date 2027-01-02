@@ -29,6 +29,8 @@ interface SttPort {
     fun feed(voice: FloatArray, total: Long)
     fun restart()
     fun decode(pcm: FloatArray): Future<String>
+    /** Услышать место с именем ещё раз точной моделью. null: она не готова или магнитола перегрета. */
+    fun confirm(pcm: FloatArray): Future<String>? = null
 }
 
 interface ChimePort {

@@ -5,11 +5,13 @@ import ru.bz3x.assistant.car.AppActions
 import ru.bz3x.assistant.car.CarAction
 import ru.bz3x.assistant.car.VehicleExecutor
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * Разговор: покой → слушаю → думаю → говорю → покой. У каждого разговора свой номер: отмена кнопкой меняет
@@ -183,10 +185,21 @@ class VoiceOrchestrator(
         }
     }
 
-    /** Имя услышано. [at]: его место в записи, [rest]: что уже сказано после него. */
+    private fun waits() = !closed && phase == Phase.IDLE && !asleep && memory.wake && !focus.inCall()
+
+    /**
+     * Имя услышано (поток toy-wake). [at]: его место в записи, [rest]: что уже сказано после него. Сначала то же место
+     * слушает точная модель: радио и разговор в салоне Тоя не будят. Не успела за [WAKE_CHECK_MS]: верим первой.
+     */
     fun woke(at: Long, rest: String) {
+        if (!waits()) return
+        val heard = try { stt.confirm(mic.ring.since(at - Dsp.RATE / 4))?.get(WAKE_CHECK_MS, TimeUnit.MILLISECONDS) } catch (_: TimeoutException) { null } catch (_: ExecutionException) { null }
+        if (heard != null && !WakeWord.sure(heard)) {
+            Diag.log("toy", "это не имя: «$heard»")
+            return
+        }
         synchronized(lock) {
-            if (closed || phase != Phase.IDLE || asleep || !memory.wake || focus.inCall()) return
+            if (!waits()) return
             Diag.log("toy", "имя услышано" + if (rest.isBlank()) "" else ", команда слитно")
             // Фраза продолжается: сигнал не даём и запись берём с самого имени.
             val merged = rest.isNotBlank() || mic.ring.total - loudAt < Dsp.RATE / 5
@@ -529,6 +542,7 @@ class VoiceOrchestrator(
         private const val CONFIRM_MS = 2_500
         private const val HEAR_MS = 250L
         private const val STT_S = 8L
+        private const val WAKE_CHECK_MS = 900L
         private const val SAME_INTENT_MS = 700L
         private const val CALL_CHECK_MS = 400L
         private const val PRE_ROLL = Dsp.RATE * 3L / 2

@@ -136,7 +136,7 @@ public class Demo extends Activity {
             t.setOnClickListener(v -> { paint(tab, false); tab = t; paint(tab, true); });
         }
         FrameLayout a = box(root, 360, 130, 740, 880, card, 20);
-        String[][] rows = {{"座椅加热", "已连接"}, {"座椅通风", ""}, {"智能座椅通风加热", "未连接"}, {"锁车自动关窗", "请稍后"}, {"自动除雾", ""}, {"Wi-Fi 5 GHz", "Подключено"}};
+        String[][] rows = {{"座椅加热", "已连接"}, {"座椅通风", ""}, {"智能座椅通风加热", "未连接"}, {"锁车自动关窗", "已开启"}, {"自动除雾", ""}, {"Wi-Fi 5 GHz", "Подключено"}};
         for (int i = 0; i < rows.length; i++) {
             int y = 30 + i * 138;
             label(a, rows[i][0], 36, y, WRAP, WRAP, 32, text, LEFT);
@@ -235,5 +235,7 @@ public class Demo extends Activity {
         label(root, "关闭", 1100, 120, 90, 56, 30, 0x4DFFFFFF, Gravity.CENTER).setEnabled(false);
         label(root, "锁车自动关窗", 1100, 240, 190, 40, 30, Color.WHITE, LEFT);
         label(root, "智能座椅通风加热", 1100, 320, 250, 80, 30, Color.WHITE, LEFT);
+        label(root, "主题模式", 1100, 460, WRAP, WRAP, 40, Color.WHITE, LEFT);
+        label(root, "主题模式", 1400, 460, WRAP, WRAP, 40, Color.WHITE, LEFT).setTypeface(Typeface.DEFAULT_BOLD);
     }
 }

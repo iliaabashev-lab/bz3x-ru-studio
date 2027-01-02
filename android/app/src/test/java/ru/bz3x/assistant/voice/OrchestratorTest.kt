@@ -51,6 +51,8 @@ class OrchestratorTest {
         override fun feed(voice: FloatArray, total: Long) {}
         override fun restart() {}
         override fun decode(pcm: FloatArray): Future<String> { decoded = pcm.size; return CompletableFuture.completedFuture(heard) }
+        var second: Future<String>? = null      // что услышала точная модель на месте имени
+        override fun confirm(pcm: FloatArray) = second
         override fun listen(after: () -> Unit) { log += "сигнал"; if (!chimeStuck) after() }
         override fun done() { log += "готово" }
         override fun error() { log += "ошибка" }
@@ -196,6 +198,25 @@ class OrchestratorTest {
         w.sound(0.8, 0.1); w.o.woke(at, "включи"); w.sound(0.6, 0.1); w.sound(1.0, 0.0003); w.rest()
         assertEquals(listOf("машина: climate_ac on", "сказал: ok climate_ac"), w.log)
         assertTrue("в разбор попало имя: ${w.decoded}", w.decoded >= 1.4 * 16000)
+    }
+
+    /** Радио сказало «тайга», маленькая модель услышала «той»: ни сигнала, ни приглушённой музыки. */
+    @Test fun falseNameIsSilent() {
+        val w = World()
+        w.second = CompletableFuture.completedFuture("Тайга горит третью неделю.")
+        w.sound(1.0, 0.1); w.o.woke(w.ring.total - 16000, "горит"); w.sound(1.0, 0.1)
+        assertEquals(emptyList<String>(), w.log); assertFalse(w.held); assertFalse(w.o.active)
+        w.second = CompletableFuture.completedFuture("Той, включи климат.")
+        w.o.woke(w.ring.total - 16000, ""); w.phrase("пауза"); w.rest()
+        assertEquals(listOf("машина: media pause", "сказал: ok media"), w.log.filter { it != "сигнал" })
+    }
+
+    /** Точная модель занята: обращение не теряется. */
+    @Test fun busyExactModelDoesNotEatTheName() {
+        val w = World()
+        w.second = CompletableFuture()
+        w.sound(1.0, 0.1); w.sound(0.6, 0.0003); w.o.woke(w.ring.total - 16000, ""); w.phrase("пауза"); w.rest()
+        assertEquals(listOf("сигнал", "машина: media pause", "сказал: ok media"), w.log)
     }
 
     @Test fun nameAloneGivesChime() {

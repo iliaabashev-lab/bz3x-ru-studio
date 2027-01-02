@@ -45,7 +45,7 @@ class LearnedTest {
         for (p in listOf("com.gxatek.cockpit.btcall", "com.tencent.mm", "com.gxatek.cockpit.messagecenter", "com.syncore.localmusic", "com.iflytek.autofly.accountcenter", "ru.yandex.yandexnavi", "com.gxatek.cockpit.gallery"))
             assertFalse(p, w.want(p, "座椅迎宾"))
         assertFalse("номер телефона", w.want(car, "拨打13800138000"))
-        assertFalse("слишком длинно", w.want(car, "座".repeat(25)))
+        assertFalse("слишком длинно", w.want(car, "座".repeat(61)))
         assertFalse("два абзаца", w.want(car, "座椅\n迎宾"))
         assertFalse("иероглифов нет", w.want(car, "Сиденье 5"))
     }
@@ -55,6 +55,10 @@ class LearnedTest {
         now += 5_000
         assertEquals(Learned.BATCH, w.batch().size)
         assertTrue("не чаще раза в минуту", w.batch().isEmpty())
+        val long = Learned { now }
+        for (i in 0 until 20) long.want(car, "座".repeat(59) + (0x4e00 + i).toChar())
+        now += 5_000
+        assertTrue("порция не длиннее, чем примет облако", long.batch().let { it.size in 10..14 && it.sumOf(String::length) <= 850 })
         now += 60_000
         assertEquals(Learned.BATCH, w.batch().size)
         w.failed()

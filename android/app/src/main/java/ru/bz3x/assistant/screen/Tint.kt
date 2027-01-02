@@ -9,11 +9,11 @@ import kotlin.math.pow
 /**
  * Вид надписи. [bg2] отличается от [bg], если фон переходит в другой цвет: слева направо или, при [down], сверху вниз.
  * [padL], [padR]: сколько точек у края самого элемента занято его рисунком (стрелка списка, значок). [sure]: цвет букв
- * снят с экрана, а не подобран.
+ * снят с экрана, а не подобран. [bold]: у китайских букв жирный штрих, русские рисуются таким же.
  */
 data class Style(
     val bg: Int, val fg: Int, val bg2: Int = bg, val down: Boolean = false, val radius: Int = 0,
-    val padL: Int = 0, val padR: Int = 0, val sure: Boolean = true,
+    val padL: Int = 0, val padR: Int = 0, val sure: Boolean = true, val bold: Boolean = false,
 )
 
 /** Кусок снимка экрана; [x], [y]: его левый верхний угол на экране. */
@@ -179,8 +179,28 @@ object Tint {
             padL = if (free.l > w.box.l && cell.l <= w.box.l) free.l - w.box.l else 0,
             padR = if (free.r < w.box.r && cell.r >= w.box.r) w.box.r - free.r else 0,
             sure = plain && most >= 60,
+            bold = plain && most >= 60 && bold(ink, w.size, taken) { x, y -> far(g[x, y], at(x, y)) >= most * 0.5f },
         )
         return Look(style, !Ink.hidden(rows, most, w.line), free, most)
+    }
+
+    /**
+     * Жирный ли штрих: средняя толщина вертикальных линий в долях кегля. У обычных иероглифов на экране 1920x1080 она от
+     * 0,07 до 0,095, у жирных от 0,11. Мельче 20 точек штрих в одну-две точки об этом не говорит.
+     */
+    private fun bold(ink: Box, size: Float, taken: List<Box>, on: (Int, Int) -> Boolean): Boolean {
+        if (size < 20f) return false
+        var n = 0
+        var sum = 0
+        for (y in ink.t until ink.b) {
+            var run = 0
+            for (x in ink.l..ink.r) {
+                if (x < ink.r && taken.none { x in it.l until it.r && y in it.t until it.b } && on(x, y)) { run++; continue }
+                if (run in 1..(size * 0.25f).toInt()) { n++; sum += run }
+                run = 0
+            }
+        }
+        return n >= 12 && sum.toFloat() / n >= size * 0.105f
     }
 
     /** След букв внутри [box], когда элемент не сказал, где они: рамка всего, что заметно отличается от фона. Скруглённые углы не в счёт. */
@@ -305,9 +325,9 @@ object Tint {
     /** Читаемый цвет букв на этом фоне, когда настоящий неизвестен. */
     fun text(bg: Int): Int = if (ratio(WHITE, bg) >= ratio(INK, bg)) over(0xE6FFFFFF.toInt(), bg) else over(0xE60A1532.toInt(), bg)
 
-    /** Фон сменился под готовым переводом: буквы берутся у соседа с таким же фоном, иначе прежние, если они читаются. */
+    /** Фон сменился под готовым переводом. [mate]: эта же надпись на таком фоне, если она уже снималась; иначе прежние буквы, если они читаются. */
     fun recolor(old: Style, bg: Int, mate: Style?): Style =
-        Style(bg, mate?.fg ?: if (ratio(old.fg, bg) >= GUESS_MIN) old.fg else legible(text(bg), bg, GUESS_MIN), radius = old.radius, padL = old.padL, padR = old.padR, sure = false)
+        Style(bg, mate?.fg ?: if (ratio(old.fg, bg) >= GUESS_MIN) old.fg else legible(text(bg), bg, GUESS_MIN), radius = old.radius, padL = old.padL, padR = old.padR, sure = false, bold = old.bold)
 
     /** Отпечаток экрана: точки рисунка (первые [marks]) и точки его фона. По нему видно, остался ли экран под диалогом. */
     class Print(val x: IntArray, val y: IntArray, val c: IntArray, val marks: Int)
@@ -370,6 +390,9 @@ object Tint {
         val known = there.filter { it.second != null }
         return if (known.count { (l, s) -> far(l.style.bg, dim(s!!.bg, k)) <= 42 } >= known.size * 0.7f) min(k, 1f) else null
     }
+
+    /** Надпись прямо поверх картинки с камеры: фон под ней всё время меняется, поэтому плашка своя, тёмная, как у подсказок машины. */
+    val CHIP = Style(0xFF1B1E26.toInt(), WHITE, radius = 6)
 
     /**
      * Запасные цвета, пока снимка нет. Значения из ресурсов штатных настроек bZ3X (car_settings, gxa_systemui): экран

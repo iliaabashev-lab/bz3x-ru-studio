@@ -21,6 +21,12 @@ class SpeechTest {
         assertEquals("", WakeWord.after("Той."))
     }
 
+    /** Точная модель слышит то же место ещё раз: в «тайге» и «так» имени нет, и ложный вызов гаснет. */
+    @Test fun exactEarConfirmsTheName() {
+        for (t in listOf("Той.", "Той, включи климат.", "Эй, той!", "То включи климат", "Той-ка, открой окно")) assertTrue(t, WakeWord.sure(t))
+        for (t in listOf("", "Тайга горит.", "Так, поехали", "Ты слышал?", "Стой!", "Твой телефон", "Той ночью", "Тот самый", "Толя, привет", "Постой", "Домой")) assertFalse(t, WakeWord.sure(t))
+    }
+
     @Test fun wakeNeedsPauseInsideSpeech() {
         assertNull(WakeWord.find(w("по", 0.1, 0.3, "той", 0.35, 0.6, "дороге", 0.65, 1.0), 2f))
         assertNull(WakeWord.find(w("мы", 0.1, 0.3, "той", 0.35, 0.6, "включи", 0.65, 1.0), 2f))

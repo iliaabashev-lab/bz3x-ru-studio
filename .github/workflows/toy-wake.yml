@@ -1,0 +1,39 @@
+name: toy-wake
+
+# Слово «Той» на настоящих моделях: сколько обращений услышано и сколько ложных срабатываний. Отчёт в ветке wake-log.
+on:
+  push:
+    branches: [toy-v2]
+    paths:
+      - 'android/app/src/main/java/ru/bz3x/assistant/voice/WakeWord.kt'
+      - 'android/app/src/main/java/ru/bz3x/assistant/voice/WakeEar.kt'
+      - 'android/app/src/main/java/ru/bz3x/assistant/voice/Dsp.kt'
+      - 'android/tools/wake_bench/**'
+      - '.github/workflows/toy-wake.yml'
+  workflow_dispatch:
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Модели
+        run: bash android/fetch.sh > "$RUNNER_TEMP/fetch.txt"
+      - name: Голоса, шум, живая речь
+        run: bash android/tools/wake_bench/run.sh "$RUNNER_TEMP/wake" 2>&1 | tee "$RUNNER_TEMP/wake.log"
+        shell: bash
+      - name: Отчёт в ветку wake-log
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ job.status }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/wake" && cd "$RUNNER_TEMP/wake"
+          tail -c 200000 "$RUNNER_TEMP/wake.log" > run.log || true
+          echo "$RESULT $GITHUB_SHA" > result.txt
+          git init -q -b x . && git add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "wake $RESULT"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/wake-log

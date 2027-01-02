@@ -150,4 +150,13 @@ class FitTest {
         assertEquals(Role.NOTE, Fit.role(word(b, id = "com.gxa:id/tv_desc")))
         assertEquals(Role.BODY, Fit.role(word(b)))
     }
+
+    /** Поверх картинки с камеры место только у самих иероглифов. */
+    @Test fun nearOverCamera() {
+        val ink = Box(900, 500, 980, 530)
+        val c = Fit.near(Box(100, 400, 1800, 700), ink)
+        assertTrue(c.holds(ink))
+        assertTrue(c.w <= ink.w * 2 && c.h <= ink.h * 2)
+        assertEquals(ink, Fit.near(ink, ink))
+    }
 }

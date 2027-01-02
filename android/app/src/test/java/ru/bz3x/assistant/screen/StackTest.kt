@@ -65,10 +65,12 @@ class StackTest {
         val panel = app(2, 2, Box(1280, 0, 1920, 1080))
         val both = setOf(1, 2)
         // Панель закрыли, впереди экран, который был виден вместе с ней.
-        assertEquals(setOf(2), Stack.closed(home, setOf(1), both, mapOf(1 to setOf(1), 2 to both)))
+        assertEquals(setOf(2), Stack.closed(home, setOf(1), both, mapOf(1 to emptySet(), 2 to setOf(1))))
         // Открылся диалог: оба окна пропали из списка, но закрытыми не считаются.
-        assertEquals(emptySet<Int>(), Stack.closed(app(3, 1, Box(560, 320, 1360, 760)), setOf(3), both, mapOf(1 to both, 2 to both)))
-        assertEquals(emptySet<Int>(), Stack.closed(null, setOf(1), both, mapOf(2 to both)))
+        assertEquals(emptySet<Int>(), Stack.closed(app(3, 1, Box(560, 320, 1360, 760)), setOf(3), both, mapOf(1 to emptySet(), 2 to setOf(1))))
+        // В первый миг диалог виден вместе с экраном под ним: экран от этого закрытым не становится.
+        assertEquals(emptySet<Int>(), Stack.closed(app(3, 1, Box(560, 320, 1360, 760)), setOf(3), setOf(1), mapOf(1 to emptySet(), 3 to setOf(1))))
+        assertEquals(emptySet<Int>(), Stack.closed(null, setOf(1), both, mapOf(2 to setOf(1))))
         assertEquals(panel.id, 2)
     }
 
@@ -100,17 +102,24 @@ class StackTest {
         assertNull(blank.doubt)
     }
 
-    @Test fun cameraAndKeyboardAreStrict() {
+    /** Камера сама переводится, экраны под ней нет; при передаче R остаётся только она и то, что поверх неё. */
+    @Test fun cameraAndKeyboard() {
         val back = app(1, 1, words = listOf(word("设置", Box(100, 100, 200, 140))))
-        val cam = Plane(5, 9, Kind.CAMERA, "com.autochips.avm", screen, true)
+        val cam = Plane(5, 9, Kind.CAMERA, "com.autochips.avm", screen, true, words = listOf(word("前", Box(900, 900, 940, 940))))
         val s = Stack.build(listOf(back, cam), emptyList(), emptySet(), screen)
-        assertEquals(listOf(screen), s.strict)
-        assertTrue(back.words.all { w -> s.strict.any { it.hits(w.ink) } })
+        assertEquals(listOf(5, 1), s.layers.map { it.plane.id })
+        assertTrue(s.layers[0].strict.isEmpty())
+        assertEquals(listOf(screen), s.layers[1].strict)
+        assertEquals(listOf(5), s.backing().map { it.plane.id })
+        val tip = app(8, 12, Box(600, 300, 1320, 780))
+        assertEquals(listOf(8, 5), Stack.build(listOf(back, cam, tip), emptyList(), emptySet(), screen).backing().map { it.plane.id })
+        assertTrue("камера без своего окна", Stack.build(listOf(back), emptyList(), emptySet(), screen).backing().isEmpty())
         val keys = Plane(6, 9, Kind.KEYBOARD, "", Box(0, 700, 1920, 1080))
         val k = Stack.build(listOf(keys, back), emptyList(), emptySet(), screen)
-        assertFalse(k.strict.any { it.hits(back.words[0].ink) })
+        assertEquals(listOf(keys.box), k.layers.single().strict)
+        assertFalse(keys.box.hits(back.words[0].ink))
         // Камера под диалогом прежние надписи тоже не возвращает.
-        assertEquals(0, Stack.build(listOf(cam), listOf(back), setOf(1), screen).layers.size)
+        assertEquals(listOf(5), Stack.build(listOf(cam), listOf(back), setOf(1), screen).layers.map { it.plane.id })
     }
 
     /** Служебное окно во весь экран принимает касания только в своей полоске: остальное под ним видно. */

@@ -220,4 +220,16 @@ class TintTest {
         // Другой экран с тем же фоном: рисунок не совпал, прежние надписи к нему не относятся.
         assertNull(Tint.through(print, listOf(dialog)) { _, _ -> night })
     }
+
+    /** Жирность берётся у самих иероглифов: штрих 5 точек при кегле 44 жирный, 3 точки нет. */
+    @Test fun strokeWeight() {
+        fun look(stroke: Int): Style {
+            val px = IntArray(200 * 60) { 0xFF101010.toInt() }
+            for (y in 8 until 52) for (x in 20 until 180) if ((x - 20) % 14 < stroke) px[y * 200 + x] = Tint.WHITE
+            val ink = Box(20, 8, 180, 52)
+            return Tint.look(Grid(0, 0, 200, 60, px), Word("车辆设置", ink, ink, 44f, 50f, ink, "app"), ink)!!.style
+        }
+        assertTrue(look(5).bold)
+        assertFalse(look(3).bold)
+    }
 }

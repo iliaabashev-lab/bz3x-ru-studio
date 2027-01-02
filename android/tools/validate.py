@@ -337,6 +337,7 @@ def check_regex():
             for x in raw:
                 n += 1
                 s = re.sub(r'\$\{[^}]*(\}|$)', '', x).replace('\\\\', '\\')
+                s = re.sub(r'\\[pP]\{\w+\}', '', s)  # \p{L}: класс знаков, ICU его понимает
                 s = re.sub(r'\\.', '', s)
                 s = re.sub(r'\[[^\]]*\]', '', s)
                 s = re.sub(r'\{\d+(,\d*)?\}', '', s)
@@ -378,6 +379,7 @@ def check_screen():
     for name in ('zh-ru.tsv', 'meter-ru.tsv'):
         for i, line in enumerate(read(os.path.join(MAIN, 'assets', name)).splitlines(), 1):
             z, _, r = line.partition('\t')
+            z = re.sub('^你好%s，', '你好，', z)  # имя помощника в примере рисунка по-русски не нужно
             if not r.strip() or cjk.search(r) or sorted(x.replace('$', '')[-1] for x in spec.findall(z)) != sorted(x[-1] for x in spec.findall(r)) or (name, z) in seen:
                 err('%s, строка %d: %s' % (name, i, line[:80]))
             seen.add((name, z))
@@ -505,7 +507,7 @@ def check_voice():
     if not voice or voice[1] != 'vits-piper-ru_RU-ruslan-medium':
         err('fetch.sh: офлайн-голос %s' % (voice and voice[1]))
     kt = {p: read(p) for p in glob.glob(os.path.join(MAIN, 'java', '**', '*.kt'), recursive=True)}
-    want = {m for t in kt.values() for m in re.findall(r'"models/([\w./]+)"', t)}
+    want = {m for t in kt.values() for m in re.findall(r'"(?:models|\$dir)/([\w./]+)"', t)}
     have = {'%s/%s' % (d, f) for d, names in re.findall(r'"\$M"/(\w+)/\{([^}]+)\}', fetch) for f in names.split(',')}
     if want != have:
         err('Модели: код открывает %s, fetch.sh проверяет %s' % (sorted(want - have), sorted(have - want)))

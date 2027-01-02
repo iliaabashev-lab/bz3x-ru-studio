@@ -83,11 +83,17 @@ class Plane(
  * Поэтому надписи заднего экрана не стираются, а держатся из прошлого чтения, пока впереди диалог или прозрачное окно.
  */
 object Stack {
-    /** [covers]: что лежит поверх надписей окна. [kept]: окно видно под диалогом, но система его не отдаёт. */
-    class Layer(val plane: Plane, val covers: List<Box>, val kept: Boolean)
+    /**
+     * [covers]: что лежит поверх надписей окна. [kept]: окно видно под диалогом, но система его не отдаёт. [strict]:
+     * клавиатура и камера над этим окном, его надписи не должны задевать их даже краем.
+     */
+    class Layer(val plane: Plane, val covers: List<Box>, val kept: Boolean, val strict: List<Box> = emptyList())
 
-    /** [strict]: клавиатура и камера, надпись не должна задевать их даже краем. [doubt]: непроверенное окно во весь экран. */
-    class Scene(val layers: List<Layer>, val strict: List<Box>, val doubt: Plane?, val lost: List<Plane>)
+    /** [doubt]: непроверенное окно во весь экран. */
+    class Scene(val layers: List<Layer>, val doubt: Plane?, val lost: List<Plane>) {
+        /** Передача R: остаются только надписи самой камеры и того, что поверх неё. Камера без своего окна: ничего. */
+        fun backing() = layers.take(layers.indexOfLast { it.plane.kind == Kind.CAMERA } + 1)
+    }
 
     /** Окно занимает почти весь экран. */
     fun full(p: Plane, screen: Box) = p.box.cut(screen).area >= screen.area * 0.95
@@ -106,11 +112,11 @@ object Stack {
     }
 
     /**
-     * Какие из пропавших окон закрыты насовсем. Окно прячет только новое окно над ним. Если нынешнее переднее [front]
-     * уже было на экране вместе с пропавшим ([company]), прятать его нечему: его закрыли.
+     * Какие из пропавших окон закрыты насовсем. Окно прячет только то, что лежит над ним. Если нынешнее переднее [front]
+     * лежало под пропавшим ([below]: что было под каждым окном), прятать его нечему: его закрыли.
      */
-    fun closed(front: Plane?, ids: Set<Int>, rights: Set<Int>, company: Map<Int, Set<Int>>): Set<Int> =
-        if (front == null) emptySet() else rights.filterTo(HashSet()) { it !in ids && front.id in company[it].orEmpty() }
+    fun closed(front: Plane?, ids: Set<Int>, rights: Set<Int>, below: Map<Int, Set<Int>>): Set<Int> =
+        if (front == null) emptySet() else rights.filterTo(HashSet()) { it !in ids && front.id in below[it].orEmpty() }
 
     /** [now]: окна, которые отдаёт система; [before]: прочитанные раньше; [rights]: какие из них ещё могут быть на экране. */
     fun build(now: List<Plane>, before: List<Plane>, rights: Set<Int>, screen: Box): Scene {
@@ -124,11 +130,12 @@ object Stack {
         val strict = ArrayList<Box>()
         val layers = ArrayList<Layer>()
         for (p in if (through) top + lost else top) {
-            if (p.kind == Kind.KEYBOARD || p.kind == Kind.CAMERA) { strict += p.box; continue }
-            layers += Layer(p, covers.toList(), p.id !in ids)
-            covers += mask(p, screen)
+            if (p.kind == Kind.KEYBOARD) { strict += p.box; continue }
+            layers += Layer(p, covers.toList(), p.id !in ids, strict.toList())
+            if (p.kind == Kind.CAMERA) strict += p.box
+            covers += if (p.kind == Kind.CAMERA) listOf(p.box) else mask(p, screen)
         }
         val doubt = front?.takeIf { lost.isNotEmpty() && it.kind != Kind.CAMERA && it.kind != Kind.OWN && full(it, screen) && it.veil == null }
-        return Scene(layers, strict, doubt, lost)
+        return Scene(layers, doubt, lost)
     }
 }

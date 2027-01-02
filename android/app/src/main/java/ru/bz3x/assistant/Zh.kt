@@ -5,7 +5,7 @@ package ru.bz3x.assistant
  *
  * Словарь: строки «китайский<TAB>русский», перевод строки внутри записан как \n. Большая часть взята из самой прошивки
  * (там, где у приложения есть и китайский, и русский), остальное переведено для этой машины. Надписи с подстановкой
- * («已连接%s») становятся шаблонами. Чего нет в словаре, остаётся китайским: догадок на экране машины быть не должно.
+ * («已连接%s») становятся шаблонами. Чего нет в словаре, здесь не угадывается: этим занят screen/Words.
  */
 class Zh(lines: Sequence<String>) {
     private class Form(val re: Regex, val out: String, val order: List<Int>, val anchor: String)
@@ -104,6 +104,23 @@ class Zh(lines: Sequence<String>) {
     private fun verb(run: String): String? {
         for ((z, r) in VERBS) if (run.startsWith(z)) exact[key(run.removePrefix(z))]?.let { return "$r: $it" }
         return null
+    }
+
+    /** Слова надписи, которой целиком в словаре нет: «座椅香氛» это 座椅 и 香氛. Второе null: такого слова нет. */
+    fun words(run: String): List<Pair<String, String?>> {
+        val n = run.length
+        val cost = IntArray(n + 1) { Int.MAX_VALUE / 2 }.also { it[0] = 0 }
+        val from = IntArray(n + 1)
+        fun known(z: String) = exact[z]?.takeIf { it.length <= z.length * 8 + 6 && '\n' !in it }
+        for (i in 0 until n) for (len in 1..minOf(8, n - i)) {
+            val c = cost[i] + if (known(run.substring(i, i + len)) != null) (if (len == 1) 11 else 10) else if (len == 1) 12 else continue
+            if (c < cost[i + len]) { cost[i + len] = c; from[i + len] = i }
+        }
+        val out = ArrayList<Pair<String, String?>>()
+        var e = n
+        while (e > 0) { val z = run.substring(from[e], e); out += z to known(z); e = from[e] }
+        // Соседние незнакомые знаки читаются вместе.
+        return out.reversed().fold(ArrayList()) { a, p -> if (p.second == null && a.isNotEmpty() && a.last().second == null) a[a.size - 1] = a.last().first + p.first to null else a += p; a }
     }
 
     private fun form(z: String, r: String): Form? {
